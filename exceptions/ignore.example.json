@@ -1,0 +1,11 @@
+{
+  "exceptions": [
+    {
+      "id": "CVE-YYYY-NNNNN",
+      "target": "*",
+      "package": "example-pkg",
+      "reason": "Document why this finding is reviewed / risk-accepted",
+      "expires": "2027-06-30"
+    }
+  ]
+}

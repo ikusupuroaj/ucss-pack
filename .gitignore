@@ -1,0 +1,16 @@
+# Binaries & vulnerability databases (downloaded at runtime)
+bin/
+cache/
+
+# Scan outputs & temporary workspace
+reports/
+work/
+
+# Local exception list (may contain internal hostnames)
+exceptions/ignore.json
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+._*
