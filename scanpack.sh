@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# ucss-pack v0.2.0
-# Blue-background TUI (whiptail/dialog) with plain-text fallback.
-# Selectable tool installation, interactive path browser, built-in report diff & HTTP preview.
+# ucss-pack v0.2.1
+# Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
+# Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
 
 PACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +22,6 @@ export OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}/osv"
 export GRYPE_DB_AUTO_UPDATE=false
 mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
 
-# Detect blue TUI tool (whiptail is preinstalled on Ubuntu; dialog is optional)
 TUI=""
 if [ -t 0 ] && [ -t 1 ]; then
   if command -v whiptail >/dev/null 2>&1; then
@@ -32,13 +31,12 @@ if [ -t 0 ] && [ -t 1 ]; then
   fi
 fi
 
-# Ubuntu classic blue/white palette for whiptail
 export NEWT_COLORS="${NEWT_COLORS:-root=,blue window=black,lightgray border=black,lightgray shadow=black,black title=blue,lightgray button=white,blue actbutton=white,red listbox=black,lightgray actlistbox=white,blue entry=black,white}"
 
 tui_msg() {
-  local title="$1" text="$2"
+  local title="$1" text="$2" h="${3:-18}" w="${4:-76}"
   if [ -n "$TUI" ]; then
-    "$TUI" --title "$title" --msgbox "$text" 16 74
+    "$TUI" --title "$title" --scrolltext --msgbox "$text" "$h" "$w"
   else
     printf "\n[%s]\n%s\n" "$title" "$text"
   fi
@@ -66,11 +64,11 @@ tui_input() {
   fi
 }
 
-# Interactive directory / file browser (no typing paths needed)
+# Clean blue TUI path browser — starts at $PACK_DIR, hides internal tags via clean numbers
 browse_path() {
-  local mode="$1" start_dir="${2:-/root}"
+  local mode="$1" start_dir="${2:-$PACK_DIR}"
   local cur="$start_dir"
-  [ -d "$cur" ] || cur="$PWD"
+  [ -d "$cur" ] || cur="$HOME"
   if [ -z "$TUI" ]; then
     read -r -p "請輸入路徑 [${cur}]: " p
     printf '%s' "${p:-$cur}"
@@ -85,39 +83,47 @@ browse_path() {
     return 0
   fi
   while true; do
-    local -a items=()
-    items+=("__SELECT__" "✓ 選取目前目錄：${cur}")
+    local -a keys=() menu_args=()
+    local idx=1
+    keys+=("SELECT:${cur}")
+    menu_args+=("0" "✓ 選取目前資料夾：${cur}")
     if [ "$cur" != "/" ]; then
-      items+=(".." "← 回上一層")
+      keys+=("UP")
+      menu_args+=(".." "← 回上一層")
     fi
     local entry base
     while IFS= read -r entry; do
       [ -n "$entry" ] || continue
       base="$(basename "$entry")"
-      items+=("D:${base}" "[DIR]  ${base}/")
+      keys+=("DIR:${base}")
+      menu_args+=("${idx}" "[資料夾] ${base}/")
+      idx=$((idx + 1))
     done < <(find "$cur" -maxdepth 1 -mindepth 1 -type d ! -name ".*" 2>/dev/null | sort || true)
     if [ "$mode" = "tar" ]; then
       while IFS= read -r entry; do
         [ -n "$entry" ] || continue
         base="$(basename "$entry")"
-        items+=("F:${base}" "[TAR]  ${base}")
+        keys+=("FILE:${base}")
+        menu_args+=("${idx}" "[映像檔] ${base}")
+        idx=$((idx + 1))
       done < <(find "$cur" -maxdepth 1 -mindepth 1 -type f -name "*.tar" 2>/dev/null | sort || true)
     fi
     local choice
-    choice="$(whiptail --title "瀏覽路徑（目前：${cur}）" --menu "用方向鍵移動，Enter 進入或選取：" 22 76 14 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
+    choice="$(whiptail --title "選擇路徑（${cur}）" --menu "用方向鍵移動，Enter 進入資料夾或選取：" 22 76 14 "${menu_args[@]}" 3>&1 1>&2 2>&3 || true)"
     [ -n "$choice" ] || return 0
-    if [ "$choice" = "__SELECT__" ]; then
+    if [ "$choice" = "0" ]; then
       printf '%s' "$cur"
       return 0
     elif [ "$choice" = ".." ]; then
       cur="$(dirname "$cur")"
-    elif [[ "$choice" == D:* ]]; then
-      local dname="${choice#D:}"
-      cur="${cur%/}/${dname}"
-    elif [[ "$choice" == F:* ]]; then
-      local fname="${choice#F:}"
-      printf '%s' "${cur%/}/${fname}"
-      return 0
+    else
+      local mapped="${keys[$((choice + (cur != "/" ? 1 : 0)))]}"
+      if [[ "$mapped" == DIR:* ]]; then
+        cur="${cur%/}/${mapped#DIR:}"
+      elif [[ "$mapped" == FILE:* ]]; then
+        printf '%s' "${cur%/}/${mapped#FILE:}"
+        return 0
+      fi
     fi
   done
 }
@@ -143,10 +149,10 @@ install_or_update_binary() {
     esac
   fi
   if [ "$cur" = "$latest_ver" ]; then
-    echo "[SKIP] ${tool} 已是最新版 (${cur})，跳過下載。"
+    echo "[略過] ${tool} 已是最新版（${cur}），跳過不下載。"
     return 0
   fi
-  echo "[UPDATE] ${tool}: ${cur:-未安裝} -> ${latest_ver}"
+  echo "[更新] ${tool}：${cur:-未安裝} → ${latest_ver}"
   local tmp
   tmp="$(mktemp -d)"
   base="https://github.com/${repo}/releases/download/${latest}"
@@ -154,79 +160,107 @@ install_or_update_binary() {
     trivy)
       (cd "$tmp" && curl -fsSLO "${base}/trivy_${latest_ver}_Linux-64bit.tar.gz" \
         && curl -fsSLO "${base}/trivy_${latest_ver}_checksums.txt" \
-        && sha256sum --check --ignore-missing "trivy_${latest_ver}_checksums.txt" \
+        && sha256sum --check --ignore-missing "trivy_${latest_ver}_checksums.txt" >/dev/null \
         && tar -xzf "trivy_${latest_ver}_Linux-64bit.tar.gz" -C "$BIN_DIR" trivy)
       ;;
     syft)
       (cd "$tmp" && curl -fsSLO "${base}/syft_${latest_ver}_linux_amd64.tar.gz" \
         && curl -fsSLO "${base}/syft_${latest_ver}_checksums.txt" \
-        && sha256sum --check --ignore-missing "syft_${latest_ver}_checksums.txt" \
+        && sha256sum --check --ignore-missing "syft_${latest_ver}_checksums.txt" >/dev/null \
         && tar -xzf "syft_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" syft)
       ;;
     grype)
       (cd "$tmp" && curl -fsSLO "${base}/grype_${latest_ver}_linux_amd64.tar.gz" \
         && curl -fsSLO "${base}/grype_${latest_ver}_checksums.txt" \
-        && sha256sum --check --ignore-missing "grype_${latest_ver}_checksums.txt" \
+        && sha256sum --check --ignore-missing "grype_${latest_ver}_checksums.txt" >/dev/null \
         && tar -xzf "grype_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" grype)
       ;;
     osv-scanner)
       (cd "$tmp" && curl -fsSLO "${base}/osv-scanner_linux_amd64" \
         && curl -fsSLO "${base}/osv-scanner_SHA256SUMS" \
-        && grep "osv-scanner_linux_amd64" osv-scanner_SHA256SUMS | sha256sum -c - \
+        && grep "osv-scanner_linux_amd64" osv-scanner_SHA256SUMS | sha256sum -c - >/dev/null \
         && mv -f osv-scanner_linux_amd64 "${BIN_DIR}/osv-scanner" \
         && chmod +x "${BIN_DIR}/osv-scanner")
       ;;
   esac
   chmod +x "${BIN_DIR}/${tool}"
   rm -rf "$tmp"
+  echo "[完成] ${tool} ${latest_ver}（SHA256 驗證通過）"
 }
 
 run_update_selected() {
-  local selected="$1"
-  echo "=== 安裝 / 更新所選工具 ==="
+  local selected="$1" log_file="${2:-}"
+  local write_log=false
+  [ -n "$log_file" ] && write_log=true
+  emit() {
+    local pct="$1" msg="$2"
+    if [ -n "$TUI" ] && [ "$write_log" = true ]; then
+      printf "XXX\n%d\n%s\nXXX\n" "$pct" "$msg"
+    else
+      echo "$msg"
+    fi
+  }
+  log_out() {
+    if [ "$write_log" = true ]; then
+      tee -a "$log_file" >/dev/null
+    else
+      cat
+    fi
+  }
   if [[ "$selected" == *"trivy"* ]]; then
-    install_or_update_binary trivy aquasecurity/trivy
-    "${BIN_DIR}/trivy" image --download-db-only -q && echo "[OK] Trivy DB 已更新"
+    emit 10 "正在檢查／安裝 Trivy..."
+    install_or_update_binary trivy aquasecurity/trivy 2>&1 | log_out
+    emit 28 "正在更新 Trivy 漏洞資料庫（約 1.9G）..."
+    "${BIN_DIR}/trivy" image --download-db-only -q 2>&1 | log_out
+    echo "[完成] Trivy 資料庫已更新" | log_out
   fi
   if [[ "$selected" == *"grype"* ]]; then
-    install_or_update_binary syft anchore/syft
-    install_or_update_binary grype anchore/grype
-    "${BIN_DIR}/grype" db update && echo "[OK] Grype DB 已更新"
+    emit 45 "正在檢查／安裝 Syft..."
+    install_or_update_binary syft anchore/syft 2>&1 | log_out
+    emit 58 "正在檢查／安裝 Grype..."
+    install_or_update_binary grype anchore/grype 2>&1 | log_out
+    emit 72 "正在更新 Grype 漏洞資料庫（約 4.1G）..."
+    "${BIN_DIR}/grype" db update 2>&1 | log_out
+    echo "[完成] Grype 資料庫已更新" | log_out
   fi
   if [[ "$selected" == *"osv"* ]]; then
-    install_or_update_binary osv-scanner google/osv-scanner
-    echo "[INFO] OSV-Scanner 掃描 lockfile 時自動更新輕量 PyPI/npm DB；大型 OS SBOM 自動走 api.osv.dev 避免 OOM。"
+    emit 88 "正在檢查／安裝 OSV-Scanner..."
+    install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
+    echo "[提醒] OSV-Scanner 在掃描 Python/Node 時會更新輕量庫；大型 OS SBOM 會改查 api.osv.dev。" | log_out
   fi
+  emit 100 "安裝／更新完成。"
 }
 
 menu_update() {
   local selected=""
   if [ -n "$TUI" ]; then
-    selected="$("$TUI" --title "安裝 / 更新掃描工具（空白鍵勾選）" --checklist \
-      "請勾選要安裝或更新的工具組（已安裝最新版會自動跳過重下載）：" 18 78 5 \
-      "trivy" "OS／容器／lockfile 快掃主力（DB 約 1.9G，記憶體低）" ON \
-      "grype" "Syft+Grype：標準 SBOM、EPSS/Risk 排序與 OpenVEX（DB 約 4.1G）" OFF \
-      "osv"   "OSV-Scanner：Python/Node 相依強項與修復建議（PyPI/npm 約 253M）" OFF \
+    selected="$("$TUI" --title "安裝／更新掃描工具（空白鍵勾選）" --checklist \
+      "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 17 78 4 \
+      "trivy" "OS／容器／lockfile 快掃主力（DB 約 1.9G）" ON \
+      "grype" "Syft+Grype：標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）" OFF \
+      "osv"   "OSV-Scanner：Python/Node 相依與修復建議（約 253M）" OFF \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$selected" ] || return 0
+    local logf
+    logf="$(mktemp)"
+    ( run_update_selected "$selected" "$logf" ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0
+    tui_msg "安裝／更新結果" "$(tail -n 25 "$logf")" 20 78
+    rm -f "$logf"
   else
     echo "=== 工具適用場景 ==="
     echo "  trivy : OS／容器／lockfile 快掃主力（DB 約 1.9G）"
-    echo "  grype : Syft+Grype，需要標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
-    echo "  osv   : OSV-Scanner，Python/Node lockfile 強項（約 253M）"
+    echo "  grype : Syft+Grype，標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
+    echo "  osv   : OSV-Scanner，Python/Node 相依強項（約 253M）"
     read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected
     [ -n "$selected" ] || return 0
-  fi
-  run_update_selected "$selected"
-  if [ -n "$TUI" ]; then
-    read -r -p "按 Enter 返回選單..." _
+    run_update_selected "$selected"
   fi
 }
 
 collect_local_runtime() {
   local out_json="$1"
   python3 - "$out_json" <<'PY'
-import json, os, shutil, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys
 out = sys.argv[1]
 def run(cmd):
     try:
@@ -238,27 +272,27 @@ if os.path.exists("/etc/os-release"):
     for ln in open("/etc/os-release"):
         if ln.startswith("PRETTY_NAME="):
             os_pretty = ln.split("=", 1)[1].strip().strip('"')
+mid = ""
+if os.path.exists("/etc/machine-id"):
+    mid = open("/etc/machine-id").read().strip()
+uid_seed = mid if mid else f"{os.uname().nodename}:{os_pretty}"
+target_uid = "host-" + hashlib.sha256(uid_seed.encode("utf-8")).hexdigest()[:12]
 reboot = os.path.exists("/var/run/reboot-required")
-reboot_pkgs = []
-if os.path.exists("/var/run/reboot-required.pkgs"):
-    reboot_pkgs = [l.strip() for l in open("/var/run/reboot-required.pkgs") if l.strip()]
-mods = []
-for ln in run("lsmod").splitlines()[1:]:
-    p = ln.split()
-    if p:
-        mods.append(p[0])
+reboot_pkgs = [l.strip() for l in open("/var/run/reboot-required.pkgs") if l.strip()] if os.path.exists("/var/run/reboot-required.pkgs") else []
+mods = sorted({ln.split()[0] for ln in run("lsmod").splitlines()[1:] if ln.split()})
 lp = "未安裝"
 if shutil.which("canonical-livepatch"):
     lp = "已安裝" if run("canonical-livepatch status --format json") else "已安裝（未啟用或無權限）"
 data = {
+    "target_uid": target_uid,
     "os_pretty": os_pretty or "Linux",
     "kernel_running": run("uname -r") or "N/A",
     "reboot_required": reboot,
     "reboot_pkgs": reboot_pkgs,
     "livepatch": lp,
     "eol": ("20.04" in os_pretty),
-    "eol_note": "已過標準支援，建議評估升級或 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
-    "modules": sorted(set(mods)),
+    "eol_note": "已過標準支援，建議規劃升級或評估 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
+    "modules": mods,
 }
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
@@ -267,7 +301,7 @@ PY
 collect_dir_runtime() {
   local src_dir="$1" out_json="$2"
   python3 - "$src_dir" "$out_json" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
 src, out = sys.argv[1], sys.argv[2]
 os_pretty = "Unknown"
 osrel = os.path.join(src, "etc/os-release")
@@ -275,27 +309,30 @@ if os.path.exists(osrel):
     for ln in open(osrel, errors="replace"):
         if ln.startswith("PRETTY_NAME="):
             os_pretty = ln.split("=", 1)[1].strip().strip('"')
-kver = "N/A"
-kfile = os.path.join(src, "meta/uname_r")
-if os.path.exists(kfile):
-    kver = open(kfile, errors="replace").read().strip()
+mid = ""
+for mpath in (os.path.join(src, "meta/machine_id"), os.path.join(src, "etc/machine-id")):
+    if os.path.exists(mpath):
+        mid = open(mpath, errors="replace").read().strip()
+        if mid:
+            break
+seed = mid if mid else f"{os.path.basename(src)}:{os_pretty}"
+target_uid = "host-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+kver = open(os.path.join(src, "meta/uname_r"), errors="replace").read().strip() if os.path.exists(os.path.join(src, "meta/uname_r")) else "N/A"
 mods = []
 mfile = os.path.join(src, "meta/lsmod")
 if os.path.exists(mfile):
-    for ln in open(mfile, errors="replace").read().splitlines()[1:]:
-        p = ln.split()
-        if p:
-            mods.append(p[0])
+    mods = sorted({ln.split()[0] for ln in open(mfile, errors="replace").read().splitlines()[1:] if ln.split()})
 reboot = os.path.exists(os.path.join(src, "var/run/reboot-required")) or os.path.exists(os.path.join(src, "meta/reboot-required"))
 data = {
+    "target_uid": target_uid,
     "os_pretty": os_pretty,
     "kernel_running": kver,
     "reboot_required": reboot,
     "reboot_pkgs": [],
     "livepatch": "未提供（離線採集）",
     "eol": ("20.04" in os_pretty),
-    "eol_note": "已過標準支援，建議評估升級或 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
-    "modules": sorted(set(mods)),
+    "eol_note": "已過標準支援，建議規劃升級或評估 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
+    "modules": mods,
 }
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
@@ -303,7 +340,6 @@ PY
 
 scan_rootfs_target() {
   local name="$1" src_dir="$2" raw_dir="$3" engines="$4"
-  echo "--- 掃描離線目錄：${name} (${src_dir}) ---"
   collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json"
   if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
     "${BIN_DIR}/trivy" rootfs "$src_dir" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q || true
@@ -321,8 +357,25 @@ scan_rootfs_target() {
 
 scan_archive_target() {
   local name="$1" tar_path="$2" raw_dir="$3" engines="$4"
-  echo "--- 掃描容器映像封存檔：${name} (${tar_path}) ---"
-  printf '{"os_pretty":"Container Image (.tar)","kernel_running":"共用宿主機核心","reboot_required":false,"reboot_pkgs":[],"livepatch":"不適用","eol":false,"eol_note":"","modules":[]}\n' > "${raw_dir}/${name}-runtime.json"
+  local img_id=""
+  img_id="$(tar -xOf "$tar_path" manifest.json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[0].get('Config','').removesuffix('.json')[:16])" 2>/dev/null || true)"
+  python3 - "$name" "$img_id" "${raw_dir}/${name}-runtime.json" <<'PY'
+import hashlib, json, sys
+name, img_id, out = sys.argv[1:4]
+tuid = "ctr-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+json.dump({
+    "target_uid": tuid,
+    "image_id": img_id,
+    "os_pretty": "容器映像 (.tar)",
+    "kernel_running": "共用宿主機核心",
+    "reboot_required": False,
+    "reboot_pkgs": [],
+    "livepatch": "不適用",
+    "eol": False,
+    "eol_note": "",
+    "modules": [],
+}, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
   if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
     "${BIN_DIR}/trivy" image --input "$tar_path" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q || true
   fi
@@ -336,13 +389,21 @@ scan_archive_target() {
 }
 
 run_scan_job() {
-  local mode="$1" path_arg="$2" engines="$3"
-  local ts report_dir raw_dir prev_summary=""
-  prev_summary="$(ls -1t "${REPORT_ROOT}"/*/summary.json 2>/dev/null | head -n 1 || true)"
+  local mode="$1" path_arg="$2" engines="$3" use_gauge="${4:-false}" summary_out="${5:-}"
+  local ts report_dir raw_dir
   ts="$(date +%Y%m%d-%H%M%S)"
   report_dir="${REPORT_ROOT}/${ts}"
   raw_dir="${report_dir}/raw"
   mkdir -p "$raw_dir"
+
+  emit_g() {
+    local pct="$1" msg="$2"
+    if [ "$use_gauge" = true ]; then
+      printf "XXX\n%d\n%s\nXXX\n" "$pct" "$msg"
+    else
+      echo "$msg"
+    fi
+  }
 
   python3 - "$mode" "$path_arg" "$report_dir" <<'PY'
 import json, os, sys
@@ -368,43 +429,56 @@ PY
   local count
   count="$(python3 -c "import json; print(len(json.load(open('${report_dir}/targets.json'))))")"
   if [ "$count" -eq 0 ]; then
-    echo "[ERROR] 找不到可掃描的目標（mode=${mode}, path=${path_arg}）。"
+    [ -n "$summary_out" ] && echo "找不到可掃描的目標（${path_arg}）。" > "$summary_out"
     rm -rf "$report_dir"
     return 1
   fi
 
   local idx=0
   while [ "$idx" -lt "$count" ]; do
-    local tname tkind tsrc
+    local tname tkind tsrc pct
     tname="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['name'])")"
     tkind="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['kind'])")"
     tsrc="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['src'])")"
+    pct=$(( (idx * 85) / count + 5 ))
+    emit_g "$pct" "正在掃描（$((idx + 1))/${count}）：${tname}"
     if [ "$tkind" = "container-tar" ]; then
-      scan_archive_target "$tname" "$tsrc" "$raw_dir" "$engines"
+      scan_archive_target "$tname" "$tsrc" "$raw_dir" "$engines" >/dev/null 2>&1
     elif [ "$tkind" = "local-host" ]; then
       collect_local_runtime "${raw_dir}/${tname}-runtime.json"
       if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
-        "${BIN_DIR}/trivy" rootfs / --offline-scan --skip-db-update --format json --output "${raw_dir}/${tname}-trivy.json" -q || true
+        "${BIN_DIR}/trivy" rootfs / --offline-scan --skip-db-update --format json --output "${raw_dir}/${tname}-trivy.json" -q >/dev/null 2>&1 || true
       fi
       if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/syft" ] && [ -x "${BIN_DIR}/grype" ]; then
-        "${BIN_DIR}/syft" scan dir:/var/lib/dpkg -o "cyclonedx-json=${raw_dir}/${tname}.cdx.json" -q || true
-        "${BIN_DIR}/grype" "sbom:${raw_dir}/${tname}.cdx.json" -o json --file "${raw_dir}/${tname}-grype.json" -q || true
+        "${BIN_DIR}/syft" scan dir:/var/lib/dpkg -o "cyclonedx-json=${raw_dir}/${tname}.cdx.json" -q >/dev/null 2>&1 || true
+        "${BIN_DIR}/grype" "sbom:${raw_dir}/${tname}.cdx.json" -o json --file "${raw_dir}/${tname}-grype.json" -q >/dev/null 2>&1 || true
       fi
     else
-      scan_rootfs_target "$tname" "$tsrc" "$raw_dir" "$engines"
+      scan_rootfs_target "$tname" "$tsrc" "$raw_dir" "$engines" >/dev/null 2>&1
     fi
     idx=$((idx + 1))
   done
 
-  python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$prev_summary"
-  echo "REPORT_DIR=${report_dir}"
+  emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
+  local rep_out
+  rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT")"
+  if [ -n "$summary_out" ]; then
+    printf "%s\nREPORT_DIR=%s\n" "$rep_out" "$report_dir" > "$summary_out"
+  else
+    printf "%s\nREPORT_DIR=%s\n" "$rep_out" "$report_dir"
+  fi
+  emit_g 100 "掃描完成。"
 }
 
 menu_preview() {
+  local new_port
+  new_port="$(tui_input "設定網頁預覽 Port" "請輸入監聽埠號（建議使用 1024 以上）：" "$PREVIEW_PORT")"
+  [ -n "$new_port" ] || return 0
+  PREVIEW_PORT="$new_port"
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "<VM_IP>")"
-  local msg="將在背景前景啟動臨時網頁伺服器（按 Ctrl+C 結束）：\n\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n若從 Mac 遠端連線，請在 Mac 終端機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
-  tui_msg "網頁預覽報告" "$msg"
+  local msg="將在目前畫面啟動臨時網頁伺服器（按 Ctrl+C 結束）：\n\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n若需直接從區網連線，請先確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）\n\n若從 Mac 透過 SSH 轉發，請在 Mac 執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
+  tui_msg "網頁預覽報告" "$msg" 21 76
   python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" || true
 }
 
@@ -412,25 +486,34 @@ menu_scan() {
   local mode="" path_arg="" engines=""
   if [ -n "$TUI" ]; then
     local tsel
-    tsel="$("$TUI" --title "選擇掃描標的" --menu "請選擇要掃描的目標類型：" 15 74 4 \
-      "1" "離線採集資料夾（內含多個主機子目錄，用方向鍵瀏覽選取）" \
+    tsel="$("$TUI" --title "選擇掃描標的" --menu "請選擇掃描類型：" 15 74 4 \
+      "1" "離線採集資料夾（方向鍵瀏覽選取）" \
       "2" "Podman 容器映像 .tar 檔或資料夾" \
       "3" "本機（唯讀掃描）" \
       3>&1 1>&2 2>&3 || true)"
     case "$tsel" in
-      1) mode="collected"; path_arg="$(browse_path dir /root)" ;;
-      2) mode="tar"; path_arg="$(browse_path tar /root)" ;;
+      1) mode="collected"; path_arg="$(browse_path dir "$PACK_DIR")" ;;
+      2) mode="tar"; path_arg="$(browse_path tar "$PACK_DIR")" ;;
       3) mode="local"; path_arg="/" ;;
       *) return 0 ;;
     esac
     [ -n "$path_arg" ] || return 0
     engines="$("$TUI" --title "選擇掃描工具（空白鍵勾選）" --checklist \
-      "請勾選本次要使用的工具（尚未安裝的會自動略過）：" 16 76 4 \
+      "請勾選這次要執行的工具（尚未安裝的會自動略過）：" 16 76 4 \
       "trivy" "Trivy — OS／容器／lockfile 快掃" ON \
-      "grype" "Syft+Grype — SBOM、EPSS/Risk 與 OpenVEX" ON \
+      "grype" "Syft+Grype — SBOM、EPSS/Risk 與套件變化" ON \
       "osv"   "OSV-Scanner — Python/Node 相依與 API 查詢" ON \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$engines" ] || return 0
+    local sumf
+    sumf="$(mktemp)"
+    ( run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0
+    local result_txt
+    result_txt="$(cat "$sumf")"
+    rm -f "$sumf"
+    if tui_yesno "掃描完成" "${result_txt}\n\n是否現在啟動網頁預覽？"; then
+      menu_preview
+    fi
   else
     echo "=== 開始掃描 ==="
     echo "  1) 離線採集資料夾  2) Podman .tar  3) 本機"
@@ -443,10 +526,7 @@ menu_scan() {
     esac
     read -r -p "工具（預設 trivy grype osv）: " engines
     engines="${engines:-trivy grype osv}"
-  fi
-  run_scan_job "$mode" "$path_arg" "$engines"
-  if tui_yesno "掃描完成" "已完成報告產生，是否立即啟動網頁預覽（埠號 ${PREVIEW_PORT}）？"; then
-    menu_preview
+    run_scan_job "$mode" "$path_arg" "$engines" false ""
   fi
 }
 
@@ -481,9 +561,9 @@ menu_diff() {
       i=$((i + 1))
     done
     local bidx nidx
-    bidx="$("$TUI" --title "比較兩次報告 — 基準報告" --menu "選擇舊報告（Before）：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
+    bidx="$("$TUI" --title "比較兩次報告 — 基準" --menu "選擇舊報告：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
     [ -n "$bidx" ] || return 0
-    nidx="$("$TUI" --title "比較兩次報告 — 新報告" --menu "選擇新報告（After）：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
+    nidx="$("$TUI" --title "比較兩次報告 — 最新" --menu "選擇新報告：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
     [ -n "$nidx" ] || return 0
     bpath="${rdirs[$((bidx-1))]}"
     npath="${rdirs[$((nidx-1))]}"
@@ -504,7 +584,7 @@ menu_diff() {
 menu_exceptions() {
   local xsel=""
   if [ -n "$TUI" ]; then
-    xsel="$("$TUI" --title "例外／風險接受清單" --menu "檔案：${EXC_FILE}" 14 74 3 \
+    xsel="$("$TUI" --title "例外與風險接受清單" --menu "檔案：${EXC_FILE}" 14 74 3 \
       "1" "檢視目前例外" \
       "2" "新增一筆例外" \
       "3" "清空所有例外" \
@@ -517,11 +597,11 @@ menu_exceptions() {
     1) tui_msg "目前例外清單" "$(cat "$EXC_FILE")" ;;
     2)
       local xid xtgt xpkg xrsn xexp
-      xid="$(tui_input "新增例外" "CVE / 編號（必填）：" "")"
+      xid="$(tui_input "新增例外" "CVE／編號（必填）：" "")"
       [ -n "$xid" ] || return 0
       xtgt="$(tui_input "新增例外" "適用主機或映像（* 代表全部）：" "*")"
       xpkg="$(tui_input "新增例外" "適用套件（* 代表全部）：" "*")"
-      xrsn="$(tui_input "新增例外" "接受或忽略理由：" "")"
+      xrsn="$(tui_input "新增例外" "理由：" "")"
       xexp="$(tui_input "新增例外" "到期日 YYYY-MM-DD（選填）：" "")"
       python3 - "$EXC_FILE" "$xid" "$xtgt" "$xpkg" "$xrsn" "$xexp" <<'PY'
 import json, sys
@@ -544,9 +624,9 @@ PY
 menu_clean() {
   local csel=""
   if [ -n "$TUI" ]; then
-    csel="$("$TUI" --title "環境與暫存清除" --menu "選擇要清空的目錄（不會影響系統其他檔案）：" 15 74 3 \
+    csel="$("$TUI" --title "清除暫存與報告" --menu "只會清理本工具目錄下的檔案：" 15 74 3 \
       "1" "暫存工作區 (${WORK_DIR})" \
-      "2" "所有歷史報告 (${REPORT_ROOT})" \
+      "2" "歷史報告 (${REPORT_ROOT})" \
       "3" "離線資料庫快取 (${CACHE_DIR})" \
       3>&1 1>&2 2>&3 || true)"
   else
@@ -568,32 +648,32 @@ menu_clean() {
   fi
 }
 
+menu_about() {
+  local info="ucss-pack v0.2.1（安裝目錄：${PACK_DIR}）\n\n官方公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n三組工具公開說明：\n- Trivy（OS／容器／lockfile 快掃，DB 約 1.9G）：\n  https://trivy.dev/\n  https://github.com/aquasecurity/trivy\n\n- Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft\n  https://github.com/anchore/grype\n\n- OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/\n  https://github.com/google/osv-scanner"
+  tui_msg "工具說明與官方連結" "$info" 22 78
+}
+
 main_menu() {
   while true; do
     local choice=""
     if [ -n "$TUI" ]; then
-      choice="$("$TUI" --title "ucss-pack v0.2.0" --menu "Ubuntu Multi-Scanner Pack（方向鍵選擇，Enter 確認）" 19 76 8 \
-        "1" "安裝 / 更新掃描工具（可自行勾選與查看適用場景）" \
-        "2" "開始掃描（可瀏覽選取資料夾或 .tar 檔）" \
+      choice="$("$TUI" --title "ucss-pack v0.2.1" --menu "專案路徑：${PACK_DIR}" 20 76 9 \
+        "1" "安裝／更新掃描工具（可勾選）" \
+        "2" "開始掃描（瀏覽選取資料夾或 .tar）" \
         "3" "查看最近報告清單" \
-        "4" "啟動網頁預覽（埠號 ${PREVIEW_PORT}）" \
-        "5" "比較兩次掃描差異（Diff）" \
-        "6" "管理例外 / 風險接受清單" \
-        "7" "環境與暫存清除" \
+        "4" "啟動網頁預覽（可自訂 Port）" \
+        "5" "手動比較兩份報告（Diff）" \
+        "6" "管理例外／風險接受清單" \
+        "7" "清除暫存、報告或快取" \
+        "8" "工具說明與官方連結" \
         "0" "離開" \
         3>&1 1>&2 2>&3 || echo "0")"
     else
       echo ""
-      echo "=== ucss-pack v0.2.0 ==="
-      echo "  1) 安裝 / 更新掃描工具（可自選）"
-      echo "  2) 開始掃描"
-      echo "  3) 查看最近報告清單"
-      echo "  4) 啟動網頁預覽（埠號 ${PREVIEW_PORT}）"
-      echo "  5) 比較兩次掃描差異（Diff）"
-      echo "  6) 管理例外 / 風險接受清單"
-      echo "  7) 環境與暫存清除"
-      echo "  0) 離開"
-      read -r -p "請選擇 [0-7]: " choice
+      echo "=== ucss-pack v0.2.1（${PACK_DIR}）==="
+      echo "  1) 安裝／更新掃描工具  2) 開始掃描  3) 報告清單  4) 網頁預覽"
+      echo "  5) 手動比較 Diff       6) 例外清單  7) 清除暫存  8) 官方連結  0) 離開"
+      read -r -p "請選擇 [0-8]: " choice
     fi
     case "$choice" in
       1) menu_update ;;
@@ -603,6 +683,7 @@ main_menu() {
       5) menu_diff ;;
       6) menu_exceptions ;;
       7) menu_clean ;;
+      8) menu_about ;;
       0) echo "Bye!"; exit 0 ;;
       *) ;;
     esac
@@ -613,7 +694,7 @@ main_menu() {
 if [ "${1:-}" = "auto" ]; then
   case "${2:-}" in
     update) run_update_selected "${3:-trivy grype osv}" ;;
-    scan) run_scan_job "${3:-collected}" "${4:-}" "${5:-trivy,grype,osv}" ;;
+    scan) run_scan_job "${3:-collected}" "${4:-}" "${5:-trivy,grype,osv}" false "" ;;
     diff) python3 "${PACK_DIR}/report_gen.py" diff "$3" "$4" "$5" ;;
     *) echo "Unknown auto action" >&2; exit 1 ;;
   esac

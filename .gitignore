@@ -5,6 +5,8 @@ cache/
 # Scan outputs & temporary workspace
 reports/
 work/
+collected/
+collected-*/
 
 # Local exception list (may contain internal hostnames)
 exceptions/ignore.json

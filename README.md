@@ -1,8 +1,15 @@
-# ucss-pack v0.2.0 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.2.1 (Ubuntu Multi-Scanner Pack)
 
-A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` with plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, inline diff, and exception tracking**.
+A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
-> **Zero hardcoding**: The tool never hardcodes specific CVE IDs or kernel module names. It collects generic runtime state (`uname -r`, reboot-required status, full `lsmod`, Livepatch status, OS EOL) so it stays useful for future vulnerabilities.
+> **Zero hardcoding**: The tool never hardcodes specific CVE IDs or kernel module names. Works as any non-root user and from any clone directory.
+
+## References
+
+- Canonical Announcement: [Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program)
+- **Trivy**: [trivy.dev](https://trivy.dev/) / [GitHub](https://github.com/aquasecurity/trivy) — fast OS, container & lockfile scanning (`~1.9G` DB)
+- **Syft + Grype**: [Syft](https://github.com/anchore/syft) / [Grype](https://github.com/anchore/grype) — standard SBOM, EPSS/Risk ranking & OpenVEX (`~4.1G` DB)
+- **OSV-Scanner**: [Docs](https://google.github.io/osv-scanner/) / [GitHub](https://github.com/google/osv-scanner) — Python/Node lockfiles & guided remediation (`~253M` PyPI/npm DB)
 
 ---
 
@@ -44,13 +51,15 @@ chmod +x scanpack.sh report_gen.py
 ./scanpack.sh
 ```
 
-Follow the numbered menu:
-1. Install / check updates for binaries & vulnerability DBs
-2. Start a scan (offline folder / Podman `.tar` / local host)
+Follow the blue TUI menu:
+1. Install / update selected tools & DBs (skips downloading if already latest)
+2. Start a scan (browse folders or `.tar` files with arrow keys)
 3. List recent reports (`report.html` / `diff.html`)
-4. Compare two scans (Day 2 Diff)
-5. Manage exceptions (`exceptions/ignore.json`)
-6. Safe cleanup (`work/` / `reports/` / `cache/`)
+4. Launch temporary HTTP preview (customizable port, default `18473`, with `ufw` reminder)
+5. Manual report diff
+6. Manage exceptions (`exceptions/ignore.json`)
+7. Safe cleanup (`work/` / `reports/` / `cache/`)
+8. Tool documentation & official links
 
 ### Optional Cron Example (Day 2 Automation)
 

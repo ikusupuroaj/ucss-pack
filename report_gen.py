@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.2.0 — report_gen.py
+ucss-pack v0.2.1 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
-- Single-file tabbed HTML report (Canonical/Vanilla palette per DESIGN.md).
-- SVG donut charts, collapsible per-host cards, plain-language tool comparison,
-  balanced embedded findings with pagination, click-to-expand details, and built-in diff.
+- Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
+- Per-target unique ID (target_uid) matching across historical reports.
+- Package diff from Syft CycloneDX SBOM (upgraded/changed, added, removed).
+- Official Canonical announcement & tool documentation links.
 """
 import csv
+import glob
+import hashlib
 import html
 import json
 import os
@@ -45,12 +48,10 @@ def norm_sev(s: str) -> str:
 
 
 def pick_best_fixed(a: str, b: str) -> str:
-    """Keep the lexicographically newer / non-empty single representative version consistently."""
     if not a:
         return b
     if not b:
         return a
-    # Prefer version without '~' prerelease/backport suffix when base matches, else larger string
     if "~" in a and "~" not in b:
         return b
     if "~" in b and "~" not in a:
@@ -97,20 +98,18 @@ def is_exception_match(exc_list: list, target: str, cve_id: str, pkg: str):
     return None
 
 
-def parse_runtime(rt_path: str) -> dict:
+def parse_runtime(rt_path: str, fallback_name: str, kind: str) -> dict:
     data = load_json_safe(rt_path)
     if not isinstance(data, dict):
-        return {
-            "os_pretty": "未知 / 容器映像",
-            "kernel_running": "N/A",
-            "reboot_required": False,
-            "reboot_pkgs": [],
-            "livepatch": "未提供",
-            "eol": False,
-            "eol_note": "",
-            "modules": [],
-        }
+        data = {}
+    uid = str(data.get("target_uid") or "").strip()
+    if not uid:
+        seed = f"{kind}:{fallback_name}"
+        uid = "name-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
     return {
+        "target_uid": uid,
+        "image_id": str(data.get("image_id") or "").strip(),
+        "container_id": str(data.get("container_id") or "").strip(),
         "os_pretty": data.get("os_pretty") or "未知",
         "kernel_running": data.get("kernel_running") or "N/A",
         "reboot_required": bool(data.get("reboot_required")),
@@ -120,6 +119,27 @@ def parse_runtime(rt_path: str) -> dict:
         "eol_note": data.get("eol_note") or "",
         "modules": data.get("modules") or [],
     }
+
+
+def extract_packages_from_sbom(sbom_path: str) -> dict:
+    """Extract {pkg_name: version} map from Syft CycloneDX JSON for package diff."""
+    d = load_json_safe(sbom_path)
+    if not isinstance(d, dict):
+        return {}
+    pkgs = {}
+    for comp in d.get("components") or []:
+        ctype = comp.get("type") or ""
+        if ctype in ("file", "operating-system"):
+            continue
+        name = str(comp.get("name") or "").strip()
+        ver = str(comp.get("version") or "").strip()
+        if not name or not ver:
+            continue
+        # Keep deterministic sorted version list if duplicate names appear
+        if name in pkgs and pkgs[name] != ver:
+            continue
+        pkgs[name] = ver
+    return pkgs
 
 
 def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
@@ -138,18 +158,9 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
             title = (v.get("Title") or v.get("Description") or "").strip()[:260]
             key = (target, cid, pkg)
             rec = findings.setdefault(key, {
-                "target": target,
-                "id": cid,
-                "package": pkg,
-                "version": ver,
-                "fixed_version": fixed_ver,
-                "fixed": bool(fixed_ver),
-                "severity": sev,
-                "epss": 0.0,
-                "risk": 0.0,
-                "ecos": set(),
-                "engines": set(),
-                "title": title,
+                "target": target, "id": cid, "package": pkg, "version": ver,
+                "fixed_version": fixed_ver, "fixed": bool(fixed_ver), "severity": sev,
+                "epss": 0.0, "risk": 0.0, "ecos": set(), "engines": set(), "title": title,
             })
             rec["engines"].add("trivy")
             rec["ecos"].add(res.get("Type") or "os")
@@ -200,18 +211,9 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
         title = (v.get("description") or "").strip()[:260]
         key = (target, cid, pkg)
         rec = findings.setdefault(key, {
-            "target": target,
-            "id": cid,
-            "package": pkg,
-            "version": ver,
-            "fixed_version": fixed_ver,
-            "fixed": is_fixed,
-            "severity": sev,
-            "epss": epss_val,
-            "risk": risk_val,
-            "ecos": set(),
-            "engines": set(),
-            "title": title,
+            "target": target, "id": cid, "package": pkg, "version": ver,
+            "fixed_version": fixed_ver, "fixed": is_fixed, "severity": sev,
+            "epss": epss_val, "risk": risk_val, "ecos": set(), "engines": set(), "title": title,
         })
         rec["engines"].add("grype")
         rec["ecos"].add(a.get("type") or "pkg")
@@ -280,18 +282,9 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                 fixed_ver = sorted(set(fixed_vers))[0] if is_fixed else ""
                 key = (target, cid, pkg)
                 rec = findings.setdefault(key, {
-                    "target": target,
-                    "id": cid,
-                    "package": pkg,
-                    "version": ver,
-                    "fixed_version": fixed_ver,
-                    "fixed": is_fixed,
-                    "severity": sev,
-                    "epss": 0.0,
-                    "risk": 0.0,
-                    "ecos": set(),
-                    "engines": set(),
-                    "title": title,
+                    "target": target, "id": cid, "package": pkg, "version": ver,
+                    "fixed_version": fixed_ver, "fixed": is_fixed, "severity": sev,
+                    "epss": 0.0, "risk": 0.0, "ecos": set(), "engines": set(), "title": title,
                 })
                 rec["engines"].add("osv")
                 rec["ecos"].add(eco)
@@ -308,7 +301,6 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
 
 
 def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
-    """Include ALL fixable rows first, then fill remaining quota round-robin across targets."""
     fixable = [r for r in rows if r["fixed"]]
     unfixable = [r for r in rows if not r["fixed"]]
     if len(fixable) >= max_rows:
@@ -342,32 +334,110 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
     return selected
 
 
-def build_inline_diff(prev_summary_path: str, cur_summary: dict):
-    if not prev_summary_path or not os.path.exists(prev_summary_path):
-        return None
-    prev = load_json_safe(prev_summary_path)
-    if not prev:
-        return None
-    bs = set(prev.get("active_keys") or [])
-    ns = set(cur_summary.get("active_keys") or [])
-    added_keys = sorted(ns - bs)
-    resolved_keys = sorted(bs - ns)
-    persisted_count = len(bs & ns)
-    pmeta = prev.get("key_meta") or {}
-    nmeta = cur_summary.get("key_meta") or {}
-    return {
-        "base_dir": prev.get("report_dir") or os.path.basename(os.path.dirname(prev_summary_path)),
-        "base_time": prev.get("generated_at") or "",
-        "cur_dir": cur_summary.get("report_dir") or "",
-        "added_count": len(added_keys),
-        "resolved_count": len(resolved_keys),
-        "persisted_count": persisted_count,
-        "added_sample": [nmeta.get(k) or {"id": k} for k in added_keys[:200]],
-        "resolved_sample": [pmeta.get(k) or {"id": k} for k in resolved_keys[:200]],
-    }
+def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
+    """
+    Match each target in cur_summary against its OWN most recent previous snapshot by target_uid.
+    prev_source may be either a single previous summary.json path OR the reports root directory.
+    """
+    if not prev_source or not os.path.exists(prev_source):
+        return []
+    cur_dir_name = cur_summary.get("report_dir") or ""
+    if os.path.isdir(prev_source):
+        cand_files = sorted(glob.glob(os.path.join(prev_source, "*", "summary.json")), reverse=True)
+    else:
+        cand_files = [prev_source]
+
+    prev_docs = []
+    for p in cand_files:
+        if os.path.basename(os.path.dirname(p)) == cur_dir_name:
+            continue
+        doc = load_json_safe(p)
+        if isinstance(doc, dict):
+            prev_docs.append(doc)
+    if not prev_docs:
+        return []
+
+    results = []
+    cur_meta = cur_summary.get("key_meta") or {}
+    cur_target_meta = cur_summary.get("target_meta") or {}
+    cur_pkgs_all = cur_summary.get("packages") or {}
+
+    for tname, tinfo in cur_target_meta.items():
+        uid = tinfo.get("target_uid") or ""
+        matched_doc = None
+        matched_prev_name = None
+        for doc in prev_docs:
+            ptm = doc.get("target_meta") or {}
+            # 1) Match by target_uid (preferred)
+            if uid:
+                for pname, pinfo in ptm.items():
+                    if pinfo.get("target_uid") == uid:
+                        matched_doc = doc
+                        matched_prev_name = pname
+                        break
+            # 2) Backward-compat fallback: older summary.json without target_meta
+            if not matched_doc and not ptm and tname in (doc.get("targets") or []):
+                matched_doc = doc
+                matched_prev_name = tname
+            if matched_doc:
+                break
+        if not matched_doc:
+            continue
+
+        # CVE diff strictly scoped to THIS host
+        cur_keys = {k for k in (cur_summary.get("active_keys") or []) if k.startswith(tname + "|")}
+        prev_keys_raw = {k for k in (matched_doc.get("active_keys") or []) if k.startswith(matched_prev_name + "|")}
+        # Normalize key prefix to (cve, pkg) so renamed dirs with same target_uid still diff accurately
+        cur_map = {tuple(k.split("|", 2)[1:]): k for k in cur_keys}
+        prev_map = {tuple(k.split("|", 2)[1:]): k for k in prev_keys_raw}
+        cur_cp = set(cur_map.keys())
+        prev_cp = set(prev_map.keys())
+        added_cp = sorted(cur_cp - prev_cp)
+        resolved_cp = sorted(prev_cp - cur_cp)
+        persisted_cnt = len(cur_cp & prev_cp)
+
+        pmeta = matched_doc.get("key_meta") or {}
+        # Package diff from Syft SBOM
+        cpkgs = cur_pkgs_all.get(tname) or {}
+        ppkgs = (matched_doc.get("packages") or {}).get(matched_prev_name) or {}
+        pkg_upgraded, pkg_added, pkg_removed = [], [], []
+        if cpkgs and ppkgs:
+            for pname in sorted(set(cpkgs.keys()) | set(ppkgs.keys())):
+                ov = ppkgs.get(pname)
+                nv = cpkgs.get(pname)
+                if ov and nv and ov != nv:
+                    pkg_upgraded.append({"name": pname, "old": ov, "new": nv})
+                elif nv and not ov:
+                    pkg_added.append({"name": pname, "ver": nv})
+                elif ov and not nv:
+                    pkg_removed.append({"name": pname, "ver": ov})
+
+        prev_img = ((matched_doc.get("target_meta") or {}).get(matched_prev_name) or {}).get("image_id") or ""
+        cur_img = tinfo.get("image_id") or ""
+        results.append({
+            "target": tname,
+            "target_uid": uid,
+            "base_dir": matched_doc.get("report_dir") or "",
+            "base_time": matched_doc.get("generated_at") or "",
+            "prev_image_id": prev_img,
+            "cur_image_id": cur_img,
+            "resolved_count": len(resolved_cp),
+            "added_count": len(added_cp),
+            "persisted_count": persisted_cnt,
+            "resolved_sample": [pmeta.get(prev_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in resolved_cp[:120]],
+            "added_sample": [cur_meta.get(cur_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in added_cp[:120]],
+            "pkg_diff_available": bool(cpkgs and ppkgs),
+            "pkg_upgraded": pkg_upgraded[:120],
+            "pkg_upgraded_total": len(pkg_upgraded),
+            "pkg_added": pkg_added[:80],
+            "pkg_added_total": len(pkg_added),
+            "pkg_removed": pkg_removed[:80],
+            "pkg_removed_total": len(pkg_removed),
+        })
+    return results
 
 
-def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = ""):
+def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     raw_dir = os.path.join(report_dir, "raw")
     targets = load_json_safe(os.path.join(report_dir, "targets.json")) or []
     exc_list = load_exceptions(exceptions_path)
@@ -376,11 +446,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
     engine_counts = Counter()
     raw_totals = {}
     runtimes = {}
+    packages_by_target = {}
 
     for t in targets:
         name = t["name"]
-        runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"))
-        runtimes[name]["kind"] = t.get("kind") or "host-collected"
+        kind = t.get("kind") or "host-collected"
+        runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind)
+        runtimes[name]["kind"] = kind
+        packages_by_target[name] = extract_packages_from_sbom(os.path.join(raw_dir, f"{name}.cdx.json"))
         parse_trivy(os.path.join(raw_dir, f"{name}-trivy.json"), name, findings, engine_counts, raw_totals)
         parse_grype(os.path.join(raw_dir, f"{name}-grype.json"), name, findings, engine_counts, raw_totals)
         parse_osv(os.path.join(raw_dir, f"{name}-osv.json"), name, findings, engine_counts, raw_totals)
@@ -423,7 +496,6 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
         r["id"],
     ))
 
-    # Full CSV export (never truncated)
     csv_path = os.path.join(report_dir, "findings.csv")
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
@@ -446,6 +518,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
     single_1 = sum(1 for r in active_rows if r["engine_count"] == 1)
 
     target_cards = []
+    target_meta = {}
     blindspots = []
     reboot_count = 0
     eol_count = 0
@@ -464,7 +537,6 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
             reboot_count += 1
         if rt["eol"]:
             eol_count += 1
-        # Flag any engine reporting 0 when another engine found vulnerabilities
         other_max = max(t_grype, t_osv, t_trivy)
         if other_max > 0:
             zero_engines = []
@@ -475,22 +547,29 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
             if t_osv == 0:
                 zero_engines.append("OSV-Scanner")
             if zero_engines:
-                reason = "（可能已過標準支援期或該生態系資料庫尚未涵蓋）" if rt["eol"] else "（建議搭配其他工具結果一起判讀）"
-                blindspots.append(f"{name}：{', '.join(zero_engines)} 回報 0 筆，但其他工具找到最多 {other_max} 筆{reason}")
+                reason = "（可能已過標準支援期，或資料庫尚未涵蓋此版本）" if rt["eol"] else "（建議搭配其他工具結果一起判讀）"
+                blindspots.append(f"{name}：{', '.join(zero_engines)} 回報 0 筆，但其他工具最多找到 {other_max} 筆{reason}")
 
         if t_hi_fix > 0:
-            level, label = "crit", "建議優先修補"
+            level, label = "crit", "先處理"
             host_health["crit"] += 1
         elif rt["reboot_required"] or rt["eol"]:
-            level, label = "warn", "需排程處理"
+            level, label = "warn", "排程處理"
             host_health["warn"] += 1
         else:
-            level, label = "ok", "狀態穩定"
+            level, label = "ok", "正常"
             host_health["ok"] += 1
 
-        t_sevs = Counter(r["severity"] for r in t_rows)
+        target_meta[name] = {
+            "target_uid": rt["target_uid"],
+            "kind": rt["kind"],
+            "image_id": rt["image_id"],
+            "container_id": rt["container_id"],
+        }
         target_cards.append({
             "name": name,
+            "target_uid": rt["target_uid"],
+            "image_id": rt["image_id"],
             "kind_label": KIND_LABEL.get(rt["kind"], rt["kind"]),
             "level": level,
             "label": label,
@@ -504,16 +583,15 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
             "active_total": len(t_rows),
             "fixable_total": t_fix,
             "high_fixable": t_hi_fix,
-            "sev_critical": t_sevs.get("CRITICAL", 0),
-            "sev_high": t_sevs.get("HIGH", 0),
             "trivy": t_trivy,
             "grype": t_grype,
             "osv": t_osv,
+            "pkg_count": len(packages_by_target.get(name) or {}),
             "module_count": len(rt["modules"]),
             "modules": rt["modules"],
         })
 
-    # Top priority actions — balanced across hosts (pick #1 per host first, then fill up to 6)
+    # Balanced priority actions across targets
     action_groups = defaultdict(lambda: {"count": 0, "max_sev": 0, "max_eng": 0, "fixed_ver": "", "cves": set(), "max_risk": 0.0})
     for r in active_rows:
         if not r["fixed"]:
@@ -532,9 +610,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
         action_groups.items(),
         key=lambda kv: (-kv[1]["max_eng"], -kv[1]["max_sev"], -kv[1]["count"], -kv[1]["max_risk"]),
     )
-    top_actions = []
-    seen_targets = set()
-    used_keys = set()
+    top_actions, seen_targets, used_keys = [], set(), set()
     for k, ag in sorted_actions:
         if k[0] not in seen_targets:
             seen_targets.add(k[0])
@@ -562,6 +638,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
         "targets": [t["name"] for t in targets],
+        "target_meta": target_meta,
+        "packages": packages_by_target,
         "kpis": {
             "target_count": len(targets),
             "active_findings": len(active_rows),
@@ -588,7 +666,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
     with open(os.path.join(report_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
-    inline_diff = build_inline_diff(prev_summary_path, summary)
+    host_diffs = build_per_host_diff(summary, prev_source)
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
 
     payload = json.dumps({
@@ -601,7 +679,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
         "target_cards": target_cards,
         "top_actions": top_actions,
         "blindspots": blindspots,
-        "diff": inline_diff,
+        "host_diffs": host_diffs,
         "rows": embedded_rows,
         "rows_total": len(rows),
     }, ensure_ascii=False).replace("</", "<\\/")
@@ -611,15 +689,15 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_summary_path: str = "
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>弱點掃描報告 — ucss-pack</title>
+<title>弱點掃描報告｜ucss-pack</title>
 <style>
 :root {
   --orange:#E95420; --aub:#2C001E; --aub2:#5E2750; --aub3:#772953;
   --bg:#F5F5F5; --card:#FFFFFF; --line:#DEDEDE; --text:#1A1A1A; --muted:#5A5A5A;
-  --ok:#0E8420; --warn:#B07A00; --crit:#C7162B; --low:#0066CC;
+  --ok:#0E8420; --warn:#B07A00; --crit:#C7162B;
 }
 * { box-sizing:border-box; }
-body { margin:0; font-family:'Ubuntu','Noto Sans TC',system-ui,-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+body { margin:0; font-family:'Ubuntu','Noto Sans TC',system-ui,-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
 header { background:var(--aub); color:#fff; padding:18px 24px 0; }
 .head-top { max-width:1280px; margin:0 auto; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding-bottom:14px; }
 .head-top h1 { margin:0; font-size:20px; font-weight:600; }
@@ -634,9 +712,10 @@ main { max-width:1280px; margin:20px auto; padding:0 18px 48px; }
 .panel.active { display:block; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:16px; }
 h2 { margin:0 0 12px; font-size:16px; color:var(--aub); border-left:4px solid var(--orange); padding-left:10px; }
-.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:16px; }
+h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:12px; margin-bottom:16px; }
 .kpi { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px 14px; }
-.kpi .val { font-size:26px; font-weight:700; color:var(--aub); line-height:1.15; }
+.kpi .val { font-size:25px; font-weight:700; color:var(--aub); line-height:1.15; }
 .kpi.crit .val { color:var(--crit); }
 .kpi.warn .val { color:var(--warn); }
 .kpi.ok .val { color:var(--ok); }
@@ -670,7 +749,7 @@ h2 { margin:0 0 12px; font-size:16px; color:var(--aub); border-left:4px solid va
 input[type="text"], select { padding:6px 10px; border:1px solid var(--line); border-radius:4px; font-size:13px; font-family:inherit; }
 .row-count { margin-left:auto; font-size:12px; color:var(--muted); }
 table { width:100%; border-collapse:collapse; font-size:12.5px; table-layout:fixed; }
-th, td { border-bottom:1px solid #EAEAEA; padding:8px 8px; text-align:left; vertical-align:top; }
+th, td { border-bottom:1px solid #EAEAEA; padding:8px; text-align:left; vertical-align:top; }
 th { background:#F2F2F2; position:sticky; top:0; z-index:1; font-weight:600; }
 tr.data-row { cursor:pointer; }
 tr.data-row:hover { background:#FAF6F8; }
@@ -680,9 +759,12 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
 .mono { font-family:'Ubuntu Mono','SF Mono',monospace; font-size:12px; }
 .small { font-size:12px; color:var(--muted); }
 .pager { display:flex; gap:8px; align-items:center; justify-content:flex-end; margin-top:12px; font-size:12.5px; }
-.pager button { padding:5px 12px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; font-family:inherit; }
+.pager button, .btn-link { padding:5px 12px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; font-family:inherit; font-size:12px; }
 .pager button:disabled { opacity:.45; cursor:default; }
-.btn-link { background:none; border:1px solid var(--line); border-radius:4px; padding:4px 10px; font-size:12px; cursor:pointer; }
+.ref-list { margin:0; padding-left:18px; font-size:13px; line-height:1.9; }
+.ref-list a { color:var(--aub2); }
+footer { max-width:1280px; margin:0 auto; padding:0 18px 28px; font-size:12px; color:var(--muted); }
+footer a { color:var(--aub2); }
 </style>
 </head>
 <body>
@@ -692,7 +774,7 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
       <h1>弱點掃描報告｜ucss-pack</h1>
       <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span></div>
     </div>
-    <span class="badge-ver">v0.2.0 單檔離線版</span>
+    <span class="badge-ver">v0.2.1 單檔離線版</span>
   </div>
   <nav class="tabs" id="tabNav">
     <button data-tab="overview" class="active">總覽</button>
@@ -706,12 +788,12 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
   <!-- Tab 1: Overview -->
   <section class="panel active" id="tab-overview">
     <div class="card">
-      <h2>整體概況</h2>
+      <h2>整體狀態</h2>
       <div class="kpis" id="kpiBox"></div>
       <div class="charts" id="chartsBox"></div>
     </div>
     <div class="card">
-      <h2>優先處理建議（依多工具共報與可修補數排序）</h2>
+      <h2>建議先處理的套件</h2>
       <ul class="action-list" id="actionList"></ul>
     </div>
   </section>
@@ -719,14 +801,14 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
   <!-- Tab 2: Hosts -->
   <section class="panel" id="tab-hosts">
     <div class="card">
-      <h2>受檢主機與映像清單</h2>
+      <h2>主機與容器映像清單</h2>
       <div class="controls">
-        <input type="text" id="hSearch" placeholder="搜尋主機名稱或作業系統..." style="min-width:240px;">
+        <input type="text" id="hSearch" placeholder="搜尋名稱、作業系統或核心版本" style="min-width:240px;">
         <select id="hLevel">
           <option value="">全部狀態</option>
-          <option value="crit">建議優先修補</option>
-          <option value="warn">需排程處理</option>
-          <option value="ok">狀態穩定</option>
+          <option value="crit">先處理</option>
+          <option value="warn">排程處理</option>
+          <option value="ok">正常</option>
         </select>
         <button class="btn-link" id="hExpandAll">全部展開</button>
         <button class="btn-link" id="hCollapseAll">全部收合</button>
@@ -736,23 +818,31 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
     </div>
   </section>
 
-  <!-- Tab 3: Tool Comparison -->
+  <!-- Tab 3: Tools -->
   <section class="panel" id="tab-tools">
     <div class="card">
       <h2>這三套工具掃出來差在哪？</h2>
       <div class="explain-box">
-        不同工具使用的漏洞資料庫與判讀標準不一樣，有時候 A 工具報 0 筆、B 工具卻找到上百筆。
-        把三套工具放在一起對照，可以快速抓出兩件事：<strong>① 大家都同意的漏洞（最值得先修）</strong>、<strong>② 單一工具漏報的主機（避免誤以為沒事）</strong>。
+        不同工具查的漏洞庫和判定標準不完全一樣。把結果放在一起比對，主要用來確認兩件事：<strong>① 三套都報的漏洞（可信度最高，先修）</strong>，以及 <strong>② 哪台主機出現「單一工具報 0 筆」，避免誤以為沒事</strong>。
       </div>
       <div id="consensusBox"></div>
     </div>
     <div class="card">
-      <h2>可能漏報的主機提醒</h2>
+      <h2>可能漏報的主機</h2>
       <div id="blindspotBox"></div>
+    </div>
+    <div class="card">
+      <h2>官方公告與工具說明</h2>
+      <ul class="ref-list">
+        <li>Canonical 公告：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Ubuntu Certified Security Scanner Program</a></li>
+        <li>Trivy：<a href="https://trivy.dev/" target="_blank" rel="noopener">trivy.dev</a>（<a href="https://github.com/aquasecurity/trivy" target="_blank" rel="noopener">GitHub</a>）— OS、容器與相依檔快掃</li>
+        <li>Syft + Grype：<a href="https://github.com/anchore/syft" target="_blank" rel="noopener">Syft</a> / <a href="https://github.com/anchore/grype" target="_blank" rel="noopener">Grype</a> — 產出標準 SBOM、支援 EPSS 與 OpenVEX</li>
+        <li>OSV-Scanner：<a href="https://google.github.io/osv-scanner/" target="_blank" rel="noopener">官方文件</a>（<a href="https://github.com/google/osv-scanner" target="_blank" rel="noopener">GitHub</a>）— Python、Node 等相依套件掃描與修復建議</li>
+      </ul>
     </div>
   </section>
 
-  <!-- Tab 4: Runtime & Vulnerability Details -->
+  <!-- Tab 4: Details -->
   <section class="panel" id="tab-details">
     <div class="card">
       <h2>核心模組查詢（lsmod）</h2>
@@ -762,9 +852,9 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
       <div id="modResult" class="small"></div>
     </div>
     <div class="card">
-      <h2>漏洞明細（點擊任一列可展開說明）</h2>
+      <h2>漏洞明細（點任一列可看說明）</h2>
       <div class="controls">
-        <input type="text" id="q" placeholder="搜尋 CVE、套件或說明..." style="min-width:210px;">
+        <input type="text" id="q" placeholder="搜尋 CVE、套件或說明" style="min-width:210px;">
         <select id="fTarget"><option value="">全部主機</option></select>
         <select id="fSev">
           <option value="">全部嚴重度</option>
@@ -785,23 +875,14 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
       <div style="overflow-x:auto;">
         <table>
           <colgroup>
-            <col style="width:12%">
-            <col style="width:17%">
-            <col style="width:22%">
-            <col style="width:18%">
-            <col style="width:10%">
-            <col style="width:11%">
-            <col style="width:10%">
+            <col style="width:12%"><col style="width:17%"><col style="width:22%">
+            <col style="width:18%"><col style="width:10%"><col style="width:11%"><col style="width:10%">
           </colgroup>
           <thead>
             <tr>
-              <th>主機</th>
-              <th>CVE / 編號</th>
-              <th>套件與目前版本</th>
-              <th>修補版本</th>
-              <th>嚴重度</th>
-              <th>工具回報</th>
-              <th title="EPSS 為 30 天內被利用機率，Risk 為 Grype 綜合風險分數">EPSS / Risk</th>
+              <th>主機</th><th>CVE／編號</th><th>套件與目前版本</th><th>修補版本</th>
+              <th>嚴重度</th><th>工具回報</th>
+              <th title="EPSS 為 30 天內被利用機率，Risk 為 Grype 風險分數">EPSS／Risk</th>
             </tr>
           </thead>
           <tbody id="tbody"></tbody>
@@ -815,21 +896,23 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
     </div>
   </section>
 
-  <!-- Tab 5: Diff -->
+  <!-- Tab 5: Per-host Diff -->
   <section class="panel" id="tab-diff">
     <div class="card">
-      <h2>與上一次掃描比較</h2>
+      <h2>與上次掃描比較（依相同主機識別碼逐台配對）</h2>
       <div id="diffBox"></div>
     </div>
   </section>
 </main>
+<footer>
+  ucss-pack v0.2.1｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
+</footer>
 <script>
 const DATA = __PAYLOAD__;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.getElementById('genAt').textContent = DATA.generated_at;
 document.getElementById('repDir').textContent = DATA.report_dir;
 
-// Tabs
 document.querySelectorAll('#tabNav button').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#tabNav button').forEach(b => b.classList.remove('active'));
@@ -839,7 +922,6 @@ document.querySelectorAll('#tabNav button').forEach(btn => {
   });
 });
 
-// Helper: SVG Donut Chart
 function donutCard(title, segments) {
   const total = segments.reduce((a, s) => a + s.value, 0) || 1;
   const r = 42, c = 2 * Math.PI * r;
@@ -856,39 +938,37 @@ function donutCard(title, segments) {
   }).join('');
   return `<div class="chart-box">
     <svg width="112" height="112" viewBox="0 0 112 112" style="flex-shrink:0;transform:rotate(-90deg)">
-      <circle cx="56" cy="56" r="${r}" fill="none" stroke="#EAEAEA" stroke-width="18"/>
-      ${arcs}
+      <circle cx="56" cy="56" r="${r}" fill="none" stroke="#EAEAEA" stroke-width="18"/>${arcs}
     </svg>
     <div class="chart-legend"><div style="font-weight:600;margin-bottom:4px;color:#2C001E">${esc(title)}</div>${legend}</div>
   </div>`;
 }
 
-// Tab 1: Overview
 const k = DATA.kpis;
 document.getElementById('kpiBox').innerHTML = [
   ['受檢主機／映像', k.target_count, ''],
   ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
-  ['需要重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
-  ['已過標準支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
-  ['三套工具都報', k.consensus_3, ''],
+  ['待重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
+  ['已過支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
+  ['三套都報', k.consensus_3, ''],
   ['已接受例外', k.excepted_count, ''],
 ].map(([l,v,cls]) => `<div class="kpi ${cls}"><div class="val">${v}</div><div class="lbl">${esc(l)}</div></div>`).join('');
 
 const sc = DATA.sev_counts || {};
 const hh = DATA.host_health || {};
 document.getElementById('chartsBox').innerHTML = [
-  donutCard('主機狀態比例', [
-    { label: '建議優先修補', value: hh.crit || 0, color: '#C7162B' },
-    { label: '需排程處理', value: hh.warn || 0, color: '#D49A00' },
-    { label: '狀態穩定', value: hh.ok || 0, color: '#0E8420' },
+  donutCard('主機狀態', [
+    { label: '先處理', value: hh.crit || 0, color: '#C7162B' },
+    { label: '排程處理', value: hh.warn || 0, color: '#D49A00' },
+    { label: '正常', value: hh.ok || 0, color: '#0E8420' },
   ]),
-  donutCard('漏洞嚴重度分布', [
+  donutCard('嚴重度比例', [
     { label: 'CRITICAL', value: sc.CRITICAL || 0, color: '#C7162B' },
     { label: 'HIGH', value: sc.HIGH || 0, color: '#E95420' },
     { label: 'MEDIUM', value: sc.MEDIUM || 0, color: '#D49A00' },
-    { label: 'LOW / 其他', value: (sc.LOW || 0) + (sc.NEGLIGIBLE || 0) + (sc.UNKNOWN || 0), color: '#8C8C8C' },
+    { label: 'LOW／其他', value: (sc.LOW || 0) + (sc.NEGLIGIBLE || 0) + (sc.UNKNOWN || 0), color: '#8C8C8C' },
   ]),
-  donutCard('修補可行性', [
+  donutCard('是否已有修補', [
     { label: '已有修補版', value: k.fixable_total || 0, color: '#0E8420' },
     { label: '暫無修補版', value: k.unfixable_total || 0, color: '#9E9E9E' },
   ]),
@@ -896,13 +976,12 @@ document.getElementById('chartsBox').innerHTML = [
 
 document.getElementById('actionList').innerHTML = DATA.top_actions.length
   ? DATA.top_actions.map((a,i) => `<li>
-      <div><strong>#${i+1} ${esc(a.target)}</strong> — 升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>
+      <div><strong>#${i+1} ${esc(a.target)}</strong>　升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>
       <div class="small">涵蓋 ${a.cves.map(esc).join('、')}${a.count > a.cves.length ? `…等 ${a.count} 筆` : ''}</div></div>
       <span class="pill eng">可解 ${a.count} 筆｜最高 ${a.max_eng}/3 工具</span>
     </li>`).join('')
-  : '<li>目前沒有偵測到可直接升級修復的項目。</li>';
+  : '<li>目前沒有可直接升級修補的套件。</li>';
 
-// Tab 2: Hosts (collapsible)
 function renderHosts() {
   const q = document.getElementById('hSearch').value.trim().toLowerCase();
   const lv = document.getElementById('hLevel').value;
@@ -911,7 +990,7 @@ function renderHosts() {
     if (q && !(t.name + ' ' + t.os_pretty + ' ' + t.kernel_running).toLowerCase().includes(q)) return false;
     return true;
   });
-  document.getElementById('hCount').textContent = `顯示 ${list.length} / ${DATA.target_cards.length} 台`;
+  document.getElementById('hCount').textContent = `顯示 ${list.length}／${DATA.target_cards.length} 台`;
   document.getElementById('hostList').innerHTML = list.map((t, idx) => `
     <details class="host-acc ${t.level}" ${list.length <= 4 && idx === 0 ? 'open' : ''}>
       <summary>
@@ -922,19 +1001,21 @@ function renderHosts() {
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span class="small">高危可修 <strong>${t.high_fixable}</strong>／總風險 ${t.active_total}</span>
+          <span class="small">高危可修 <strong>${t.high_fixable}</strong>／總數 ${t.active_total}</span>
           <span class="pill ${t.level}">${esc(t.label)}</span>
         </div>
       </summary>
       <div class="host-body">
+        <div class="kv"><b>識別碼（雜湊）</b><span class="mono">${esc(t.target_uid)}</span></div>
         <div class="kv"><b>採集方式</b>${esc(t.kind_label)}</div>
         <div class="kv"><b>執行中核心</b><span class="mono">${esc(t.kernel_running)}</span></div>
         <div class="kv"><b>待重開機</b>${t.reboot_required ? '<strong style="color:#C7162B">是</strong>' : '否'}</div>
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
+        <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
-        <div class="kv"><b>有修補／總數</b>${t.fixable_total} / ${t.active_total}</div>
         <div class="kv"><b>各工具原始筆數</b>Trivy ${t.trivy}｜Grype ${t.grype}｜OSV ${t.osv}</div>
-        ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態備註</b>${esc(t.eol_note)}</div>` : ''}
+        ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
+        ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
       </div>
     </details>`).join('');
 }
@@ -944,7 +1025,6 @@ document.getElementById('hExpandAll').addEventListener('click', () => document.q
 document.getElementById('hCollapseAll').addEventListener('click', () => document.querySelectorAll('#hostList details').forEach(d => d.open = false));
 renderHosts();
 
-// Tab 3: Tool comparison
 const tot = Math.max(1, k.consensus_3 + k.consensus_2 + k.single_1);
 const p3 = (k.consensus_3 * 100 / tot).toFixed(1), p2 = (k.consensus_2 * 100 / tot).toFixed(1), p1 = (k.single_1 * 100 / tot).toFixed(1);
 document.getElementById('consensusBox').innerHTML = `
@@ -957,9 +1037,8 @@ document.getElementById('consensusBox').innerHTML = `
   </div>`;
 document.getElementById('blindspotBox').innerHTML = DATA.blindspots.length
   ? DATA.blindspots.map(b => `<div class="note-box">⚠ ${esc(b)}</div>`).join('')
-  : '<div class="small">目前沒有偵測到單一工具回報 0 筆的明顯落差。</div>';
+  : '<div class="small">目前沒有出現單一工具報 0 筆、其他工具卻找到漏洞的情況。</div>';
 
-// Tab 4: Module search
 function renderModSearch() {
   const q = document.getElementById('modSearch').value.trim().toLowerCase();
   const box = document.getElementById('modResult');
@@ -967,18 +1046,14 @@ function renderModSearch() {
   const hits = DATA.target_cards.map(t => [t.name, (t.modules || []).filter(m => m.toLowerCase().includes(q))]).filter(([,ms]) => ms.length);
   box.innerHTML = hits.length
     ? hits.map(([n,ms]) => `<div><strong>${esc(n)}</strong>：<span class="mono">${ms.map(esc).join(', ')}</span></div>`).join('')
-    : '沒有主機載入符合這個關鍵字的模組（容器映像預設不含 lsmod 清單）。';
+    : '沒有主機載入符合的模組（容器映像不含 lsmod 清單）。';
 }
 document.getElementById('modSearch').addEventListener('input', renderModSearch);
 renderModSearch();
 
-// Tab 4: Vulnerability table with pagination & click-to-expand
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
-let page = 1;
-const PAGE_SIZE = 50;
-let filtered = [];
-
+let page = 1; const PAGE_SIZE = 50; let filtered = [];
 function renderTable() {
   const q = document.getElementById('q').value.trim().toLowerCase();
   const t = fT.value, s = document.getElementById('fSev').value, e = parseInt(document.getElementById('fEng').value, 10);
@@ -996,11 +1071,10 @@ function renderTable() {
   if (page > totalPages) page = totalPages;
   const start = (page - 1) * PAGE_SIZE;
   const slice = filtered.slice(start, start + PAGE_SIZE);
-  document.getElementById('rowCount').textContent = `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整明細見 findings.csv）`;
-  document.getElementById('pageInfo').textContent = `第 ${page} / ${totalPages} 頁`;
+  document.getElementById('rowCount').textContent = `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`;
+  document.getElementById('pageInfo').textContent = `第 ${page}／${totalPages} 頁`;
   document.getElementById('prevPage').disabled = page <= 1;
   document.getElementById('nextPage').disabled = page >= totalPages;
-
   const tb = document.getElementById('tbody');
   tb.innerHTML = slice.map((r, i) => `
     <tr class="data-row" data-idx="${start + i}">
@@ -1028,24 +1102,50 @@ document.getElementById('prevPage').addEventListener('click', () => { if (page >
 document.getElementById('nextPage').addEventListener('click', () => { page++; renderTable(); });
 renderTable();
 
-// Tab 5: Diff
+// Tab 5: Per-host diff + package diff
 const diffBox = document.getElementById('diffBox');
-if (!DATA.diff) {
-  diffBox.innerHTML = '<div class="small">這是第一次掃描，還沒有上一份報告可以比較。下次再跑一次掃描時，這裡會自動顯示新增、已解決與持續存在的漏洞。</div>';
+if (!DATA.host_diffs || !DATA.host_diffs.length) {
+  diffBox.innerHTML = '<div class="small">找不到同一台主機（相同識別碼）的上次掃描紀錄。下次再掃描同一批主機時，這裡會自動列出各主機的漏洞與套件變化。</div>';
 } else {
-  const df = DATA.diff;
-  const rows = [
-    ...df.resolved_sample.map(x => `<tr><td><span class="pill ok">已解決</span></td><td>${esc(x.target)}</td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity)}</td></tr>`),
-    ...df.added_sample.map(x => `<tr><td><span class="pill crit">新增</span></td><td>${esc(x.target)}</td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity)}</td></tr>`),
-  ].join('') || '<tr><td colspan="5">兩次掃描結果完全相同，無新增或已解決項目。</td></tr>';
-  diffBox.innerHTML = `
-    <div class="small" style="margin-bottom:12px;">比較對象：<strong>${esc(df.base_dir)}</strong>（${esc(df.base_time)}） → <strong>${esc(df.cur_dir)}</strong></div>
-    <div class="kpis">
-      <div class="kpi ok"><div class="val">-${df.resolved_count}</div><div class="lbl">已解決</div></div>
-      <div class="kpi crit"><div class="val">+${df.added_count}</div><div class="lbl">新增</div></div>
-      <div class="kpi"><div class="val">${df.persisted_count}</div><div class="lbl">持續存在</div></div>
-    </div>
-    <table><thead><tr><th>狀態</th><th>主機</th><th>CVE / 編號</th><th>套件</th><th>嚴重度</th></tr></thead><tbody>${rows}</tbody></table>`;
+  diffBox.innerHTML = DATA.host_diffs.map((hd, idx) => {
+    const cveRows = [
+      ...hd.resolved_sample.map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
+      ...hd.added_sample.map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
+    ].join('') || '<tr><td colspan="4">漏洞無變化。</td></tr>';
+
+    let pkgHtml = '';
+    if (hd.pkg_diff_available) {
+      const prows = [
+        ...hd.pkg_upgraded.map(p => `<tr><td><span class="pill eng">版本變更</span></td><td class="mono">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.old)} → ${esc(p.new)}</td></tr>`),
+        ...hd.pkg_added.map(p => `<tr><td><span class="pill warn">新安裝</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
+        ...hd.pkg_removed.map(p => `<tr><td><span class="pill exc">已移除</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
+      ].join('') || '<tr><td colspan="3">套件清單無變化。</td></tr>';
+      pkgHtml = `<h3>套件變化（版本變更 ${hd.pkg_upgraded_total}｜新安裝 ${hd.pkg_added_total}｜已移除 ${hd.pkg_removed_total}）</h3>
+        <table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:56%"></colgroup>
+        <thead><tr><th>動作</th><th>套件</th><th>版本變化</th></tr></thead><tbody>${prows}</tbody></table>`;
+    } else {
+      pkgHtml = '<div class="small" style="margin-top:8px;">前一份報告尚未記錄套件清冊（需由 Syft SBOM 產生），下次掃描起會自動比較套件變化。</div>';
+    }
+
+    return `<details class="host-acc ${hd.added_count > 0 ? 'warn' : 'ok'}" ${idx === 0 ? 'open' : ''}>
+      <summary>
+        <div><strong>${esc(hd.target)}</strong> <span class="mono small">(${esc(hd.target_uid)})</span>
+          <span class="small" style="margin-left:8px;">基準：${esc(hd.base_dir)}</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="pill ok">-${hd.resolved_count}</span>
+          <span class="pill crit">+${hd.added_count}</span>
+          <span class="small">持續 ${hd.persisted_count}</span>
+        </div>
+      </summary>
+      <div style="padding:12px 16px;border-top:1px solid #EFEFEF;">
+        ${(hd.prev_image_id || hd.cur_image_id) ? `<div class="small" style="margin-bottom:8px;">映像指紋：<span class="mono">${esc(hd.prev_image_id || '-')}</span> → <span class="mono">${esc(hd.cur_image_id || '-')}</span></div>` : ''}
+        <h3>漏洞變化（已解決 ${hd.resolved_count}｜新增 ${hd.added_count}｜持續 ${hd.persisted_count}）</h3>
+        <table><colgroup><col style="width:14%"><col style="width:26%"><col style="width:42%"><col style="width:18%"></colgroup>
+        <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead><tbody>${cveRows}</tbody></table>
+        ${pkgHtml}
+      </div>
+    </details>`;
+  }).join('');
 }
 </script>
 </body>
@@ -1056,7 +1156,7 @@ if (!DATA.diff) {
         f.write(html_doc)
     print(f"REPORT_OK: {html_path}")
     print(f"CSV_OK: {csv_path}")
-    print(f"SUMMARY_OK: active={len(active_rows)} high_fixable={len(high_fixable)} consensus3={consensus_3} excepted={exc_hit_count}")
+    print(f"SUMMARY_OK: active={len(active_rows)} high_fixable={len(high_fixable)} consensus3={consensus_3} excepted={exc_hit_count} matched_hosts={len(host_diffs)}")
 
 
 def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
@@ -1094,7 +1194,7 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
 
     body_rows = rows_html(resolved, b, "已解決", "#0E8420") + rows_html(added, n, "新增", "#C7162B")
     if not body_rows:
-        body_rows = "<tr><td colspan='5'>兩次掃描無新增或已解決項目。</td></tr>"
+        body_rows = "<tr><td colspan='5'>兩次掃描沒有新增或已解決項目。</td></tr>"
 
     html_path = os.path.join(out_dir, "diff.html")
     with open(html_path, "w", encoding="utf-8") as f:
@@ -1104,7 +1204,7 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 .card{{background:#fff;border:1px solid #DEDEDE;border-radius:8px;padding:16px;margin-bottom:16px}}
 .kpis{{display:flex;gap:14px;flex-wrap:wrap}} .kpi{{flex:1;min-width:160px;background:#F5F5F5;border:1px solid #DEDEDE;border-radius:6px;padding:12px}}
 .val{{font-size:26px;font-weight:700}} table{{width:100%;border-collapse:collapse;font-size:13px}} th,td{{padding:7px 8px;border-bottom:1px solid #EAEAEA;text-align:left}}</style></head>
-<body><header><h1 style="margin:0;font-size:19px">前後掃描差異比較</h1>
+<body><header><h1 style="margin:0;font-size:19px">兩次掃描差異比較</h1>
 <div style="font-size:12px;opacity:.85">基準：{html.escape(str(b.get('report_dir')))} → 最新：{html.escape(str(n.get('report_dir')))}｜{now_tpe()}</div></header>
 <main><div class="card"><div class="kpis">
 <div class="kpi"><div class="val" style="color:#0E8420">-{len(resolved)}</div><div>已解決</div></div>
@@ -1112,14 +1212,14 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 <div class="kpi"><div class="val" style="color:#5E2750">{len(persisted)}</div><div>持續存在</div></div>
 </div></div>
 <div class="card"><h2 style="margin-top:0;font-size:16px">差異明細（各顯示前 300 筆，完整內容請開 diff.csv）</h2>
-<table><thead><tr><th>狀態</th><th>主機</th><th>CVE / 編號</th><th>套件</th><th>嚴重度</th></tr></thead>
+<table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead>
 <tbody>{body_rows}</tbody></table></div></main></body></html>""")
     print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} html={html_path} csv={csv_path}")
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: report_gen.py report <report_dir> <exceptions.json> [prev_summary.json] | diff <base_summary.json> <new_summary.json> <out_dir>", file=sys.stderr)
+        print("Usage: report_gen.py report <report_dir> <exceptions.json> [prev_summary_or_reports_root] | diff <base_summary.json> <new_summary.json> <out_dir>", file=sys.stderr)
         sys.exit(2)
     if sys.argv[1] == "report":
         cmd_report(
