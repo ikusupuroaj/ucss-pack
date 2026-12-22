@@ -186,6 +186,7 @@
       left: 0;
       bottom: 0;
       width: var(--sidebar-w);
+      flex-shrink: 0;
       background: var(--canonical-bg-white);
       border-right: 1px solid var(--canonical-border);
       overflow-y: auto;
@@ -345,7 +346,7 @@
       flex: 1;
       margin-left: var(--sidebar-w);
       padding: 1.5rem;
-      padding-bottom: 5rem;
+      padding-bottom: 96px;
       min-width: 0;
       transition: margin-left 0.16s ease;
     }
@@ -353,7 +354,9 @@
       margin-left: var(--sidebar-rail-w);
     }
     .container {
+      width: 100%;
       max-width: 1240px;
+      min-width: 0;
       margin: 0 auto;
     }
 
@@ -409,6 +412,7 @@
     }
 
     .p-card {
+      min-width: 0;
       background: var(--canonical-bg-white);
       border: 1px solid var(--canonical-border);
       border-radius: 3px;
@@ -501,7 +505,7 @@
     .p-badge--pro     { background: var(--canonical-aubergine-dark); color: #FFFFFF; }
 
     /* Tables */
-    .table-wrap { overflow-x: auto; }
+    .table-wrap { overflow-x: auto; width: 100%; max-width: 100%; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -977,6 +981,7 @@
                     <th style="width:36px;"><input id="hostsSelectAll" type="checkbox" aria-label="全選主機"></th>
                     <th>別名 (Alias)</th>
                     <th>連線目標</th>
+                    <th>Port</th>
                     <th>跳板機 (ProxyJump)</th>
                     <th>SSH 金鑰</th>
                     <th>OS 類型</th>
@@ -986,7 +991,7 @@
                   </tr>
                 </thead>
                 <tbody id="hostsTableBody">
-                  <tr><td colspan="9" class="text-muted">載入中...</td></tr>
+                  <tr><td colspan="10" class="text-muted">載入中...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1265,6 +1270,7 @@
           <div class="form-field">
             <label for="fPort">SSH Port</label>
             <input id="fPort" type="number" min="1" max="65535" value="22">
+            <span class="form-hint">非預設 22 port 請直接修改（1–65535）。</span>
           </div>
           <div class="form-field">
             <label for="fUser">SSH 使用者名稱</label>
@@ -1640,13 +1646,17 @@
 
       const tbody = document.getElementById('hostsTableBody');
       if (!state.hosts.length) {
-        tbody.innerHTML = '<tr><td colspan="9" class="text-muted">目前尚無納管主機，請點選右上角「+ 新增主機」。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" class="text-muted">目前尚無納管主機，請點選右上角「+ 新增主機」。</td></tr>';
         return;
       }
       tbody.innerHTML = state.hosts.map(h => {
+        const portNum = Number(h.port || 22);
         const target = h.ssh_config_host
           ? `ssh_config:${h.ssh_config_host}`
-          : `${h.user ? h.user + '@' : ''}${h.host || ''}:${h.port || 22}`;
+          : `${h.user ? h.user + '@' : ''}${h.host || ''}`;
+        const portCell = portNum !== 22
+          ? `${esc(portNum)} <span class="p-badge p-badge--info">自訂</span>`
+          : esc(portNum);
         const enabledBadge = h.enabled !== false
           ? '<span class="p-badge p-badge--success">啟用</span>'
           : '<span class="p-badge p-badge--muted">停用</span>';
@@ -1655,6 +1665,7 @@
           <td><input type="checkbox" class="host-row-chk" value="${esc(h.alias)}"></td>
           <td><strong>${esc(h.alias)}</strong>${h.notes ? `<div class="small text-muted">${esc(h.notes)}</div>` : ''}</td>
           <td class="mono small">${esc(target)}</td>
+          <td class="mono small">${portCell}</td>
           <td class="mono small">${esc(h.proxy_jump || '—')}</td>
           <td class="mono small">${esc(h.ssh_key_path || '（依 ssh_config）')}</td>
           <td><span class="p-badge p-badge--info">${esc(h.os_family || 'auto')}</span></td>
@@ -1715,11 +1726,17 @@
     async function submitHostForm(ev) {
       ev.preventDefault();
       const origAlias = document.getElementById('hostEditOriginalAlias').value;
+      const rawPort = document.getElementById('fPort').value.trim();
+      const portNum = rawPort === '' ? 22 : Number(rawPort);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        showToast('SSH Port 必須為 1 至 65535 之間的整數', 'err');
+        return;
+      }
       const payload = {
         alias: document.getElementById('fAlias').value.trim(),
         os_family: document.getElementById('fOsFamily').value,
         host: document.getElementById('fHost').value.trim(),
-        port: Number(document.getElementById('fPort').value || 22),
+        port: portNum,
         user: document.getElementById('fUser').value.trim(),
         ssh_key_path: document.getElementById('fKeyPath').value.trim(),
         ssh_config_host: document.getElementById('fSshConfig').value.trim(),

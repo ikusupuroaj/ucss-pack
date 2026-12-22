@@ -902,8 +902,13 @@ menu_inventory() {
         [ -n "$halias" ] || continue
         hhost="$(tui_input "新增主機（2/9）" "IP 或 FQDN（若改用 ssh_config_host 可留空）：" "")"
         hcfg="$(tui_input "新增主機（3/9）" "ssh_config_host（選填，對應 ~/.ssh/config Host）：" "")"
-        hport="$(tui_input "新增主機（4/9）" "SSH Port（預設 22）：" "22")"
-        huser="$(tui_input "新增主機（5/9）" "SSH 使用者名稱（例如 ubuntu / rocky）：" "ubuntu")"
+        hport="$(tui_input "新增主機（4/9）" "SSH Port（1–65535，預設 22）：" "22")"
+        hport="${hport:-22}"
+        if ! [[ "$hport" =~ ^[0-9]+$ ]] || [ "$hport" -lt 1 ] || [ "$hport" -gt 65535 ]; then
+          tui_msg "SSH Port 格式錯誤" "SSH Port 必須為 1 至 65535 之間的整數（收到：${hport}）。"
+          continue
+        fi
+        huser="$(tui_input "新增主機（5/9）" "SSH 使用者名稱（例如 ubuntu / ucss / rocky）：" "ubuntu")"
         hkey="$(tui_input "新增主機（6/9）" "SSH 私鑰路徑（預設 ~/.ssh/id_ed25519）：" "~/.ssh/id_ed25519")"
         hjump="$(tui_input "新增主機（7/9）" "ProxyJump 跳板機（選填，例如 user@bastion）：" "")"
         hos="$(tui_input "新增主機（8/9）" "OS 類型（auto / debian / rhel / alpine）：" "auto")"

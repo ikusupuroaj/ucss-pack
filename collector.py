@@ -156,6 +156,8 @@ def validate_host_entry(
     raw_port = entry.get("port", 22)
     if raw_port in (None, ""):
         port = 22
+    elif isinstance(raw_port, bool):
+        raise ValidationError("port 必須為 1 至 65535 的整數。")
     else:
         try:
             port = int(raw_port)
@@ -369,10 +371,24 @@ def build_ssh_cmd(host_entry: dict) -> list[str]:
     if proxy_jump:
         cmd.extend(["-J", proxy_jump])
 
+    raw_port = host_entry.get("port")
+    if raw_port in (None, ""):
+        port = 22
+    elif isinstance(raw_port, bool):
+        raise ValidationError("port 必須為 1 至 65535 的整數。")
+    else:
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("port 必須為 1 至 65535 的整數。") from exc
+    if port < 1 or port > 65535:
+        raise ValidationError("port 必須介於 1 至 65535 之間。")
+
     if ssh_cfg:
+        if raw_port not in (None, "") and port != 22:
+            cmd.extend(["-p", str(port)])
         cmd.append(ssh_cfg)
     else:
-        port = int(host_entry.get("port") or 22)
         user = str(host_entry.get("user") or "").strip()
         host = str(host_entry.get("host") or "").strip()
         cmd.extend(["-p", str(port)])
@@ -994,7 +1010,11 @@ def _cli_main(argv: list[str] | None = None) -> int:
                     print("目前尚未設定任何主機。")
                 for h in hosts:
                     mark = "啟用" if h.get("enabled", True) else "停用"
-                    target = h.get("ssh_config_host") or f"{h.get('user') or ''}@{h.get('host')}:{h.get('port', 22)}".lstrip("@")
+                    port = h.get("port", 22)
+                    if h.get("ssh_config_host"):
+                        target = f"{h['ssh_config_host']} (port {port})"
+                    else:
+                        target = f"{h.get('user') or ''}@{h.get('host')}:{port}".lstrip("@")
                     jp = f" [via {h['proxy_jump']}]" if h.get("proxy_jump") else ""
                     print(f"- {h['alias']} ({mark}) -> {target}{jp} | os={h.get('os_family','auto')}")
             return 0
