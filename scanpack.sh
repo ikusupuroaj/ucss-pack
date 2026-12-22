@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ucss-pack v0.2.2
+# ucss-pack v0.2.3
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
@@ -35,14 +35,11 @@ fi
 
 export NEWT_COLORS="${NEWT_COLORS:-root=,blue window=black,lightgray border=black,lightgray shadow=black,black title=blue,lightgray button=white,blue actbutton=white,red listbox=black,lightgray actlistbox=white,blue entry=black,white}"
 
-tui_msg() {
-  local title="$1" text="$2" h="${3:-0}" w="${4:-76}"
-  if [ -n "$TUI" ]; then
-    local rendered vis_lines
-    printf -v rendered '%b' "$text"
-    vis_lines="$(python3 - "$rendered" "$w" <<'PY'
+tui_calc_height() {
+  local rendered="$1" w="$2" min_h="${3:-8}" max_h="${4:-24}"
+  python3 - "$rendered" "$w" "$min_h" "$max_h" <<'PY'
 import sys, unicodedata
-txt, w = sys.argv[1], int(sys.argv[2])
+txt, w, min_h, max_h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 inner = max(20, w - 6)
 total = 0
 for line in (txt.splitlines() or [""]):
@@ -55,13 +52,19 @@ for line in (txt.splitlines() or [""]):
         else:
             col += cw
     total += 1
-print(total)
+h = max(min_h, min(max_h, total + 6))
+print(f"{total} {h}")
 PY
-)"
+}
+
+tui_msg() {
+  local title="$1" text="$2" h="${3:-0}" w="${4:-76}"
+  if [ -n "$TUI" ]; then
+    local rendered vis_lines calc_h
+    printf -v rendered '%b' "$text"
+    read -r vis_lines calc_h < <(tui_calc_height "$rendered" "$w" 8 24)
     if [ "$h" -le 0 ] 2>/dev/null; then
-      h=$((vis_lines + 6))
-      [ "$h" -lt 8 ] && h=8
-      [ "$h" -gt 24 ] && h=24
+      h="$calc_h"
     fi
     local -a opts=(--title "$title")
     if [ "$((vis_lines + 6))" -gt "$h" ]; then
@@ -74,11 +77,23 @@ PY
 }
 
 tui_yesno() {
-  local title="$1" text="$2"
+  local title="$1" text="$2" yes_btn="${3:-}" no_btn="${4:-}"
   if [ -n "$TUI" ]; then
-    local rendered
+    local rendered vis_lines h w=76
     printf -v rendered '%b' "$text"
-    "$TUI" --title "$title" --yesno -- "$rendered" 12 72
+    read -r vis_lines h < <(tui_calc_height "$rendered" "$w" 10 22)
+    local -a opts=(--title "$title")
+    if [ "$TUI" = "dialog" ]; then
+      [ -n "$yes_btn" ] && opts+=(--yes-label "$yes_btn")
+      [ -n "$no_btn" ] && opts+=(--no-label "$no_btn")
+    else
+      [ -n "$yes_btn" ] && opts+=(--yes-button "$yes_btn")
+      [ -n "$no_btn" ] && opts+=(--no-button "$no_btn")
+    fi
+    if [ "$((vis_lines + 6))" -gt "$h" ]; then
+      opts+=(--scrolltext)
+    fi
+    "$TUI" "${opts[@]}" --yesno -- "$rendered" "$h" "$w" || return 1
   else
     local ans=""
     printf "%b" "${text} [y/N]: "
@@ -101,6 +116,56 @@ tui_input() {
 has_tool_trivy() { [ -x "${BIN_DIR}/trivy" ]; }
 has_tool_grype() { [ -x "${BIN_DIR}/syft" ] && [ -x "${BIN_DIR}/grype" ]; }
 has_tool_osv()   { [ -x "${BIN_DIR}/osv-scanner" ]; }
+
+get_tool_version() {
+  local tool="$1" ver=""
+  if [ -x "${BIN_DIR}/${tool}" ]; then
+    case "$tool" in
+      trivy)
+        ver="$("${BIN_DIR}/trivy" --version 2>/dev/null | awk '/^Version:/{print $2; exit}' || true)"
+        ;;
+      syft)
+        ver="$("${BIN_DIR}/syft" --version 2>/dev/null | awk '/^Version:/{v=$2; exit} NR==1{v=$2} END{print v}' || true)"
+        ;;
+      grype)
+        ver="$("${BIN_DIR}/grype" --version 2>/dev/null | awk '/^Version:/{v=$2; exit} NR==1{v=$2} END{print v}' || true)"
+        ;;
+      osv-scanner)
+        ver="$("${BIN_DIR}/osv-scanner" --version 2>/dev/null | awk '/^osv-scanner version:/{print $3; exit} NR==1 && $2 ~ /^[0-9v]/{print $2; exit}' || true)"
+        ;;
+    esac
+  fi
+  ver="${ver#v}"
+  if [ -n "$ver" ]; then
+    printf '%s' "$ver"
+  else
+    printf '%s' "未安裝"
+  fi
+}
+
+tool_versions_summary() {
+  local tv sv gv ov
+  tv="$(get_tool_version trivy)"
+  sv="$(get_tool_version syft)"
+  gv="$(get_tool_version grype)"
+  ov="$(get_tool_version osv-scanner)"
+  printf 'Trivy %s | Syft %s | Grype %s | OSV %s' "$tv" "$sv" "$gv" "$ov"
+}
+
+write_tool_versions_json() {
+  local out_json="$1"
+  local tv sv gv ov
+  tv="$(get_tool_version trivy)"
+  sv="$(get_tool_version syft)"
+  gv="$(get_tool_version grype)"
+  ov="$(get_tool_version osv-scanner)"
+  python3 - "$out_json" "$tv" "$sv" "$gv" "$ov" <<'PY'
+import json, sys
+out, tv, sv, gv, ov = sys.argv[1:6]
+with open(out, "w", encoding="utf-8") as f:
+    json.dump({"trivy": tv, "syft": sv, "grype": gv, "osv": ov}, f, ensure_ascii=False, indent=2)
+PY
+}
 
 any_tool_installed() {
   has_tool_trivy || has_tool_grype || has_tool_osv
@@ -134,7 +199,27 @@ browse_path() {
   fi
   while true; do
     local -a keys=() menu_args=()
-    local idx=1
+    local idx=1 default_tag="0" newest_dir=""
+    newest_dir="$(python3 - "$cur" <<'PY'
+import os, sys
+cur = sys.argv[1]
+best_name, best_m = "", -1.0
+try:
+    with os.scandir(cur) as it:
+        for e in it:
+            if not e.name.startswith(".") and e.is_dir(follow_symlinks=True):
+                try:
+                    m = e.stat().st_mtime
+                    if m > best_m:
+                        best_m = m
+                        best_name = e.name
+                except OSError:
+                    pass
+except OSError:
+    pass
+print(best_name)
+PY
+)"
     keys+=("SELECT:${cur}")
     menu_args+=("0" "✓ 選取目前資料夾：${cur}")
     if [ "$cur" != "/" ]; then
@@ -147,6 +232,9 @@ browse_path() {
       base="$(basename "$entry")"
       keys+=("DIR:${base}")
       menu_args+=("${idx}" "[資料夾] ${base}/")
+      if [ -n "$newest_dir" ] && [ "$base" = "$newest_dir" ]; then
+        default_tag="$idx"
+      fi
       idx=$((idx + 1))
     done < <(find "$cur" -maxdepth 1 -mindepth 1 -type d ! -name ".*" 2>/dev/null | sort || true)
     if [ "$mode" = "tar" ]; then
@@ -159,7 +247,7 @@ browse_path() {
       done < <(find "$cur" -maxdepth 1 -mindepth 1 -type f -name "*.tar" 2>/dev/null | sort || true)
     fi
     local choice
-    choice="$(whiptail --title "選擇路徑（${cur}）" --menu "用方向鍵移動，Enter 進入資料夾或選取：" 22 76 14 "${menu_args[@]}" 3>&1 1>&2 2>&3 || true)"
+    choice="$(whiptail --title "選擇路徑（${cur}）" --default-item "$default_tag" --menu "用方向鍵移動，Enter 進入資料夾或選取：" 22 76 14 "${menu_args[@]}" 3>&1 1>&2 2>&3 || true)"
     [ -n "$choice" ] || return 0
     if [ "$choice" = "0" ]; then
       printf '%s' "$cur"
@@ -167,7 +255,9 @@ browse_path() {
     elif [ "$choice" = ".." ]; then
       cur="$(dirname "$cur")"
     else
-      local mapped="${keys[$((choice + (cur != "/" ? 1 : 0)))]}"
+      local off=0
+      [ "$cur" != "/" ] && off=1
+      local mapped="${keys[$((choice + off))]}"
       if [[ "$mapped" == DIR:* ]]; then
         cur="${cur%/}/${mapped#DIR:}"
       elif [[ "$mapped" == FILE:* ]]; then
@@ -189,20 +279,18 @@ install_or_update_binary() {
   local latest cur base
   latest="$(gh_latest_tag "$repo")"
   local latest_ver="${latest#v}"
-  cur=""
-  if [ -x "${BIN_DIR}/${tool}" ]; then
-    case "$tool" in
-      trivy) cur="$("${BIN_DIR}/trivy" --version 2>/dev/null | awk '/^Version:/{print $2}' || true)" ;;
-      syft) cur="$("${BIN_DIR}/syft" --version 2>/dev/null | awk '{print $2}' || true)" ;;
-      grype) cur="$("${BIN_DIR}/grype" --version 2>/dev/null | awk '{print $2}' || true)" ;;
-      osv-scanner) cur="$("${BIN_DIR}/osv-scanner" --version 2>/dev/null | awk '/^osv-scanner version:/{print $3}' || true)" ;;
-    esac
-  fi
+  local cur_raw cur=""
+  cur_raw="$(get_tool_version "$tool")"
+  [ "$cur_raw" != "未安裝" ] && cur="$cur_raw"
   if [ "$cur" = "$latest_ver" ]; then
     echo "[略過] ${tool} 已是最新版（${cur}），跳過不下載。"
     return 0
   fi
-  echo "[更新] ${tool}：${cur:-未安裝} → ${latest_ver}"
+  if [ -z "$cur" ]; then
+    echo "[安裝] ${tool} ${latest_ver}"
+  else
+    echo "[更新] ${tool}：${cur} → ${latest_ver}"
+  fi
   local tmp
   tmp="$(mktemp -d)"
   base="https://github.com/${repo}/releases/download/${latest}"
@@ -270,25 +358,30 @@ run_update_selected() {
     emit 58 "正在檢查／安裝 Grype..."
     install_or_update_binary grype anchore/grype 2>&1 | log_out
     emit 72 "正在更新 Grype 漏洞資料庫（約 4.1G）..."
-    "${BIN_DIR}/grype" db update 2>&1 | log_out
+    "${BIN_DIR}/grype" db update 2>&1 | awk '!/Vulnerability database updated to latest version!/' | log_out
     echo "[完成] Grype 資料庫已更新" | log_out
   fi
   if [[ "$selected" == *"osv"* ]]; then
     emit 88 "正在檢查／安裝 OSV-Scanner..."
     install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
-    echo "[提醒] OSV-Scanner 在掃描 Python/Node 時會更新輕量庫；大型 OS SBOM 會改查 api.osv.dev。" | log_out
+    printf '[提醒] OSV-Scanner：Python/Node 自動更新輕量庫；\n       大型 OS SBOM 走 api.osv.dev。\n' | log_out
   fi
   emit 100 "安裝／更新完成。"
 }
 
 menu_update() {
   local selected=""
+  local tv sv gv ov
+  tv="$(get_tool_version trivy)"
+  sv="$(get_tool_version syft)"
+  gv="$(get_tool_version grype)"
+  ov="$(get_tool_version osv-scanner)"
   if [ -n "$TUI" ]; then
     selected="$("$TUI" --title "安裝／更新掃描工具（空白鍵勾選）" --checklist \
-      "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 17 78 4 \
-      "trivy" "OS／容器／lockfile 快掃主力（DB 約 1.9G）" ON \
-      "grype" "Syft+Grype：標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）" OFF \
-      "osv"   "OSV-Scanner：Python/Node 相依與修復建議（約 253M）" OFF \
+      "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 17 84 4 \
+      "trivy" "Trivy（${tv}）：OS／容器／lockfile 快掃（DB 約 1.9G）" ON \
+      "grype" "Syft ${sv}+Grype ${gv}：SBOM、EPSS/Risk（DB 約 4.1G）" OFF \
+      "osv"   "OSV-Scanner（${ov}）：Python/Node 相依（約 253M）" OFF \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$selected" ] || return 0
     local logf
@@ -298,9 +391,9 @@ menu_update() {
     rm -f "$logf"
   else
     echo "=== 工具適用場景 ==="
-    echo "  trivy : OS／容器／lockfile 快掃主力（DB 約 1.9G）"
-    echo "  grype : Syft+Grype，標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
-    echo "  osv   : OSV-Scanner，Python/Node 相依強項（約 253M）"
+    echo "  trivy : Trivy（${tv}）— OS／容器／lockfile 快掃主力（DB 約 1.9G）"
+    echo "  grype : Syft ${sv}+Grype ${gv} — 標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
+    echo "  osv   : OSV-Scanner（${ov}）— Python/Node 相依強項（約 253M）"
     read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected
     [ -n "$selected" ] || return 0
     run_update_selected "$selected"
@@ -518,6 +611,7 @@ PY
   done
 
   emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
+  write_tool_versions_json "${report_dir}/tool_versions.json"
   local rep_out
   rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT")"
   if [ -n "$summary_out" ]; then
@@ -642,7 +736,7 @@ menu_scan() {
       tui_msg "掃描未完成" "${result_txt:-掃描過程中發生錯誤或找不到目標。}"
       return 0
     fi
-    if tui_yesno "掃描完成" "${result_txt}\n\n是否現在啟動網頁預覽？"; then
+    if tui_yesno "掃描完成" "${result_txt}\n\n是否現在啟動網頁預覽（使用本機 HTTP 檢視報告）？" "啟動網頁預覽" "返回主選單"; then
       menu_preview
     fi
   else
@@ -755,16 +849,17 @@ menu_clean() {
 }
 
 show_welcome() {
-  local info="歡迎使用 ucss-pack v0.2.2（安裝路徑：${PACK_DIR}）\n\n【免責宣告】\n• 本工具為社群整合腳本，非 Canonical 官方認證或背書產品。\n• 僅作唯讀弱點盤點與輔助參考，不會自動修補、重開機或卸載核心模組。\n• 掃描結果受漏洞資料庫更新時間影響，重要決策請搭配官方安全公告複核。\n\n【工具說明與官方連結】\nCanonical 公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n• Trivy（OS／容器／相依檔快掃，DB 約 1.9G）：\n  https://trivy.dev/  |  https://github.com/aquasecurity/trivy\n• Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft  |  https://github.com/anchore/grype\n• OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/  |  https://github.com/google/osv-scanner"
+  local info="歡迎使用 ucss-pack v0.2.3（安裝路徑：${PACK_DIR}）\n\n【免責宣告】\n• 本工具為社群整合腳本，非 Canonical 官方認證或背書產品。\n• 僅作唯讀弱點盤點與輔助參考，不會自動修補、重開機或卸載核心模組。\n• 掃描結果受漏洞資料庫更新時間影響，重要決策請搭配官方安全公告複核。\n\n【工具說明與官方連結】\nCanonical 公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n• Trivy（OS／容器／相依檔快掃，DB 約 1.9G）：\n  https://trivy.dev/  |  https://github.com/aquasecurity/trivy\n• Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft  |  https://github.com/anchore/grype\n• OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/  |  https://github.com/google/osv-scanner"
   tui_msg "免責宣告與工具說明" "$info" 24 82
 }
 
 main_menu() {
   show_welcome
   while true; do
-    local choice=""
+    local choice="" ver_line=""
+    ver_line="$(tool_versions_summary)"
     if [ -n "$TUI" ]; then
-      choice="$("$TUI" --title "ucss-pack v0.2.2" --menu "專案路徑：${PACK_DIR}" 18 76 7 \
+      choice="$("$TUI" --title "ucss-pack v0.2.3" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 19 78 7 \
         "1" "安裝／更新掃描工具（可勾選）" \
         "2" "開始掃描（瀏覽選取資料夾或 .tar）" \
         "3" "查看最近報告清單" \
@@ -775,7 +870,8 @@ main_menu() {
         3>&1 1>&2 2>&3 || echo "0")"
     else
       echo ""
-      echo "=== ucss-pack v0.2.2（${PACK_DIR}）==="
+      echo "=== ucss-pack v0.2.3（${PACK_DIR}）==="
+      echo "工具版本：${ver_line}"
       echo "  1) 安裝／更新掃描工具  2) 開始掃描  3) 報告清單  4) 網頁預覽"
       echo "  5) 管理例外清單        6) 清除暫存  0) 離開"
       read -r -p "請選擇 [0-6]: " choice

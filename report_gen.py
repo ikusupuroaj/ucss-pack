@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.2.2 — report_gen.py
+ucss-pack v0.2.3 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
 - Per-target unique ID (target_uid) matching across historical reports.
 - Package diff from Syft CycloneDX SBOM (upgraded/changed, added, removed).
+- Per-engine breakdowns (Trivy / Grype / OSV), tool versions, and lazy-loaded summary.json diff.
 - Official Canonical announcement & tool documentation links.
 """
 import csv
@@ -334,6 +335,13 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
     return selected
 
 
+def summary_has_engines(doc: dict) -> bool:
+    km = (doc or {}).get("key_meta") or {}
+    if not km:
+        return True
+    return any(isinstance(v, dict) and isinstance(v.get("engines"), list) for v in km.values())
+
+
 def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
     """
     Match each target in cur_summary against its OWN most recent previous snapshot by target_uid.
@@ -414,6 +422,22 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
 
         prev_img = ((matched_doc.get("target_meta") or {}).get(matched_prev_name) or {}).get("image_id") or ""
         cur_img = tinfo.get("image_id") or ""
+        has_engine_diff = summary_has_engines(cur_summary) and summary_has_engines(matched_doc)
+        by_engine = {}
+        if has_engine_diff:
+            for eng in ("trivy", "grype", "osv"):
+                c_eng = {cp for cp, k in cur_map.items() if eng in ((cur_meta.get(k) or {}).get("engines") or [])}
+                p_eng = {cp for cp, k in prev_map.items() if eng in ((pmeta.get(k) or {}).get("engines") or [])}
+                add_e = sorted(c_eng - p_eng)
+                res_e = sorted(p_eng - c_eng)
+                per_e = len(c_eng & p_eng)
+                by_engine[eng] = {
+                    "resolved_count": len(res_e),
+                    "added_count": len(add_e),
+                    "persisted_count": per_e,
+                    "resolved_sample": [pmeta.get(prev_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in res_e[:120]],
+                    "added_sample": [cur_meta.get(cur_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in add_e[:120]],
+                }
         results.append({
             "target": tname,
             "target_uid": uid,
@@ -426,6 +450,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
             "persisted_count": persisted_cnt,
             "resolved_sample": [pmeta.get(prev_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in resolved_cp[:120]],
             "added_sample": [cur_meta.get(cur_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in added_cp[:120]],
+            "has_engine_diff": has_engine_diff,
+            "by_engine": by_engine,
             "pkg_diff_available": bool(cpkgs and ppkgs),
             "pkg_upgraded": pkg_upgraded[:120],
             "pkg_upgraded_total": len(pkg_upgraded),
@@ -466,6 +492,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     raw_dir = os.path.join(report_dir, "raw")
     targets = load_json_safe(os.path.join(report_dir, "targets.json")) or []
     exc_list = load_exceptions(exceptions_path)
+    tool_versions = load_json_safe(os.path.join(report_dir, "tool_versions.json"))
+    if not isinstance(tool_versions, dict):
+        tool_versions = {}
 
     findings = {}
     engine_counts = Counter()
@@ -542,8 +571,20 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     consensus_2 = sum(1 for r in active_rows if r["engine_count"] == 2)
     single_1 = sum(1 for r in active_rows if r["engine_count"] == 1)
 
+    engine_breakdown = {}
+    for eng in ("trivy", "grype", "osv"):
+        er = [r for r in active_rows if eng in r["engines"]]
+        efix = sum(1 for r in er if r["fixed"])
+        engine_breakdown[eng] = {
+            "total": len(er),
+            "fixable": efix,
+            "unfixable": len(er) - efix,
+            "raw_total": engine_counts.get(eng, 0),
+        }
+
     target_cards = []
     target_meta = {}
+    host_engine_counts = {}
     blindspots = []
     reboot_count = 0
     eol_count = 0
@@ -558,6 +599,17 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         t_trivy = raw_totals.get((name, "trivy"), 0)
         t_grype = raw_totals.get((name, "grype"), 0)
         t_osv = raw_totals.get((name, "osv"), 0)
+        hec = {}
+        for eng in ("trivy", "grype", "osv"):
+            er = [r for r in t_rows if eng in r["engines"]]
+            efix = sum(1 for r in er if r["fixed"])
+            hec[eng] = {
+                "total": len(er),
+                "fixable": efix,
+                "unfixable": len(er) - efix,
+                "raw_total": raw_totals.get((name, eng), 0),
+            }
+        host_engine_counts[name] = hec
         if rt["reboot_required"]:
             reboot_count += 1
         if rt["eol"]:
@@ -662,6 +714,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     summary = {
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
+        "tool_versions": tool_versions,
         "targets": [t["name"] for t in targets],
         "target_meta": target_meta,
         "packages": packages_by_target,
@@ -679,11 +732,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "single_1": single_1,
         },
         "engine_counts": dict(engine_counts),
+        "engine_breakdown": engine_breakdown,
+        "host_engine_counts": host_engine_counts,
         "active_keys": sorted({f"{r['target']}|{r['id']}|{r['package']}" for r in active_rows}),
         "key_meta": {
             f"{r['target']}|{r['id']}|{r['package']}": {
                 "target": r["target"], "id": r["id"], "package": r["package"],
                 "severity": r["severity"], "fixed": r["fixed"], "fixed_version": r["fixed_version"],
+                "engines": r["engines"],
             }
             for r in active_rows
         },
@@ -700,23 +756,17 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     payload = json.dumps({
         "generated_at": summary["generated_at"],
         "report_dir": summary["report_dir"],
+        "tool_versions": tool_versions,
         "kpis": summary["kpis"],
         "sev_counts": dict(sev_counts),
         "host_health": dict(host_health),
         "engine_counts": summary["engine_counts"],
+        "engine_breakdown": engine_breakdown,
+        "host_engine_counts": host_engine_counts,
         "target_cards": target_cards,
         "top_actions": top_actions,
         "blindspots": blindspots,
         "host_diffs": host_diffs,
-        "cur_summary": {
-            "generated_at": summary["generated_at"],
-            "report_dir": summary["report_dir"],
-            "targets": summary["targets"],
-            "target_meta": summary["target_meta"],
-            "packages": summary["packages"],
-            "active_keys": summary["active_keys"],
-            "key_meta": summary["key_meta"],
-        },
         "rows": embedded_rows,
         "rows_total": len(rows),
     }, ensure_ascii=False).replace("</", "<\\/")
@@ -739,6 +789,8 @@ header { background:var(--aub); color:#fff; padding:18px 24px 0; }
 .head-top { max-width:1280px; margin:0 auto; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding-bottom:14px; }
 .head-top h1 { margin:0; font-size:20px; font-weight:600; }
 .head-sub { font-size:12px; opacity:.82; margin-top:2px; }
+.ver-strip { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.ver-pill { background:rgba(255,255,255,.12); color:#F5EDF2; border:1px solid rgba(255,255,255,.22); padding:2px 8px; border-radius:4px; font-size:11.5px; font-family:'Ubuntu Mono','SF Mono',monospace; }
 .badge-ver { background:var(--orange); color:#fff; padding:3px 10px; border-radius:999px; font-size:11.5px; font-weight:600; }
 nav.tabs { max-width:1280px; margin:0 auto; display:flex; gap:4px; overflow-x:auto; }
 nav.tabs button { background:transparent; color:#E8DCE3; border:0; border-bottom:3px solid transparent; padding:10px 16px; font-size:13.5px; cursor:pointer; white-space:nowrap; font-family:inherit; }
@@ -798,6 +850,20 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
 .pager { display:flex; gap:8px; align-items:center; justify-content:flex-end; margin-top:12px; font-size:12.5px; }
 .pager button, .btn-link { padding:5px 12px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; font-family:inherit; font-size:12px; }
 .pager button:disabled { opacity:.45; cursor:default; }
+.eng-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+.eng-card { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:#FAFAFA; }
+.eng-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+.eng-title { font-weight:700; color:var(--aub); font-size:14px; }
+.eng-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; text-align:center; }
+.eng-stat { background:#fff; border:1px solid #EAEAEA; border-radius:6px; padding:6px 4px; }
+.eng-stat .n { font-size:18px; font-weight:700; color:var(--aub); line-height:1.2; }
+.eng-stat .n.fix { color:var(--ok); }
+.eng-stat .n.unfix { color:var(--muted); }
+.eng-stat .t { font-size:11px; color:var(--muted); }
+.pill-bar { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; align-items:center; }
+.pill-btn { padding:5px 12px; border:1px solid var(--line); background:#fff; color:var(--text); border-radius:999px; cursor:pointer; font-family:inherit; font-size:12.5px; font-weight:500; }
+.pill-btn:hover { background:#F3EDF1; border-color:var(--aub3); }
+.pill-btn.active { background:var(--aub); color:#fff; border-color:var(--aub); font-weight:600; }
 .ref-list { margin:0; padding-left:18px; font-size:13px; line-height:1.9; }
 .ref-list a { color:var(--aub2); }
 footer { max-width:1280px; margin:0 auto; padding:0 18px 28px; font-size:12px; color:var(--muted); }
@@ -810,8 +876,9 @@ footer a { color:var(--aub2); }
     <div>
       <h1>弱點掃描報告｜ucss-pack</h1>
       <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span></div>
+      <div class="ver-strip" id="toolVerStrip"></div>
     </div>
-    <span class="badge-ver">v0.2.2 單檔離線版</span>
+    <span class="badge-ver">v0.2.3 單檔離線版</span>
   </div>
   <nav class="tabs" id="tabNav">
     <button data-tab="overview" class="active">總覽</button>
@@ -828,6 +895,10 @@ footer a { color:var(--aub2); }
       <h2>整體狀態</h2>
       <div class="kpis" id="kpiBox"></div>
       <div class="charts" id="chartsBox"></div>
+    </div>
+    <div class="card">
+      <h2>各工具回報數量對照</h2>
+      <div class="eng-grid" id="engCompareBox"></div>
     </div>
     <div class="card">
       <h2>建議先處理的套件</h2>
@@ -857,6 +928,10 @@ footer a { color:var(--aub2); }
 
   <!-- Tab 3: Tools -->
   <section class="panel" id="tab-tools">
+    <div class="card">
+      <h2>本次掃描引擎版本</h2>
+      <div class="kpis" id="toolVerBox" style="margin-bottom:0;"></div>
+    </div>
     <div class="card">
       <h2>這三套工具掃出來差在哪？</h2>
       <div class="explain-box">
@@ -890,6 +965,14 @@ footer a { color:var(--aub2); }
     </div>
     <div class="card">
       <h2>漏洞明細（點任一列可看說明）</h2>
+      <div class="pill-bar" id="engFilterBar" role="group" aria-label="依掃描工具篩選">
+        <span class="small">掃描工具：</span>
+        <button type="button" class="pill-btn active" data-eng="all">全部</button>
+        <button type="button" class="pill-btn" data-eng="trivy">Trivy</button>
+        <button type="button" class="pill-btn" data-eng="grype">Grype</button>
+        <button type="button" class="pill-btn" data-eng="osv">OSV</button>
+        <button type="button" class="pill-btn" data-eng="consensus3">三工具共識</button>
+      </div>
       <div class="controls">
         <input type="text" id="q" placeholder="搜尋 CVE、套件或說明" style="min-width:210px;">
         <select id="fTarget"><option value="">全部主機</option></select>
@@ -939,12 +1022,23 @@ footer a { color:var(--aub2); }
       <h2>與上次掃描比較（依相同主機識別碼逐台配對）</h2>
       <div class="controls">
         <label class="small" for="diffSelect">比較基準：</label>
-        <select id="diffSelect" style="min-width:260px;">
+        <select id="diffSelect" style="min-width:240px;">
           <option value="">預設（自動配對各主機最近一次紀錄）</option>
         </select>
-        <label class="small" for="diffFile">或載入離線 summary.json：</label>
+        <label class="small" for="diffEng">工具篩選：</label>
+        <select id="diffEng">
+          <option value="">全部</option>
+          <option value="trivy">Trivy</option>
+          <option value="grype">Grype</option>
+          <option value="osv">OSV</option>
+        </select>
+        <label class="small" for="diffFile">或載入基準 summary.json：</label>
         <input type="file" id="diffFile" accept=".json,application/json">
         <button class="btn-link" id="diffReset" type="button">重設為預設</button>
+      </div>
+      <div class="controls" id="diffCurWrap" style="display:none;margin-top:-4px;">
+        <label class="small" for="diffCurFile">載入本次 summary.json（僅 file:// 離線跨檔比較需要）：</label>
+        <input type="file" id="diffCurFile" accept=".json,application/json">
       </div>
       <div id="diffStatus" class="small" style="margin-bottom:10px;"></div>
       <div id="diffBox"></div>
@@ -952,13 +1046,29 @@ footer a { color:var(--aub2); }
   </section>
 </main>
 <footer>
-  ucss-pack v0.2.2｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
+  ucss-pack v0.2.3｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
 </footer>
 <script>
 const DATA = __PAYLOAD__;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.getElementById('genAt').textContent = DATA.generated_at;
 document.getElementById('repDir').textContent = DATA.report_dir;
+
+const tv = DATA.tool_versions || {};
+const TV_META = [
+  ['trivy', 'Trivy'],
+  ['syft', 'Syft'],
+  ['grype', 'Grype'],
+  ['osv', 'OSV-Scanner'],
+];
+document.getElementById('toolVerStrip').innerHTML = TV_META
+  .filter(([key]) => tv[key])
+  .map(([key, label]) => `<span class="ver-pill">${esc(label)}: ${esc(tv[key])}</span>`)
+  .join('');
+document.getElementById('toolVerBox').innerHTML = TV_META.map(([key, label]) => {
+  const v = tv[key] || '未提供';
+  return `<div class="kpi"><div class="val" style="font-size:18px;">${esc(v)}</div><div class="lbl">${esc(label)}</div></div>`;
+}).join('');
 
 document.querySelectorAll('#tabNav button').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -1021,6 +1131,25 @@ document.getElementById('chartsBox').innerHTML = [
   ]),
 ].join('');
 
+const eb = DATA.engine_breakdown || {};
+document.getElementById('engCompareBox').innerHTML = [
+  ['trivy', 'Trivy'],
+  ['grype', 'Grype'],
+  ['osv', 'OSV-Scanner'],
+].map(([key, label]) => {
+  const st = eb[key] || { total: 0, fixable: 0, unfixable: 0, raw_total: (DATA.engine_counts || {})[key] || 0 };
+  const ver = tv[key] ? `<span class="small mono">${esc(tv[key])}</span>` : '';
+  return `<div class="eng-card">
+    <div class="eng-head"><span class="eng-title">${esc(label)}</span>${ver}</div>
+    <div class="eng-stats">
+      <div class="eng-stat"><div class="n">${st.total || 0}</div><div class="t">總計</div></div>
+      <div class="eng-stat"><div class="n fix">${st.fixable || 0}</div><div class="t">可修補</div></div>
+      <div class="eng-stat"><div class="n unfix">${st.unfixable || 0}</div><div class="t">暫無修補</div></div>
+    </div>
+    <div class="small" style="margin-top:6px;">原始掃描筆數：${st.raw_total || 0}</div>
+  </div>`;
+}).join('');
+
 document.getElementById('actionList').innerHTML = DATA.top_actions.length
   ? DATA.top_actions.map((a,i) => `<li>
       <div><strong>#${i+1} ${esc(a.target)}</strong>　升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>
@@ -1038,7 +1167,12 @@ function renderHosts() {
     return true;
   });
   document.getElementById('hCount').textContent = `顯示 ${list.length}／${DATA.target_cards.length} 台`;
-  document.getElementById('hostList').innerHTML = list.map((t, idx) => `
+  document.getElementById('hostList').innerHTML = list.map((t, idx) => {
+    const hc = (DATA.host_engine_counts && DATA.host_engine_counts[t.name]) || {};
+    const hT = hc.trivy || { total: t.trivy || 0, fixable: 0, unfixable: 0 };
+    const hG = hc.grype || { total: t.grype || 0, fixable: 0, unfixable: 0 };
+    const hO = hc.osv || { total: t.osv || 0, fixable: 0, unfixable: 0 };
+    return `
     <details class="host-acc ${t.level}" ${list.length <= 4 && idx === 0 ? 'open' : ''}>
       <summary>
         <div>
@@ -1048,6 +1182,7 @@ function renderHosts() {
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="small">Trivy <strong>${hT.total}</strong>｜Grype <strong>${hG.total}</strong>｜OSV <strong>${hO.total}</strong></span>
           <span class="small">高危可修 <strong>${t.high_fixable}</strong>／總數 ${t.active_total}</span>
           <span class="pill ${t.level}">${esc(t.label)}</span>
         </div>
@@ -1060,11 +1195,14 @@ function renderHosts() {
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
         <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
-        <div class="kv"><b>各工具原始筆數</b>Trivy ${t.trivy}｜Grype ${t.grype}｜OSV ${t.osv}</div>
+        <div class="kv"><b>Trivy</b>總計 ${hT.total}（可修 ${hT.fixable}／無修 ${hT.unfixable}）</div>
+        <div class="kv"><b>Grype</b>總計 ${hG.total}（可修 ${hG.fixable}／無修 ${hG.unfixable}）</div>
+        <div class="kv"><b>OSV-Scanner</b>總計 ${hO.total}（可修 ${hO.fixable}／無修 ${hO.unfixable}）</div>
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
       </div>
-    </details>`).join('');
+    </details>`;
+  }).join('');
 }
 document.getElementById('hSearch').addEventListener('input', renderHosts);
 document.getElementById('hLevel').addEventListener('input', renderHosts);
@@ -1100,7 +1238,7 @@ renderModSearch();
 
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
-let page = 1; const PAGE_SIZE = 50; let filtered = [];
+let page = 1; const PAGE_SIZE = 50; let filtered = []; let engFilterMode = 'all';
 function renderTable() {
   const q = document.getElementById('q').value.trim().toLowerCase();
   const t = fT.value, s = document.getElementById('fSev').value, e = parseInt(document.getElementById('fEng').value, 10);
@@ -1109,6 +1247,8 @@ function renderTable() {
     if (!ex && r.excepted) return false;
     if (t && r.target !== t) return false;
     if (s && r.severity !== s) return false;
+    if (engFilterMode === 'consensus3' && r.engine_count < 3) return false;
+    if ((engFilterMode === 'trivy' || engFilterMode === 'grype' || engFilterMode === 'osv') && !(r.engines || []).includes(engFilterMode)) return false;
     if (e && r.engine_count < e) return false;
     if (fx && !r.fixed) return false;
     if (q && !(r.id + ' ' + r.package + ' ' + r.title + ' ' + r.target).toLowerCase().includes(q)) return false;
@@ -1144,25 +1284,66 @@ function renderTable() {
     });
   });
 }
-['q','fTarget','fSev','fEng','fFixed','fExc'].forEach(id => document.getElementById(id).addEventListener('input', () => { page = 1; renderTable(); }));
+document.querySelectorAll('#engFilterBar .pill-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#engFilterBar .pill-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    engFilterMode = btn.dataset.eng;
+    const fEng = document.getElementById('fEng');
+    if (engFilterMode === 'all') fEng.value = '0';
+    else if (engFilterMode === 'consensus3') fEng.value = '3';
+    else if (fEng.value === '3') fEng.value = '0';
+    page = 1;
+    renderTable();
+  });
+});
+document.getElementById('fEng').addEventListener('input', () => {
+  const val = document.getElementById('fEng').value;
+  if (val === '3') {
+    engFilterMode = 'consensus3';
+    document.querySelectorAll('#engFilterBar .pill-btn').forEach(b => b.classList.toggle('active', b.dataset.eng === 'consensus3'));
+  } else if (engFilterMode === 'consensus3') {
+    engFilterMode = 'all';
+    document.querySelectorAll('#engFilterBar .pill-btn').forEach(b => b.classList.toggle('active', b.dataset.eng === 'all'));
+  }
+  page = 1;
+  renderTable();
+});
+['q','fTarget','fSev','fFixed','fExc'].forEach(id => document.getElementById(id).addEventListener('input', () => { page = 1; renderTable(); }));
 document.getElementById('prevPage').addEventListener('click', () => { if (page > 1) { page--; renderTable(); } });
 document.getElementById('nextPage').addEventListener('click', () => { page++; renderTable(); });
 renderTable();
 
-// Tab 5: Per-host diff + package diff (embedded default + HTTP index.json dropdown + offline file picker)
+// Tab 5: Per-host diff + package diff (lazy-loaded summary.json + HTTP index.json + offline file picker + engine filter)
 const diffBox = document.getElementById('diffBox');
 const diffSelect = document.getElementById('diffSelect');
+const diffEng = document.getElementById('diffEng');
 const diffFile = document.getElementById('diffFile');
+const diffCurWrap = document.getElementById('diffCurWrap');
+const diffCurFile = document.getElementById('diffCurFile');
 const diffReset = document.getElementById('diffReset');
 const diffStatus = document.getElementById('diffStatus');
 const DEFAULT_DIFF_EMPTY = '找不到同一台主機（相同識別碼）的上次掃描紀錄。下次再掃描同一批主機時，這裡會自動列出各主機的漏洞與套件變化。';
+let cachedCurSummary = null;
+let selectedBaseDoc = null;
+let selectedBaseLabel = '';
 
-function renderDiffList(diffs, emptyMsg) {
+function summaryHasEngines(doc) {
+  const km = (doc && doc.key_meta) || {};
+  const vals = Object.values(km);
+  if (!vals.length) return true;
+  return vals.some(m => m && Array.isArray(m.engines));
+}
+
+function renderDiffList(diffs, emptyMsg, engineFallback) {
+  const notice = engineFallback
+    ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
+    : '';
   if (!diffs || !diffs.length) {
-    diffBox.innerHTML = `<div class="small">${esc(emptyMsg)}</div>`;
+    diffBox.innerHTML = notice + `<div class="small">${esc(emptyMsg)}</div>`;
     return;
   }
-  diffBox.innerHTML = diffs.map((hd, idx) => {
+  diffBox.innerHTML = notice + diffs.map((hd, idx) => {
     const cveRows = [
       ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
       ...(hd.added_sample || []).map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
@@ -1214,7 +1395,7 @@ function parseCvePkg(cp) {
   return { id: cp.slice(0, i1), package: cp.slice(i1 + 1) };
 }
 
-function computeHostDiffs(curSummary, prevDoc) {
+function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
   if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return [];
   const results = [];
   const curMeta = curSummary.key_meta || {};
@@ -1227,6 +1408,9 @@ function computeHostDiffs(curSummary, prevDoc) {
   const prevActive = prevDoc.active_keys || [];
   const prevTargets = prevDoc.targets || [];
   const hasPrevMeta = Object.keys(prevTargetMeta).length > 0;
+  const eng = engineFilter || '';
+  const canFilterByEngine = !eng || (summaryHasEngines(curSummary) && summaryHasEngines(prevDoc));
+  const engineFallback = Boolean(eng && !canFilterByEngine);
 
   for (const [tname, tinfo] of Object.entries(curTargetMeta)) {
     const uid = tinfo.target_uid || '';
@@ -1247,12 +1431,22 @@ function computeHostDiffs(curSummary, prevDoc) {
     const curMap = new Map();
     const curPrefix = tname + '|';
     for (const k of curActive) {
-      if (k.startsWith(curPrefix)) curMap.set(cvePkgKey(k), k);
+      if (!k.startsWith(curPrefix)) continue;
+      if (eng && canFilterByEngine) {
+        const em = curMeta[k] && curMeta[k].engines;
+        if (!Array.isArray(em) || !em.includes(eng)) continue;
+      }
+      curMap.set(cvePkgKey(k), k);
     }
     const prevMap = new Map();
     const prevPrefix = matchedPrevName + '|';
     for (const k of prevActive) {
-      if (k.startsWith(prevPrefix)) prevMap.set(cvePkgKey(k), k);
+      if (!k.startsWith(prevPrefix)) continue;
+      if (eng && canFilterByEngine) {
+        const em = prevMeta[k] && prevMeta[k].engines;
+        if (!Array.isArray(em) || !em.includes(eng)) continue;
+      }
+      prevMap.set(cvePkgKey(k), k);
     }
 
     const addedCp = [];
@@ -1297,6 +1491,7 @@ function computeHostDiffs(curSummary, prevDoc) {
       persisted_count: persistedCnt,
       resolved_sample: resolvedCp.slice(0, 120).map(cp => prevMeta[prevMap.get(cp)] || parseCvePkg(cp)),
       added_sample: addedCp.slice(0, 120).map(cp => curMeta[curMap.get(cp)] || parseCvePkg(cp)),
+      engine_fallback: engineFallback,
       pkg_diff_available: pkgDiffAvailable,
       pkg_upgraded: pkgUpgraded.slice(0, 120),
       pkg_upgraded_total: pkgUpgraded.length,
@@ -1309,21 +1504,61 @@ function computeHostDiffs(curSummary, prevDoc) {
   return results;
 }
 
-function showDefaultDiff() {
-  diffStatus.textContent = '目前比較基準：預設（自動配對各主機最近一次歷史紀錄）。';
-  renderDiffList(DATA.host_diffs, DEFAULT_DIFF_EMPTY);
+async function getCurSummary() {
+  if (cachedCurSummary) return cachedCurSummary;
+  if (window.location.protocol === 'file:') {
+    throw new Error('file:// 無法直接 fetch ./summary.json');
+  }
+  const r = await fetch('./summary.json', { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const doc = await r.json();
+  cachedCurSummary = doc;
+  return doc;
 }
 
-function applyBaselineSummary(prevDoc, label) {
+function getDefaultDiffsForEngine(eng) {
+  if (!eng) return { diffs: DATA.host_diffs, fallback: false };
+  let fallback = false;
+  const mapped = (DATA.host_diffs || []).map(hd => {
+    if (hd.has_engine_diff === false || !hd.by_engine || !hd.by_engine[eng]) {
+      fallback = true;
+      return hd;
+    }
+    const sub = hd.by_engine[eng];
+    return Object.assign({}, hd, {
+      resolved_count: sub.resolved_count,
+      added_count: sub.added_count,
+      persisted_count: sub.persisted_count,
+      resolved_sample: sub.resolved_sample,
+      added_sample: sub.added_sample,
+    });
+  });
+  return { diffs: mapped, fallback };
+}
+
+function showDefaultDiff() {
+  selectedBaseDoc = null;
+  selectedBaseLabel = '';
+  const eng = diffEng.value;
+  const { diffs, fallback } = getDefaultDiffsForEngine(eng);
+  const engText = eng ? `｜工具：${eng.toUpperCase()}` : '';
+  diffStatus.textContent = `目前比較基準：預設（自動配對各主機最近一次歷史紀錄${engText}）。`;
+  renderDiffList(diffs, DEFAULT_DIFF_EMPTY, fallback);
+}
+
+function applyBaselineSummary(prevDoc, label, curDoc) {
   if (!prevDoc || typeof prevDoc !== 'object' || (!Array.isArray(prevDoc.active_keys) && !prevDoc.target_meta)) {
     diffStatus.textContent = '載入的檔案不是有效的 summary.json 格式。';
     diffBox.innerHTML = '<div class="note-box">無法解析這份 summary.json，請確認選擇的是 ucss-pack 產出的 summary.json。</div>';
     return;
   }
-  const diffs = computeHostDiffs(DATA.cur_summary, prevDoc);
+  const eng = diffEng.value;
+  const diffs = computeHostDiffs(curDoc, prevDoc, eng);
+  const fallback = Boolean(eng && (!summaryHasEngines(curDoc) || !summaryHasEngines(prevDoc)));
   const baseLabel = label || prevDoc.report_dir || '所選報告';
-  diffStatus.textContent = `目前比較基準：${baseLabel}${prevDoc.generated_at ? `（${prevDoc.generated_at}）` : ''}`;
-  renderDiffList(diffs, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`);
+  const engText = eng && !fallback ? `｜工具：${eng.toUpperCase()}` : '';
+  diffStatus.textContent = `目前比較基準：${baseLabel}${prevDoc.generated_at ? `（${prevDoc.generated_at}）` : ''}${engText}`;
+  renderDiffList(diffs, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`, fallback);
 }
 
 showDefaultDiff();
@@ -1348,7 +1583,8 @@ if (window.location.protocol !== 'file:') {
     });
 } else {
   diffSelect.disabled = true;
-  diffStatus.textContent = '目前為單檔離線檢視（file://），預設顯示自動配對結果；若要比較其他報告，請用右側選擇 summary.json 檔案。';
+  diffCurWrap.style.display = '';
+  diffStatus.textContent = '目前為單檔離線檢視（file://），預設顯示自動配對結果；若要比較其他報告，請改用「4) 網頁預覽」（HTTP）或於下方同時載入本次與基準 summary.json。';
 }
 
 diffSelect.addEventListener('change', () => {
@@ -1358,12 +1594,22 @@ diffSelect.addEventListener('change', () => {
     showDefaultDiff();
     return;
   }
-  diffStatus.textContent = `正在讀取 ${dir}/summary.json ...`;
-  fetch(`../${encodeURIComponent(dir)}/summary.json`, { cache: 'no-store' })
-    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(doc => applyBaselineSummary(doc, dir))
+  diffStatus.textContent = `正在讀取 ./summary.json 與 ${dir}/summary.json ...`;
+  Promise.all([
+    getCurSummary(),
+    fetch(`../${encodeURIComponent(dir)}/summary.json`, { cache: 'no-store' }).then(r => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }),
+  ])
+    .then(([curDoc, baseDoc]) => {
+      selectedBaseDoc = baseDoc;
+      selectedBaseLabel = dir;
+      applyBaselineSummary(baseDoc, dir, curDoc);
+    })
     .catch(err => {
-      diffStatus.textContent = `讀取 ${dir}/summary.json 失敗：${err.message}`;
+      diffStatus.textContent = `讀取 summary.json 失敗（${err.message}）。請改用「4) 網頁預覽」（HTTP）開啟，或手動載入本次與基準 summary.json。`;
+      diffCurWrap.style.display = '';
     });
 });
 
@@ -1374,8 +1620,20 @@ diffFile.addEventListener('change', () => {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const doc = JSON.parse(String(reader.result || ''));
-      applyBaselineSummary(doc, file.name);
+      const baseDoc = JSON.parse(String(reader.result || ''));
+      selectedBaseDoc = baseDoc;
+      selectedBaseLabel = file.name;
+      if (cachedCurSummary) {
+        applyBaselineSummary(baseDoc, file.name, cachedCurSummary);
+      } else {
+        getCurSummary()
+          .then(curDoc => applyBaselineSummary(baseDoc, file.name, curDoc))
+          .catch(() => {
+            diffCurWrap.style.display = '';
+            diffStatus.textContent = '因 file:// CORS 限制無法自動讀取 ./summary.json，請改用「4) 網頁預覽」（HTTP）開啟，或在下方載入本次 summary.json。';
+            diffBox.innerHTML = '<div class="note-box">已讀入基準檔案（' + esc(file.name) + '）。因瀏覽器 file:// 安全限制無法讀取同目錄的 ./summary.json，請改用「4) 網頁預覽」HTTP 模式，或使用下方「載入本次 summary.json」完成比較。</div>';
+          });
+      }
     } catch (e) {
       diffStatus.textContent = `檔案格式錯誤（${file.name}）：${e.message}`;
       diffBox.innerHTML = '<div class="note-box">JSON 解析失敗，請確認選擇的是有效的 summary.json 檔案。</div>';
@@ -1384,9 +1642,43 @@ diffFile.addEventListener('change', () => {
   reader.readAsText(file, 'utf-8');
 });
 
+diffCurFile.addEventListener('change', () => {
+  const file = diffCurFile.files && diffCurFile.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const curDoc = JSON.parse(String(reader.result || ''));
+      if (!curDoc || typeof curDoc !== 'object' || (!Array.isArray(curDoc.active_keys) && !curDoc.target_meta)) {
+        diffStatus.textContent = `檔案格式錯誤（${file.name}）：不是有效的 summary.json。`;
+        return;
+      }
+      cachedCurSummary = curDoc;
+      if (selectedBaseDoc) {
+        applyBaselineSummary(selectedBaseDoc, selectedBaseLabel, cachedCurSummary);
+      } else {
+        diffStatus.textContent = `已載入本次 summary.json（${file.name}），請再選擇上方的「基準 summary.json」。`;
+      }
+    } catch (e) {
+      diffStatus.textContent = `檔案格式錯誤（${file.name}）：${e.message}`;
+    }
+  };
+  reader.readAsText(file, 'utf-8');
+});
+
+diffEng.addEventListener('change', () => {
+  if (selectedBaseDoc && cachedCurSummary) {
+    applyBaselineSummary(selectedBaseDoc, selectedBaseLabel, cachedCurSummary);
+  } else {
+    showDefaultDiff();
+  }
+});
+
 diffReset.addEventListener('click', () => {
   diffSelect.value = '';
   diffFile.value = '';
+  diffCurFile.value = '';
+  diffEng.value = '';
   showDefaultDiff();
 });
 </script>

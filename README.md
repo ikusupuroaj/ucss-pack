@@ -1,4 +1,4 @@
-# ucss-pack v0.2.2 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.2.3 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -23,13 +23,13 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
   - Single interactive entrypoint: **`./scanpack.sh`** (no flags required).
   - Supports **local host**, **collected offline directories** (Ubuntu/Debian/Rocky/Alpine + Python/Node lockfiles), and **Podman/Docker image archives (`.tar`)**.
   - Normalizes `UBUNTU-CVE-*` and `DEBIAN-CVE-*` prefixes to `CVE-*` for cross-tool consensus (`3/3`, `2/3`, `1/3`).
-  - Generates a standalone, zero-build **4-layer `report.html`** + `findings.csv` + `summary.json` + `raw/`:
-    1. Executive KPIs & traffic-light status cards (3-second verdict)
-    2. Top 5 prioritized action plan (consensus × fixable × severity)
-    3. Cross-tool consensus bar & blind-spot warnings (e.g., EOL discrepancies)
-    4. Generic `lsmod` module search & filterable findings table
+  - Generates a standalone, zero-build **5-tab `report.html`** + `findings.csv` + `summary.json` + `tool_versions.json` + `raw/`:
+    1. Executive KPIs, traffic-light status cards & per-engine breakdown (`Trivy` / `Grype` / `OSV-Scanner`)
+    2. Top 6 prioritized action plan (consensus × fixable × severity) & per-host collapsible cards with per-engine counts
+    3. Installed scanner engine versions (also shown in TUI), cross-tool consensus bar & blind-spot warnings
+    4. Generic `lsmod` module search & engine-filterable findings table (`全部` | `Trivy` | `Grype` | `OSV` | `三工具共識`)
 - **Day 2 — Operations & Safe Cleanup**
-  - **In-Report & CLI Diff**: Every `report.html` updates `reports/index.json` and lets you compare against any historical report directly in the browser (**與上次比較** tab dropdown over HTTP preview, or offline `summary.json` file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
+  - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
   - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
   - **Automation Ready**: Includes non-interactive `auto update | scan | diff` hook for Cron / Systemd Timer.
