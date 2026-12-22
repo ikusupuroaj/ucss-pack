@@ -1,4 +1,4 @@
-# ucss-pack v0.2.1 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.2.2 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -29,9 +29,9 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
     3. Cross-tool consensus bar & blind-spot warnings (e.g., EOL discrepancies)
     4. Generic `lsmod` module search & filterable findings table
 - **Day 2 — Operations & Safe Cleanup**
-  - **Diff**: Compare any two `summary.json` snapshots to output `added / resolved / persisted` (`diff.html`, `diff.csv`).
+  - **In-Report & CLI Diff**: Every `report.html` updates `reports/index.json` and lets you compare against any historical report directly in the browser (**與上次比較** tab dropdown over HTTP preview, or offline `summary.json` file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
-  - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation.
+  - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
   - **Automation Ready**: Includes non-interactive `auto update | scan | diff` hook for Cron / Systemd Timer.
 
 ---
@@ -51,15 +51,14 @@ chmod +x scanpack.sh report_gen.py
 ./scanpack.sh
 ```
 
-Follow the blue TUI menu:
+Follow the startup welcome screen and the 6-item blue TUI menu:
 1. Install / update selected tools & DBs (skips downloading if already latest)
-2. Start a scan (browse folders or `.tar` files with arrow keys)
+2. Start a scan (guards against missing tools; defaults to `collected/` for folders and `images/` for `.tar` archives)
 3. List recent reports (`report.html` / `diff.html`)
-4. Launch temporary HTTP preview (customizable port, default `18473`, with `ufw` reminder)
-5. Manual report diff
-6. Manage exceptions (`exceptions/ignore.json`)
-7. Safe cleanup (`work/` / `reports/` / `cache/`)
-8. Tool documentation & official links
+4. Launch temporary HTTP preview inside the blue TUI (customizable port, default `18473`, with `ufw` & SSH tunnel reminder)
+5. Manage exceptions (`exceptions/ignore.json`)
+6. Safe cleanup (`work/` / `reports/` / `cache/`, keeping `collected/` and `images/` untouched)
+0. Exit
 
 ### Optional Cron Example (Day 2 Automation)
 
@@ -74,7 +73,7 @@ Follow the blue TUI menu:
 
 - Read-only assessment tool: does **not** automatically patch packages, unload kernel modules, or reboot hosts.
 - Cannot eliminate zero-day advisory database lag; always update DBs before critical audits.
-- Never commit `bin/`, `cache/`, `reports/`, `work/`, or live `exceptions/ignore.json` containing internal host data.
+- Never commit `bin/`, `cache/`, `reports/`, `work/`, `collected/`, `images/`, or live `exceptions/ignore.json` containing internal host data.
 
 ---
 

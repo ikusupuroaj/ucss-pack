@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ucss-pack v0.2.1
+# ucss-pack v0.2.2
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
@@ -11,9 +11,11 @@ REPORT_ROOT="${SCANPACK_REPORT_ROOT:-${PACK_DIR}/reports}"
 EXC_DIR="${SCANPACK_EXC_DIR:-${PACK_DIR}/exceptions}"
 EXC_FILE="${EXC_DIR}/ignore.json"
 WORK_DIR="${SCANPACK_WORK_DIR:-${PACK_DIR}/work}"
+COLLECTED_DIR="${SCANPACK_COLLECTED_DIR:-${PACK_DIR}/collected}"
+IMAGES_DIR="${SCANPACK_IMAGES_DIR:-${PACK_DIR}/images}"
 PREVIEW_PORT="${SCANPACK_PREVIEW_PORT:-18473}"
 
-mkdir -p "$BIN_DIR" "$CACHE_DIR" "$REPORT_ROOT" "$EXC_DIR" "$WORK_DIR"
+mkdir -p "$BIN_DIR" "$CACHE_DIR" "$REPORT_ROOT" "$EXC_DIR" "$WORK_DIR" "$COLLECTED_DIR" "$IMAGES_DIR"
 [ -f "$EXC_FILE" ] || printf '{"exceptions": []}\n' > "$EXC_FILE"
 
 export TRIVY_CACHE_DIR="${CACHE_DIR}/trivy"
@@ -34,21 +36,53 @@ fi
 export NEWT_COLORS="${NEWT_COLORS:-root=,blue window=black,lightgray border=black,lightgray shadow=black,black title=blue,lightgray button=white,blue actbutton=white,red listbox=black,lightgray actlistbox=white,blue entry=black,white}"
 
 tui_msg() {
-  local title="$1" text="$2" h="${3:-18}" w="${4:-76}"
+  local title="$1" text="$2" h="${3:-0}" w="${4:-76}"
   if [ -n "$TUI" ]; then
-    "$TUI" --title "$title" --scrolltext --msgbox "$text" "$h" "$w"
+    local rendered vis_lines
+    printf -v rendered '%b' "$text"
+    vis_lines="$(python3 - "$rendered" "$w" <<'PY'
+import sys, unicodedata
+txt, w = sys.argv[1], int(sys.argv[2])
+inner = max(20, w - 6)
+total = 0
+for line in (txt.splitlines() or [""]):
+    col = 0
+    for ch in line:
+        cw = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if col + cw > inner:
+            total += 1
+            col = cw
+        else:
+            col += cw
+    total += 1
+print(total)
+PY
+)"
+    if [ "$h" -le 0 ] 2>/dev/null; then
+      h=$((vis_lines + 6))
+      [ "$h" -lt 8 ] && h=8
+      [ "$h" -gt 24 ] && h=24
+    fi
+    local -a opts=(--title "$title")
+    if [ "$((vis_lines + 6))" -gt "$h" ]; then
+      opts+=(--scrolltext)
+    fi
+    "$TUI" "${opts[@]}" --msgbox -- "$rendered" "$h" "$w" || true
   else
-    printf "\n[%s]\n%s\n" "$title" "$text"
+    printf "\n[%s]\n%b\n" "$title" "$text"
   fi
 }
 
 tui_yesno() {
   local title="$1" text="$2"
   if [ -n "$TUI" ]; then
-    "$TUI" --title "$title" --yesno "$text" 12 72
+    local rendered
+    printf -v rendered '%b' "$text"
+    "$TUI" --title "$title" --yesno -- "$rendered" 12 72
   else
     local ans=""
-    read -r -p "${text} [y/N]: " ans
+    printf "%b" "${text} [y/N]: "
+    read -r ans
     [[ "$ans" == "y" || "$ans" == "Y" ]]
   fi
 }
@@ -56,12 +90,28 @@ tui_yesno() {
 tui_input() {
   local title="$1" prompt="$2" default_val="${3:-}"
   if [ -n "$TUI" ]; then
-    "$TUI" --title "$title" --inputbox "$prompt" 11 72 "$default_val" 3>&1 1>&2 2>&3 || true
+    "$TUI" --title "$title" --inputbox -- "$prompt" 11 72 "$default_val" 3>&1 1>&2 2>&3 || true
   else
     local val=""
     read -r -p "${prompt} [${default_val}]: " val
     printf '%s' "${val:-$default_val}"
   fi
+}
+
+has_tool_trivy() { [ -x "${BIN_DIR}/trivy" ]; }
+has_tool_grype() { [ -x "${BIN_DIR}/syft" ] && [ -x "${BIN_DIR}/grype" ]; }
+has_tool_osv()   { [ -x "${BIN_DIR}/osv-scanner" ]; }
+
+any_tool_installed() {
+  has_tool_trivy || has_tool_grype || has_tool_osv
+}
+
+filter_installed_engines() {
+  local raw="$1" out=""
+  [[ "$raw" == *"trivy"* ]] && has_tool_trivy && out="${out} trivy"
+  [[ "$raw" == *"grype"* ]] && has_tool_grype && out="${out} grype"
+  [[ "$raw" == *"osv"* ]] && has_tool_osv && out="${out} osv"
+  printf '%s' "${out# }"
 }
 
 # Clean blue TUI path browser — starts at $PACK_DIR, hides internal tags via clean numbers
@@ -390,6 +440,14 @@ PY
 
 run_scan_job() {
   local mode="$1" path_arg="$2" engines="$3" use_gauge="${4:-false}" summary_out="${5:-}"
+  engines="$(filter_installed_engines "$engines")"
+  if [ -z "$engines" ]; then
+    local err_msg="找不到任何已安裝的掃描工具（BIN_DIR=${BIN_DIR}），請先安裝工具後再掃描。"
+    [ -n "$summary_out" ] && echo "$err_msg" > "$summary_out"
+    echo "ERROR: ${err_msg}" >&2
+    return 1
+  fi
+
   local ts report_dir raw_dir
   ts="$(date +%Y%m%d-%H%M%S)"
   report_dir="${REPORT_ROOT}/${ts}"
@@ -472,45 +530,118 @@ PY
 
 menu_preview() {
   local new_port
-  new_port="$(tui_input "設定網頁預覽 Port" "請輸入監聽埠號（建議使用 1024 以上）：" "$PREVIEW_PORT")"
+  new_port="$(tui_input "設定網頁預覽 Port" "請輸入監聽埠號（1024–65535）：" "$PREVIEW_PORT")"
   [ -n "$new_port" ] || return 0
+  if ! [[ "$new_port" =~ ^[0-9]+$ ]] || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
+    tui_msg "埠號格式錯誤" "請輸入 1024 至 65535 之間的數字埠號。"
+    return 0
+  fi
   PREVIEW_PORT="$new_port"
   local ip
-  ip="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "<VM_IP>")"
-  local msg="將在目前畫面啟動臨時網頁伺服器（按 Ctrl+C 結束）：\n\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n若需直接從區網連線，請先確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）\n\n若從 Mac 透過 SSH 轉發，請在 Mac 執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
-  tui_msg "網頁預覽報告" "$msg" 21 76
-  python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" || true
+  ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  [ -n "$ip" ] || ip="<VM_IP>"
+  local msg="狀態：網頁預覽伺服器運行中\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n若需直接從區網連線，請先確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）\n\n若從 Mac 透過 SSH 轉發，請在 Mac 執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
+
+  if [ -n "$TUI" ]; then
+    local srv_pid=""
+    cleanup_preview() {
+      if [ -n "${srv_pid:-}" ] && kill -0 "$srv_pid" 2>/dev/null; then
+        kill "$srv_pid" 2>/dev/null || true
+        wait "$srv_pid" 2>/dev/null || true
+      fi
+      srv_pid=""
+    }
+    python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" >/dev/null 2>&1 &
+    srv_pid=$!
+    sleep 0.3
+    if ! kill -0 "$srv_pid" 2>/dev/null; then
+      wait "$srv_pid" 2>/dev/null || true
+      tui_msg "啟動失敗" "無法在埠號 ${PREVIEW_PORT} 啟動網頁預覽伺服器（可能埠號已被佔用）。"
+      return 0
+    fi
+    trap cleanup_preview EXIT INT TERM
+    local rendered
+    printf -v rendered '%b' "$msg"
+    "$TUI" --title "網頁預覽伺服器運行中" --ok-button "停止預覽並返回" --msgbox -- "$rendered" 22 78 || true
+    cleanup_preview
+    trap - EXIT INT TERM
+  else
+    printf "\n[網頁預覽報告（按 Ctrl+C 停止）]\n%b\n" "$msg"
+    python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" || true
+  fi
 }
 
 menu_scan() {
+  if ! any_tool_installed; then
+    tui_msg "尚未安裝掃描工具" "尚未安裝任何掃描工具，請先選擇「1) 安裝／更新掃描工具」後再開始掃描。"
+    return 0
+  fi
+
   local mode="" path_arg="" engines=""
+  local trivy_st="OFF" grype_st="OFF" osv_st="OFF"
+  local trivy_desc="Trivy（尚未安裝）— OS／容器／lockfile 快掃"
+  local grype_desc="Syft+Grype（尚未安裝）— SBOM、EPSS/Risk 與套件變化"
+  local osv_desc="OSV-Scanner（尚未安裝）— Python/Node 相依與 API 查詢"
+  local avail_default=""
+  if has_tool_trivy; then
+    trivy_st="ON"
+    trivy_desc="Trivy — OS／容器／lockfile 快掃"
+    avail_default="${avail_default} trivy"
+  fi
+  if has_tool_grype; then
+    grype_st="ON"
+    grype_desc="Syft+Grype — SBOM、EPSS/Risk 與套件變化"
+    avail_default="${avail_default} grype"
+  fi
+  if has_tool_osv; then
+    osv_st="ON"
+    if [ -x "${BIN_DIR}/syft" ]; then
+      osv_desc="OSV-Scanner — Python/Node 相依與 API 查詢"
+    else
+      osv_desc="OSV-Scanner（掃資料夾需搭配 Syft）"
+    fi
+    avail_default="${avail_default} osv"
+  fi
+  avail_default="${avail_default# }"
+
   if [ -n "$TUI" ]; then
     local tsel
     tsel="$("$TUI" --title "選擇掃描標的" --menu "請選擇掃描類型：" 15 74 4 \
-      "1" "離線採集資料夾（方向鍵瀏覽選取）" \
-      "2" "Podman 容器映像 .tar 檔或資料夾" \
+      "1" "離線採集資料夾（預設 ${COLLECTED_DIR##*/}）" \
+      "2" "Podman 容器映像 .tar 檔或資料夾（預設 ${IMAGES_DIR##*/}）" \
       "3" "本機（唯讀掃描）" \
       3>&1 1>&2 2>&3 || true)"
     case "$tsel" in
-      1) mode="collected"; path_arg="$(browse_path dir "$PACK_DIR")" ;;
-      2) mode="tar"; path_arg="$(browse_path tar "$PACK_DIR")" ;;
+      1) mode="collected"; path_arg="$(browse_path dir "$COLLECTED_DIR")" ;;
+      2) mode="tar"; path_arg="$(browse_path tar "$IMAGES_DIR")" ;;
       3) mode="local"; path_arg="/" ;;
       *) return 0 ;;
     esac
     [ -n "$path_arg" ] || return 0
     engines="$("$TUI" --title "選擇掃描工具（空白鍵勾選）" --checklist \
-      "請勾選這次要執行的工具（尚未安裝的會自動略過）：" 16 76 4 \
-      "trivy" "Trivy — OS／容器／lockfile 快掃" ON \
-      "grype" "Syft+Grype — SBOM、EPSS/Risk 與套件變化" ON \
-      "osv"   "OSV-Scanner — Python/Node 相依與 API 查詢" ON \
+      "請勾選這次要執行的工具（尚未安裝的項目不可用）：" 16 80 4 \
+      "trivy" "$trivy_desc" "$trivy_st" \
+      "grype" "$grype_desc" "$grype_st" \
+      "osv"   "$osv_desc"   "$osv_st" \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$engines" ] || return 0
-    local sumf
+    engines="$(filter_installed_engines "$engines")"
+    if [ -z "$engines" ]; then
+      tui_msg "未選取可用工具" "您勾選的工具均尚未安裝，請先選擇「1) 安裝／更新掃描工具」完成安裝。"
+      return 0
+    fi
+    local sumf scan_ok=true
     sumf="$(mktemp)"
-    ( run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0
+    if ! ( run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
+      scan_ok=false
+    fi
     local result_txt
-    result_txt="$(cat "$sumf")"
+    result_txt="$(cat "$sumf" 2>/dev/null || true)"
     rm -f "$sumf"
+    if [ "$scan_ok" = false ] || [[ "$result_txt" != *"REPORT_DIR="* ]]; then
+      tui_msg "掃描未完成" "${result_txt:-掃描過程中發生錯誤或找不到目標。}"
+      return 0
+    fi
     if tui_yesno "掃描完成" "${result_txt}\n\n是否現在啟動網頁預覽？"; then
       menu_preview
     fi
@@ -519,66 +650,41 @@ menu_scan() {
     echo "  1) 離線採集資料夾  2) Podman .tar  3) 本機"
     read -r -p "選擇 [1-3]: " tsel
     case "$tsel" in
-      1) mode="collected"; read -r -p "請輸入資料夾路徑: " path_arg ;;
-      2) mode="tar"; read -r -p "請輸入 .tar 檔或資料夾路徑: " path_arg ;;
+      1) mode="collected"; read -r -p "請輸入資料夾路徑 [${COLLECTED_DIR}]: " path_arg; path_arg="${path_arg:-$COLLECTED_DIR}" ;;
+      2) mode="tar"; read -r -p "請輸入 .tar 檔或資料夾路徑 [${IMAGES_DIR}]: " path_arg; path_arg="${path_arg:-$IMAGES_DIR}" ;;
       3) mode="local"; path_arg="/" ;;
       *) return 0 ;;
     esac
-    read -r -p "工具（預設 trivy grype osv）: " engines
-    engines="${engines:-trivy grype osv}"
-    run_scan_job "$mode" "$path_arg" "$engines" false ""
+    echo "已安裝可用工具：${avail_default}"
+    [ -x "${BIN_DIR}/osv-scanner" ] && [ ! -x "${BIN_DIR}/syft" ] && echo "  提示：osv 掃描離線資料夾時需搭配 Syft"
+    read -r -p "工具（預設 ${avail_default}）: " engines
+    engines="$(filter_installed_engines "${engines:-$avail_default}")"
+    if [ -z "$engines" ]; then
+      echo "錯誤：所選工具均尚未安裝。"
+      return 0
+    fi
+    run_scan_job "$mode" "$path_arg" "$engines" false "" || true
   fi
 }
 
 menu_reports() {
-  local out=""
-  if [ -z "$(ls -A "$REPORT_ROOT" 2>/dev/null || true)" ]; then
+  local out="" count=0 d
+  while IFS= read -r d; do
+    d="${d%/}"
+    [ -n "$d" ] || continue
+    if [ -f "${d}/report.html" ]; then
+      count=$((count + 1))
+      out="${out}• ${d}/report.html\n"
+    elif [ -f "${d}/diff.html" ]; then
+      count=$((count + 1))
+      out="${out}• ${d}/diff.html\n"
+    fi
+    [ "$count" -ge 12 ] && break
+  done < <(ls -1dt "${REPORT_ROOT}"/*/ 2>/dev/null || true)
+  if [ "$count" -eq 0 ]; then
     out="目前還沒有掃描報告。"
-  else
-    out="$(ls -1dt "${REPORT_ROOT}"/* | head -n 12 | while read -r d; do
-      if [ -f "${d}/report.html" ]; then
-        echo "- ${d}/report.html"
-      elif [ -f "${d}/diff.html" ]; then
-        echo "- ${d}/diff.html"
-      fi
-    done)"
   fi
-  tui_msg "最近報告清單" "${out:-尚無報告}"
-}
-
-menu_diff() {
-  mapfile -t rdirs < <(ls -1d "${REPORT_ROOT}"/*/summary.json 2>/dev/null | sort || true)
-  if [ "${#rdirs[@]}" -lt 2 ]; then
-    tui_msg "無法比較" "至少需要 2 份含 summary.json 的報告才能比較。"
-    return 0
-  fi
-  local bpath="" npath=""
-  if [ -n "$TUI" ]; then
-    local -a items=()
-    local i=1
-    for s in "${rdirs[@]}"; do
-      items+=("$i" "$(basename "$(dirname "$s")")")
-      i=$((i + 1))
-    done
-    local bidx nidx
-    bidx="$("$TUI" --title "比較兩次報告 — 基準" --menu "選擇舊報告：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
-    [ -n "$bidx" ] || return 0
-    nidx="$("$TUI" --title "比較兩次報告 — 最新" --menu "選擇新報告：" 18 70 10 "${items[@]}" 3>&1 1>&2 2>&3 || true)"
-    [ -n "$nidx" ] || return 0
-    bpath="${rdirs[$((bidx-1))]}"
-    npath="${rdirs[$((nidx-1))]}"
-  else
-    local i=1
-    for s in "${rdirs[@]}"; do echo "  ${i}) $(basename "$(dirname "$s")")"; i=$((i + 1)); done
-    read -r -p "選擇基準報告編號: " bidx
-    read -r -p "選擇新報告編號: " nidx
-    bpath="${rdirs[$((bidx-1))]}"
-    npath="${rdirs[$((nidx-1))]}"
-  fi
-  local out_dir="${REPORT_ROOT}/diff-$(date +%Y%m%d-%H%M%S)"
-  local res
-  res="$(python3 "${PACK_DIR}/report_gen.py" diff "$bpath" "$npath" "$out_dir")"
-  tui_msg "差異報告已產生" "$res"
+  tui_msg "最近報告清單" "$out"
 }
 
 menu_exceptions() {
@@ -624,7 +730,7 @@ PY
 menu_clean() {
   local csel=""
   if [ -n "$TUI" ]; then
-    csel="$("$TUI" --title "清除暫存與報告" --menu "只會清理本工具目錄下的檔案：" 15 74 3 \
+    csel="$("$TUI" --title "清除暫存與報告" --menu "只會清理下列項目（collected 與 images 不受影響）：" 15 74 3 \
       "1" "暫存工作區 (${WORK_DIR})" \
       "2" "歷史報告 (${REPORT_ROOT})" \
       "3" "離線資料庫快取 (${CACHE_DIR})" \
@@ -648,42 +754,39 @@ menu_clean() {
   fi
 }
 
-menu_about() {
-  local info="ucss-pack v0.2.1（安裝目錄：${PACK_DIR}）\n\n官方公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n三組工具公開說明：\n- Trivy（OS／容器／lockfile 快掃，DB 約 1.9G）：\n  https://trivy.dev/\n  https://github.com/aquasecurity/trivy\n\n- Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft\n  https://github.com/anchore/grype\n\n- OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/\n  https://github.com/google/osv-scanner"
-  tui_msg "工具說明與官方連結" "$info" 22 78
+show_welcome() {
+  local info="歡迎使用 ucss-pack v0.2.2（安裝路徑：${PACK_DIR}）\n\n【免責宣告】\n• 本工具為社群整合腳本，非 Canonical 官方認證或背書產品。\n• 僅作唯讀弱點盤點與輔助參考，不會自動修補、重開機或卸載核心模組。\n• 掃描結果受漏洞資料庫更新時間影響，重要決策請搭配官方安全公告複核。\n\n【工具說明與官方連結】\nCanonical 公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n• Trivy（OS／容器／相依檔快掃，DB 約 1.9G）：\n  https://trivy.dev/  |  https://github.com/aquasecurity/trivy\n• Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft  |  https://github.com/anchore/grype\n• OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/  |  https://github.com/google/osv-scanner"
+  tui_msg "免責宣告與工具說明" "$info" 24 82
 }
 
 main_menu() {
+  show_welcome
   while true; do
     local choice=""
     if [ -n "$TUI" ]; then
-      choice="$("$TUI" --title "ucss-pack v0.2.1" --menu "專案路徑：${PACK_DIR}" 20 76 9 \
+      choice="$("$TUI" --title "ucss-pack v0.2.2" --menu "專案路徑：${PACK_DIR}" 18 76 7 \
         "1" "安裝／更新掃描工具（可勾選）" \
         "2" "開始掃描（瀏覽選取資料夾或 .tar）" \
         "3" "查看最近報告清單" \
         "4" "啟動網頁預覽（可自訂 Port）" \
-        "5" "手動比較兩份報告（Diff）" \
-        "6" "管理例外／風險接受清單" \
-        "7" "清除暫存、報告或快取" \
-        "8" "工具說明與官方連結" \
+        "5" "管理例外／風險接受清單" \
+        "6" "清除暫存、報告或快取" \
         "0" "離開" \
         3>&1 1>&2 2>&3 || echo "0")"
     else
       echo ""
-      echo "=== ucss-pack v0.2.1（${PACK_DIR}）==="
+      echo "=== ucss-pack v0.2.2（${PACK_DIR}）==="
       echo "  1) 安裝／更新掃描工具  2) 開始掃描  3) 報告清單  4) 網頁預覽"
-      echo "  5) 手動比較 Diff       6) 例外清單  7) 清除暫存  8) 官方連結  0) 離開"
-      read -r -p "請選擇 [0-8]: " choice
+      echo "  5) 管理例外清單        6) 清除暫存  0) 離開"
+      read -r -p "請選擇 [0-6]: " choice
     fi
     case "$choice" in
       1) menu_update ;;
       2) menu_scan ;;
       3) menu_reports ;;
       4) menu_preview ;;
-      5) menu_diff ;;
-      6) menu_exceptions ;;
-      7) menu_clean ;;
-      8) menu_about ;;
+      5) menu_exceptions ;;
+      6) menu_clean ;;
       0) echo "Bye!"; exit 0 ;;
       *) ;;
     esac

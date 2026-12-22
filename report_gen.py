@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.2.1 — report_gen.py
+ucss-pack v0.2.2 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -437,6 +437,31 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
     return results
 
 
+def update_reports_index(reports_root: str):
+    """Scan reports_root/*/summary.json and write sorted (newest-first) index.json."""
+    if not reports_root or not os.path.isdir(reports_root):
+        return
+    entries = []
+    for spath in glob.glob(os.path.join(reports_root, "*", "summary.json")):
+        dname = os.path.basename(os.path.dirname(spath))
+        doc = load_json_safe(spath)
+        if not isinstance(doc, dict):
+            continue
+        kpis = doc.get("kpis") or {}
+        entries.append({
+            "dir": dname,
+            "generated_at": doc.get("generated_at") or "",
+            "hosts": doc.get("targets") or [],
+            "active_count": kpis.get("active_findings", 0),
+            "high_fixable": kpis.get("high_fixable", 0),
+            "report_url": f"{dname}/report.html",
+        })
+    entries.sort(key=lambda e: (e["generated_at"], e["dir"]), reverse=True)
+    idx_path = os.path.join(reports_root, "index.json")
+    with open(idx_path, "w", encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=2)
+
+
 def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     raw_dir = os.path.join(report_dir, "raw")
     targets = load_json_safe(os.path.join(report_dir, "targets.json")) or []
@@ -666,6 +691,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     with open(os.path.join(report_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
+    index_dir = prev_source if (prev_source and os.path.isdir(prev_source)) else os.path.dirname(os.path.abspath(report_dir))
+    update_reports_index(index_dir)
+
     host_diffs = build_per_host_diff(summary, prev_source)
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
 
@@ -680,6 +708,15 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "top_actions": top_actions,
         "blindspots": blindspots,
         "host_diffs": host_diffs,
+        "cur_summary": {
+            "generated_at": summary["generated_at"],
+            "report_dir": summary["report_dir"],
+            "targets": summary["targets"],
+            "target_meta": summary["target_meta"],
+            "packages": summary["packages"],
+            "active_keys": summary["active_keys"],
+            "key_meta": summary["key_meta"],
+        },
         "rows": embedded_rows,
         "rows_total": len(rows),
     }, ensure_ascii=False).replace("</", "<\\/")
@@ -774,7 +811,7 @@ footer a { color:var(--aub2); }
       <h1>弱點掃描報告｜ucss-pack</h1>
       <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span></div>
     </div>
-    <span class="badge-ver">v0.2.1 單檔離線版</span>
+    <span class="badge-ver">v0.2.2 單檔離線版</span>
   </div>
   <nav class="tabs" id="tabNav">
     <button data-tab="overview" class="active">總覽</button>
@@ -900,12 +937,22 @@ footer a { color:var(--aub2); }
   <section class="panel" id="tab-diff">
     <div class="card">
       <h2>與上次掃描比較（依相同主機識別碼逐台配對）</h2>
+      <div class="controls">
+        <label class="small" for="diffSelect">比較基準：</label>
+        <select id="diffSelect" style="min-width:260px;">
+          <option value="">預設（自動配對各主機最近一次紀錄）</option>
+        </select>
+        <label class="small" for="diffFile">或載入離線 summary.json：</label>
+        <input type="file" id="diffFile" accept=".json,application/json">
+        <button class="btn-link" id="diffReset" type="button">重設為預設</button>
+      </div>
+      <div id="diffStatus" class="small" style="margin-bottom:10px;"></div>
       <div id="diffBox"></div>
     </div>
   </section>
 </main>
 <footer>
-  ucss-pack v0.2.1｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
+  ucss-pack v0.2.2｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
 </footer>
 <script>
 const DATA = __PAYLOAD__;
@@ -1102,23 +1149,31 @@ document.getElementById('prevPage').addEventListener('click', () => { if (page >
 document.getElementById('nextPage').addEventListener('click', () => { page++; renderTable(); });
 renderTable();
 
-// Tab 5: Per-host diff + package diff
+// Tab 5: Per-host diff + package diff (embedded default + HTTP index.json dropdown + offline file picker)
 const diffBox = document.getElementById('diffBox');
-if (!DATA.host_diffs || !DATA.host_diffs.length) {
-  diffBox.innerHTML = '<div class="small">找不到同一台主機（相同識別碼）的上次掃描紀錄。下次再掃描同一批主機時，這裡會自動列出各主機的漏洞與套件變化。</div>';
-} else {
-  diffBox.innerHTML = DATA.host_diffs.map((hd, idx) => {
+const diffSelect = document.getElementById('diffSelect');
+const diffFile = document.getElementById('diffFile');
+const diffReset = document.getElementById('diffReset');
+const diffStatus = document.getElementById('diffStatus');
+const DEFAULT_DIFF_EMPTY = '找不到同一台主機（相同識別碼）的上次掃描紀錄。下次再掃描同一批主機時，這裡會自動列出各主機的漏洞與套件變化。';
+
+function renderDiffList(diffs, emptyMsg) {
+  if (!diffs || !diffs.length) {
+    diffBox.innerHTML = `<div class="small">${esc(emptyMsg)}</div>`;
+    return;
+  }
+  diffBox.innerHTML = diffs.map((hd, idx) => {
     const cveRows = [
-      ...hd.resolved_sample.map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
-      ...hd.added_sample.map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
+      ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
+      ...(hd.added_sample || []).map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
     ].join('') || '<tr><td colspan="4">漏洞無變化。</td></tr>';
 
     let pkgHtml = '';
     if (hd.pkg_diff_available) {
       const prows = [
-        ...hd.pkg_upgraded.map(p => `<tr><td><span class="pill eng">版本變更</span></td><td class="mono">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.old)} → ${esc(p.new)}</td></tr>`),
-        ...hd.pkg_added.map(p => `<tr><td><span class="pill warn">新安裝</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
-        ...hd.pkg_removed.map(p => `<tr><td><span class="pill exc">已移除</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
+        ...(hd.pkg_upgraded || []).map(p => `<tr><td><span class="pill eng">版本變更</span></td><td class="mono">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.old)} → ${esc(p.new)}</td></tr>`),
+        ...(hd.pkg_added || []).map(p => `<tr><td><span class="pill warn">新安裝</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
+        ...(hd.pkg_removed || []).map(p => `<tr><td><span class="pill exc">已移除</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
       ].join('') || '<tr><td colspan="3">套件清單無變化。</td></tr>';
       pkgHtml = `<h3>套件變化（版本變更 ${hd.pkg_upgraded_total}｜新安裝 ${hd.pkg_added_total}｜已移除 ${hd.pkg_removed_total}）</h3>
         <table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:56%"></colgroup>
@@ -1147,6 +1202,193 @@ if (!DATA.host_diffs || !DATA.host_diffs.length) {
     </details>`;
   }).join('');
 }
+
+function cvePkgKey(fullKey) {
+  const i1 = fullKey.indexOf('|');
+  return i1 < 0 ? fullKey : fullKey.slice(i1 + 1);
+}
+
+function parseCvePkg(cp) {
+  const i1 = cp.indexOf('|');
+  if (i1 < 0) return { id: cp, package: '' };
+  return { id: cp.slice(0, i1), package: cp.slice(i1 + 1) };
+}
+
+function computeHostDiffs(curSummary, prevDoc) {
+  if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return [];
+  const results = [];
+  const curMeta = curSummary.key_meta || {};
+  const curTargetMeta = curSummary.target_meta || {};
+  const curPkgsAll = curSummary.packages || {};
+  const prevTargetMeta = prevDoc.target_meta || {};
+  const prevMeta = prevDoc.key_meta || {};
+  const prevPkgsAll = prevDoc.packages || {};
+  const curActive = curSummary.active_keys || [];
+  const prevActive = prevDoc.active_keys || [];
+  const prevTargets = prevDoc.targets || [];
+  const hasPrevMeta = Object.keys(prevTargetMeta).length > 0;
+
+  for (const [tname, tinfo] of Object.entries(curTargetMeta)) {
+    const uid = tinfo.target_uid || '';
+    let matchedPrevName = null;
+    if (uid) {
+      for (const [pname, pinfo] of Object.entries(prevTargetMeta)) {
+        if (pinfo && pinfo.target_uid === uid) {
+          matchedPrevName = pname;
+          break;
+        }
+      }
+    }
+    if (!matchedPrevName && !hasPrevMeta && prevTargets.includes(tname)) {
+      matchedPrevName = tname;
+    }
+    if (!matchedPrevName) continue;
+
+    const curMap = new Map();
+    const curPrefix = tname + '|';
+    for (const k of curActive) {
+      if (k.startsWith(curPrefix)) curMap.set(cvePkgKey(k), k);
+    }
+    const prevMap = new Map();
+    const prevPrefix = matchedPrevName + '|';
+    for (const k of prevActive) {
+      if (k.startsWith(prevPrefix)) prevMap.set(cvePkgKey(k), k);
+    }
+
+    const addedCp = [];
+    const resolvedCp = [];
+    let persistedCnt = 0;
+    for (const cp of curMap.keys()) {
+      if (prevMap.has(cp)) persistedCnt++;
+      else addedCp.push(cp);
+    }
+    for (const cp of prevMap.keys()) {
+      if (!curMap.has(cp)) resolvedCp.push(cp);
+    }
+    addedCp.sort();
+    resolvedCp.sort();
+
+    const cpkgs = curPkgsAll[tname] || {};
+    const ppkgs = prevPkgsAll[matchedPrevName] || {};
+    const pkgUpgraded = [], pkgAdded = [], pkgRemoved = [];
+    const pkgDiffAvailable = Object.keys(cpkgs).length > 0 && Object.keys(ppkgs).length > 0;
+    if (pkgDiffAvailable) {
+      const allPkgNames = Array.from(new Set([...Object.keys(cpkgs), ...Object.keys(ppkgs)])).sort();
+      for (const pname of allPkgNames) {
+        const ov = ppkgs[pname];
+        const nv = cpkgs[pname];
+        if (ov && nv && ov !== nv) pkgUpgraded.push({ name: pname, old: ov, new: nv });
+        else if (nv && !ov) pkgAdded.push({ name: pname, ver: nv });
+        else if (ov && !nv) pkgRemoved.push({ name: pname, ver: ov });
+      }
+    }
+
+    const prevImg = (prevTargetMeta[matchedPrevName] && prevTargetMeta[matchedPrevName].image_id) || '';
+    const curImg = tinfo.image_id || '';
+    results.push({
+      target: tname,
+      target_uid: uid,
+      base_dir: prevDoc.report_dir || '(匯入檔案)',
+      base_time: prevDoc.generated_at || '',
+      prev_image_id: prevImg,
+      cur_image_id: curImg,
+      resolved_count: resolvedCp.length,
+      added_count: addedCp.length,
+      persisted_count: persistedCnt,
+      resolved_sample: resolvedCp.slice(0, 120).map(cp => prevMeta[prevMap.get(cp)] || parseCvePkg(cp)),
+      added_sample: addedCp.slice(0, 120).map(cp => curMeta[curMap.get(cp)] || parseCvePkg(cp)),
+      pkg_diff_available: pkgDiffAvailable,
+      pkg_upgraded: pkgUpgraded.slice(0, 120),
+      pkg_upgraded_total: pkgUpgraded.length,
+      pkg_added: pkgAdded.slice(0, 80),
+      pkg_added_total: pkgAdded.length,
+      pkg_removed: pkgRemoved.slice(0, 80),
+      pkg_removed_total: pkgRemoved.length,
+    });
+  }
+  return results;
+}
+
+function showDefaultDiff() {
+  diffStatus.textContent = '目前比較基準：預設（自動配對各主機最近一次歷史紀錄）。';
+  renderDiffList(DATA.host_diffs, DEFAULT_DIFF_EMPTY);
+}
+
+function applyBaselineSummary(prevDoc, label) {
+  if (!prevDoc || typeof prevDoc !== 'object' || (!Array.isArray(prevDoc.active_keys) && !prevDoc.target_meta)) {
+    diffStatus.textContent = '載入的檔案不是有效的 summary.json 格式。';
+    diffBox.innerHTML = '<div class="note-box">無法解析這份 summary.json，請確認選擇的是 ucss-pack 產出的 summary.json。</div>';
+    return;
+  }
+  const diffs = computeHostDiffs(DATA.cur_summary, prevDoc);
+  const baseLabel = label || prevDoc.report_dir || '所選報告';
+  diffStatus.textContent = `目前比較基準：${baseLabel}${prevDoc.generated_at ? `（${prevDoc.generated_at}）` : ''}`;
+  renderDiffList(diffs, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`);
+}
+
+showDefaultDiff();
+
+if (window.location.protocol !== 'file:') {
+  fetch('../index.json', { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(list => {
+      const items = Array.isArray(list) ? list : (list.reports || []);
+      const others = items.filter(it => it && it.dir && it.dir !== DATA.report_dir);
+      others.forEach(it => {
+        const opt = document.createElement('option');
+        opt.value = it.dir;
+        const hcnt = Array.isArray(it.hosts) ? it.hosts.length : 0;
+        opt.textContent = `${it.dir}（${it.generated_at || '-'}｜${hcnt} 台｜待修 ${it.active_count ?? '-'}）`;
+        diffSelect.appendChild(opt);
+      });
+    })
+    .catch(() => {
+      diffSelect.disabled = true;
+      diffStatus.textContent = '無法讀取 ../index.json，可使用右側選擇 summary.json 檔案手動比較。';
+    });
+} else {
+  diffSelect.disabled = true;
+  diffStatus.textContent = '目前為單檔離線檢視（file://），預設顯示自動配對結果；若要比較其他報告，請用右側選擇 summary.json 檔案。';
+}
+
+diffSelect.addEventListener('change', () => {
+  const dir = diffSelect.value;
+  diffFile.value = '';
+  if (!dir) {
+    showDefaultDiff();
+    return;
+  }
+  diffStatus.textContent = `正在讀取 ${dir}/summary.json ...`;
+  fetch(`../${encodeURIComponent(dir)}/summary.json`, { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(doc => applyBaselineSummary(doc, dir))
+    .catch(err => {
+      diffStatus.textContent = `讀取 ${dir}/summary.json 失敗：${err.message}`;
+    });
+});
+
+diffFile.addEventListener('change', () => {
+  const file = diffFile.files && diffFile.files[0];
+  if (!file) return;
+  diffSelect.value = '';
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const doc = JSON.parse(String(reader.result || ''));
+      applyBaselineSummary(doc, file.name);
+    } catch (e) {
+      diffStatus.textContent = `檔案格式錯誤（${file.name}）：${e.message}`;
+      diffBox.innerHTML = '<div class="note-box">JSON 解析失敗，請確認選擇的是有效的 summary.json 檔案。</div>';
+    }
+  };
+  reader.readAsText(file, 'utf-8');
+});
+
+diffReset.addEventListener('click', () => {
+  diffSelect.value = '';
+  diffFile.value = '';
+  showDefaultDiff();
+});
 </script>
 </body>
 </html>"""
