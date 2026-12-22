@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "hosts": [
+    {
+      "id": "host-demo-01",
+      "alias": "demo-u24-direct",
+      "host": "192.0.2.10",
+      "port": 22,
+      "user": "ubuntu",
+      "ssh_key_path": "~/.ssh/id_ed25519",
+      "ssh_config_host": "",
+      "proxy_jump": "",
+      "os_family": "auto",
+      "app_paths": [
+        "/opt/demo-app/requirements.txt",
+        "/opt/demo-app/package-lock.json"
+      ],
+      "enabled": true,
+      "notes": "範例 1：使用 SSH Key 直連（RFC 5737 文件測試 IP）"
+    },
+    {
+      "id": "host-demo-02",
+      "alias": "demo-rocky-jump",
+      "host": "198.51.100.20",
+      "port": 22,
+      "user": "rocky",
+      "ssh_key_path": "~/.ssh/id_ed25519",
+      "ssh_config_host": "",
+      "proxy_jump": "bastion@192.0.2.1",
+      "os_family": "rhel",
+      "app_paths": [
+        "/opt/api-service/requirements.txt"
+      ],
+      "enabled": true,
+      "notes": "範例 2：經由 ProxyJump 跳板機連線（亦可改填 ssh_config_host 沿用 ~/.ssh/config）"
+    }
+  ]
+}

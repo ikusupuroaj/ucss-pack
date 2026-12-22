@@ -1,6 +1,6 @@
-# ucss-pack v0.2.3 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.0 (Ubuntu Multi-Scanner Pack)
 
-A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
+A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
 > **Zero hardcoding**: The tool never hardcodes specific CVE IDs or kernel module names. Works as any non-root user and from any clone directory.
 
@@ -15,12 +15,14 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
 
 ## Features (Day 0 ～ Day 2)
 
-- **Day 0 — Incremental Setup**
+- **Day 0 — Incremental Setup & Self-Update**
   - Auto-downloads official release binaries (`trivy`, `syft`, `grype`, `osv-scanner`) into `./bin/` with SHA256 checksum verification.
   - Checks upstream `releases/latest` and skips re-downloading when already up to date.
   - Centralizes vulnerability DB caches under `./cache/`.
-- **Day 1 — Unified Scanning & Decision Report**
-  - Single interactive entrypoint: **`./scanpack.sh`** (no flags required).
+  - **Self-Update**: Checks and pulls `ucss-pack` updates via `git pull --ff-only` (TUI menu `1 -> 2`, Web Console, or `./scanpack.sh auto self-update`).
+- **Day 1 — Inventory, Read-Only SSH Collection & Unified Scanning**
+  - Single interactive entrypoint: **`./scanpack.sh`** (no flags required), plus **`./scanpack.sh web`** for the Web Console.
+  - **Host Inventory & Read-Only SSH Collector (`collector.py`)**: Manage targets in `inventory/hosts.json` (SSH Key only; supports `ssh_config_host` and `proxy_jump`), test SSH connectivity, and collect `/var/lib/dpkg/status`, RPM DB, APK DB, `/etc/os-release`, runtime kernel metadata, and app lockfiles with zero remote writes.
   - Supports **local host**, **collected offline directories** (Ubuntu/Debian/Rocky/Alpine + Python/Node lockfiles), and **Podman/Docker image archives (`.tar`)**.
   - Normalizes `UBUNTU-CVE-*` and `DEBIAN-CVE-*` prefixes to `CVE-*` for cross-tool consensus (`3/3`, `2/3`, `1/3`).
   - Generates a standalone, zero-build **5-tab `report.html`** + `findings.csv` + `summary.json` + `tool_versions.json` + `raw/`:
@@ -28,39 +30,81 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
     2. Top 6 prioritized action plan (consensus × fixable × severity) & per-host collapsible cards with per-engine counts
     3. Installed scanner engine versions (also shown in TUI), cross-tool consensus bar & blind-spot warnings
     4. Generic `lsmod` module search & engine-filterable findings table (`全部` | `Trivy` | `Grype` | `OSV` | `三工具共識`)
-- **Day 2 — Operations & Safe Cleanup**
+- **Day 2 — Zero-Dependency Web Console, Diff & Safe Cleanup**
+  - **Zero-Dependency Web Console (`web_console.py` + `web/index.html`)**: Pure Python stdlib HTTP + JSON server for managing tools, hosts, SSH collection, scans, reports, exceptions, and cleanup. Binds `127.0.0.1:18473` by default (loopback no-token); binding `0.0.0.0` automatically generates a one-time `ACCESS_TOKEN`.
   - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
   - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
-  - **Automation Ready**: Includes non-interactive `auto update | scan | diff` hook for Cron / Systemd Timer.
+  - **Automation Ready**: Includes non-interactive `auto status | self-update | update | collect | scan | diff | clean` CLI hooks for Cron / Systemd Timer.
 
 ---
 
 ## Requirements
 
-- Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `python3` (standard library only — zero pip dependencies)
+- Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `git`, `openssh-client`, `python3` (standard library only — zero pip dependencies)
 - Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`)
-- Internet access for initial binary download, DB updates, and OSV-Scanner API queries on large OS SBOMs
+- Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries on large OS SBOMs
 
 ---
 
 ## Quick Start
 
 ```bash
-chmod +x scanpack.sh report_gen.py
+chmod +x scanpack.sh collector.py report_gen.py web_console.py
 ./scanpack.sh
 ```
 
-Follow the startup welcome screen and the 6-item blue TUI menu:
-1. Install / update selected tools & DBs (skips downloading if already latest)
-2. Start a scan (guards against missing tools; defaults to `collected/` for folders and `images/` for `.tar` archives)
-3. List recent reports (`report.html` / `diff.html`)
-4. Launch temporary HTTP preview inside the blue TUI (customizable port, default `18473`, with `ufw` & SSH tunnel reminder)
-5. Manage exceptions (`exceptions/ignore.json`)
-6. Safe cleanup (`work/` / `reports/` / `cache/`, keeping `collected/` and `images/` untouched)
+Follow the startup welcome screen and the 7-item blue TUI menu:
+1. Install / update selected tools & self-update `ucss-pack` (`git pull --ff-only`)
+2. Host inventory & SSH read-only collection (`inventory/hosts.json` + `collector.py`)
+3. Start a scan (guards against missing tools; defaults to `collected/` for folders and `images/` for `.tar` archives)
+4. List recent reports (`report.html` / `diff.html`)
+5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a one-time token)
+6. Manage exceptions (`exceptions/ignore.json`)
+7. Safe cleanup (`work/` / `reports/` / `cache/`, keeping `collected/` and `images/` untouched)
 0. Exit
 
-### Optional Cron Example (Day 2 Automation)
+### Launching the Web Console Directly
+
+```bash
+# Default: bind 127.0.0.1:18473 (loopback, no token required)
+./scanpack.sh web
+
+# Forward from your workstation via SSH tunnel:
+ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
+# Then open http://127.0.0.1:18473/
+
+# LAN / remote access (auto-generates a one-time ACCESS_TOKEN unless --token is passed)
+./scanpack.sh web --bind 0.0.0.0 --port 18473
+```
+
+### Host Inventory (`inventory/hosts.json`)
+
+Copy `inventory/hosts.example.json` to `inventory/hosts.json` or manage entries via TUI option `2` / `collector.py`:
+
+- **SSH Key authentication only**: passwords are never stored or accepted.
+- **`ssh_config_host`**: optional alias matching `~/.ssh/config` (`Host ...`).
+- **`proxy_jump`**: optional bastion jump host (e.g., `bastion@192.0.2.1`) passed via `-J`.
+
+```bash
+python3 collector.py list
+python3 collector.py add --alias demo-u24 --host 192.0.2.10 --user ubuntu --ssh-key-path ~/.ssh/id_ed25519
+python3 collector.py add --alias demo-jump --host 198.51.100.20 --user rocky --proxy-jump bastion@192.0.2.1 --os-family rhel
+python3 collector.py test
+python3 collector.py collect
+```
+
+### Non-Interactive `auto` CLI & Cron Example (Day 2 Automation)
+
+Available `auto` subcommands:
+
+- `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
+- `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
+- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries and DBs
+- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--json]` — Run read-only SSH collection via `collector.py`
+- `scanpack.sh auto scan <mode> <path> [engines] [--offline]` — Run scan (`local` | `collected` | `image`)
+- `scanpack.sh auto diff <base_dir> <new_dir> [out_dir]` — Generate `diff.html` and `diff.csv`
+- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched)
 
 ```cron
 0 3 * * 1 /path/to/scanpack/scanpack.sh auto update >> /var/log/scanpack.log 2>&1
@@ -73,7 +117,7 @@ Follow the startup welcome screen and the 6-item blue TUI menu:
 
 - Read-only assessment tool: does **not** automatically patch packages, unload kernel modules, or reboot hosts.
 - Cannot eliminate zero-day advisory database lag; always update DBs before critical audits.
-- Never commit `bin/`, `cache/`, `reports/`, `work/`, `collected/`, `images/`, or live `exceptions/ignore.json` containing internal host data.
+- Never commit `bin/`, `cache/`, `reports/`, `work/`, `collected/`, `images/`, `inventory/hosts.json`, or live `exceptions/ignore.json` containing internal host data.
 
 ---
 

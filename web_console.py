@@ -1,0 +1,1335 @@
+#!/usr/bin/env python3
+"""
+ucss-pack v0.3.0 — web_console.py
+Zero-dependency Python standard-library Web Console & REST API server.
+- Binds 127.0.0.1:18473 by default (no auth required for loopback unless --token is set).
+- Non-loopback bindings enforce Bearer/Cookie token authentication (auto-generated if omitted).
+- Strict path traversal protection on /reports/* and /api/browse + /api/scan targets.
+- Thread-safe JobManager with 500-line ring buffers, 30-job history, and write-job mutual exclusion.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import hmac
+import ipaddress
+import json
+import mimetypes
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import collector  # noqa: E402
+import report_gen  # noqa: E402
+
+TZ_TPE = timezone(timedelta(hours=8))
+VALID_ENGINES = ("trivy", "grype", "osv")
+VALID_CLEAN_TARGETS = ("work", "reports", "cache")
+WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
+COOKIE_NAME = "ucss_token"
+MAX_LOG_LINES = 500
+MAX_JOB_HISTORY = 30
+
+
+def now_tpe_str() -> str:
+    return datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)")
+
+
+def is_loopback_bind(bind_addr: str) -> bool:
+    addr = (bind_addr or "").strip()
+    if not addr:
+        return False
+    if addr.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
+
+
+def _extra_content_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    mapping = {
+        ".html": "text/html; charset=utf-8",
+        ".htm": "text/html; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".csv": "text/csv; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".txt": "text/plain; charset=utf-8",
+        ".log": "text/plain; charset=utf-8",
+    }
+    if ext in mapping:
+        return mapping[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _validate_iso_date(val: str) -> bool:
+    if not val:
+        return True
+    try:
+        datetime.strptime(val, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+class JobConflictError(RuntimeError):
+    def __init__(self, active_job_id: str, active_kind: str):
+        super().__init__(f"已有寫入任務正在執行中（{active_kind}: {active_job_id}）")
+        self.active_job_id = active_job_id
+        self.active_kind = active_kind
+
+
+class JobManager:
+    """Thread-safe background job runner with 500-line ring buffer and 30-job history."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict] = {}
+        self._order: deque[str] = deque(maxlen=MAX_JOB_HISTORY)
+        self._active_write_job_id: str | None = None
+
+    def _serialize(self, job: dict, include_logs: bool = False) -> dict:
+        logs = list(job["logs"])
+        data = {
+            "id": job["id"],
+            "kind": job["kind"],
+            "title": job["title"],
+            "is_write": job["is_write"],
+            "status": job["status"],
+            "returncode": job["returncode"],
+            "started_at": job["started_at"],
+            "finished_at": job["finished_at"],
+            "duration_ms": (
+                int((time.monotonic() - job["t0"]) * 1000)
+                if job["status"] == "running"
+                else job["duration_ms"]
+            ),
+            "line_count": len(logs),
+            "result": job["result"],
+        }
+        if include_logs:
+            data["logs"] = logs
+        return data
+
+    def active_write_job(self) -> dict | None:
+        with self._lock:
+            if not self._active_write_job_id:
+                return None
+            job = self._jobs.get(self._active_write_job_id)
+            if job and job["status"] == "running":
+                return self._serialize(job, include_logs=False)
+            self._active_write_job_id = None
+            return None
+
+    def active_any_job(self) -> dict | None:
+        with self._lock:
+            for jid in reversed(self._order):
+                job = self._jobs.get(jid)
+                if job and job["status"] == "running":
+                    return self._serialize(job, include_logs=False)
+            return None
+
+    def list_jobs(self) -> list[dict]:
+        with self._lock:
+            items = []
+            for jid in reversed(self._order):
+                job = self._jobs.get(jid)
+                if job:
+                    items.append(self._serialize(job, include_logs=False))
+            return items
+
+    def get_job(self, job_id: str) -> dict | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            return self._serialize(job, include_logs=True)
+
+    def _create_job(self, kind: str, title: str) -> dict:
+        is_write = kind in WRITE_JOB_KINDS
+        with self._lock:
+            if is_write and self._active_write_job_id:
+                cur = self._jobs.get(self._active_write_job_id)
+                if cur and cur["status"] == "running":
+                    raise JobConflictError(cur["id"], cur["kind"])
+                self._active_write_job_id = None
+
+            jid = f"job-{datetime.now(TZ_TPE).strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
+            if len(self._order) == MAX_JOB_HISTORY:
+                oldest = self._order[0]
+                if oldest != self._active_write_job_id:
+                    self._jobs.pop(oldest, None)
+
+            job = {
+                "id": jid,
+                "kind": kind,
+                "title": title,
+                "is_write": is_write,
+                "status": "running",
+                "returncode": None,
+                "started_at": now_tpe_str(),
+                "finished_at": "",
+                "t0": time.monotonic(),
+                "duration_ms": 0,
+                "logs": deque(maxlen=MAX_LOG_LINES),
+                "result": None,
+            }
+            self._jobs[jid] = job
+            self._order.append(jid)
+            if is_write:
+                self._active_write_job_id = jid
+            return job
+
+    def append_log(self, job_id: str, line: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job:
+                job["logs"].append(line.rstrip("\r\n"))
+
+    def finish_job(self, job_id: str, status: str, returncode: int, result: dict | None = None) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job["status"] = status
+            job["returncode"] = returncode
+            job["finished_at"] = now_tpe_str()
+            job["duration_ms"] = int((time.monotonic() - job["t0"]) * 1000)
+            if result is not None:
+                job["result"] = result
+            if self._active_write_job_id == job_id:
+                self._active_write_job_id = None
+
+    def start_subprocess_job(
+        self,
+        kind: str,
+        title: str,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str],
+        parse_report_dir: bool = False,
+    ) -> dict:
+        job = self._create_job(kind, title)
+        jid = job["id"]
+
+        def _runner() -> None:
+            report_dir = ""
+            try:
+                self.append_log(jid, f"$ {' '.join(cmd)}")
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(cwd),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    clean = line.rstrip("\r\n")
+                    self.append_log(jid, clean)
+                    if parse_report_dir and clean.startswith("REPORT_DIR="):
+                        report_dir = clean.split("=", 1)[1].strip()
+                rc = proc.wait()
+                res = {"report_dir": report_dir, "report_name": Path(report_dir).name} if report_dir else None
+                self.finish_job(jid, "succeeded" if rc == 0 else "failed", rc, res)
+            except Exception as exc:
+                self.append_log(jid, f"[ERROR] 任務執行發生例外：{exc}")
+                self.finish_job(jid, "failed", 1, {"error": str(exc)})
+
+        t = threading.Thread(target=_runner, name=f"ucss-{jid}", daemon=True)
+        t.start()
+        return self.get_job(jid)  # type: ignore[return-value]
+
+    def start_custom_job(self, kind: str, title: str, fn) -> dict:
+        job = self._create_job(kind, title)
+        jid = job["id"]
+
+        def _runner() -> None:
+            try:
+                rc, result = fn(lambda line: self.append_log(jid, line))
+                self.finish_job(jid, "succeeded" if rc == 0 else "failed", rc, result)
+            except Exception as exc:
+                self.append_log(jid, f"[ERROR] 任務執行發生例外：{exc}")
+                self.finish_job(jid, "failed", 1, {"error": str(exc)})
+
+        t = threading.Thread(target=_runner, name=f"ucss-{jid}", daemon=True)
+        t.start()
+        return self.get_job(jid)  # type: ignore[return-value]
+
+
+class ConsoleContext:
+    def __init__(self, root_dir: Path, bind: str, port: int, token: str | None) -> None:
+        self.root_dir = root_dir.resolve()
+        self.pack_dir = SCRIPT_DIR
+        self.bind = bind
+        self.port = port
+        self.loopback = is_loopback_bind(bind)
+
+        if token:
+            self.auth_required = True
+            self.token = token
+            self.auto_generated_token = False
+        elif not self.loopback:
+            self.auth_required = True
+            self.token = secrets.token_urlsafe(24)
+            self.auto_generated_token = True
+        else:
+            self.auth_required = False
+            self.token = ""
+            self.auto_generated_token = False
+
+        self.jobs = JobManager()
+        self.exc_lock = threading.Lock()
+        self.inv_lock = threading.Lock()
+
+        # Ensure standard subdirectories exist under root_dir
+        for sub in ("collected", "images", "reports", "exceptions", "work", "cache", "inventory"):
+            (self.root_dir / sub).mkdir(parents=True, exist_ok=True)
+        if not self.exceptions_file.exists():
+            self._atomic_write_json(self.exceptions_file, {"exceptions": []})
+
+    @property
+    def scanpack_sh(self) -> Path:
+        candidate = self.root_dir / "scanpack.sh"
+        if candidate.is_file():
+            return candidate
+        return self.pack_dir / "scanpack.sh"
+
+    @property
+    def index_html(self) -> Path:
+        candidate = self.root_dir / "web" / "index.html"
+        if candidate.is_file():
+            return candidate
+        return self.pack_dir / "web" / "index.html"
+
+    @property
+    def reports_dir(self) -> Path:
+        return (self.root_dir / "reports").resolve()
+
+    @property
+    def collected_dir(self) -> Path:
+        return (self.root_dir / "collected").resolve()
+
+    @property
+    def images_dir(self) -> Path:
+        return (self.root_dir / "images").resolve()
+
+    @property
+    def exceptions_file(self) -> Path:
+        return (self.root_dir / "exceptions" / "ignore.json").resolve()
+
+    @property
+    def inventory_file(self) -> Path:
+        return (self.root_dir / "inventory" / "hosts.json").resolve()
+
+    def build_subprocess_env(self, offline: bool = False) -> dict[str, str]:
+        env = os.environ.copy()
+        env["PACK_DIR"] = str(self.pack_dir)
+        env["SCANPACK_CACHE_DIR"] = str((self.root_dir / "cache").resolve())
+        env["SCANPACK_REPORT_ROOT"] = str(self.reports_dir)
+        env["SCANPACK_EXC_DIR"] = str((self.root_dir / "exceptions").resolve())
+        env["SCANPACK_WORK_DIR"] = str((self.root_dir / "work").resolve())
+        env["SCANPACK_COLLECTED_DIR"] = str(self.collected_dir)
+        env["SCANPACK_IMAGES_DIR"] = str(self.images_dir)
+        env["SCANPACK_INVENTORY_DIR"] = str((self.root_dir / "inventory").resolve())
+        env["SCANPACK_INVENTORY_FILE"] = str(self.inventory_file)
+        if (self.root_dir / "bin").is_dir():
+            env["SCANPACK_BIN_DIR"] = str((self.root_dir / "bin").resolve())
+        else:
+            env["SCANPACK_BIN_DIR"] = str((self.pack_dir / "bin").resolve())
+        if offline:
+            env["UCSS_OFFLINE"] = "1"
+        return env
+
+    def verify_token(self, candidate: str) -> bool:
+        if not self.auth_required:
+            return True
+        if not candidate:
+            return False
+        return hmac.compare_digest(candidate.encode("utf-8"), self.token.encode("utf-8"))
+
+    @staticmethod
+    def _atomic_write_json(target: Path, payload: dict) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=str(target.parent),
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+                encoding="utf-8",
+            ) as f:
+                tmp_path = Path(f.name)
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, target)
+        except Exception:
+            if tmp_path and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    def load_exceptions_data(self) -> list[dict]:
+        with self.exc_lock:
+            if not self.exceptions_file.exists():
+                return []
+            try:
+                raw = self.exceptions_file.read_text(encoding="utf-8").strip()
+                if not raw:
+                    return []
+                data = json.loads(raw)
+                if isinstance(data, list):
+                    return data
+                if isinstance(data, dict) and isinstance(data.get("exceptions"), list):
+                    return list(data["exceptions"])
+            except Exception:
+                return []
+        return []
+
+    def add_exception(self, entry: dict) -> tuple[dict, list[dict]]:
+        if not isinstance(entry, dict):
+            raise ValueError("例外資料必須為 JSON 物件。")
+        eid = str(entry.get("id") or entry.get("cve") or "").strip()
+        if not eid:
+            raise ValueError("CVE／編號（id）不可為空。")
+        if any(ord(c) < 32 or ord(c) == 127 for c in eid):
+            raise ValueError("CVE／編號不可包含控制字元。")
+
+        target = str(entry.get("target") or "*").strip() or "*"
+        pkg = str(entry.get("package") or "*").strip() or "*"
+        reason = str(entry.get("reason") or "").strip()
+        expires = str(entry.get("expires") or "").strip()
+        if not _validate_iso_date(expires):
+            raise ValueError("到期日格式必須為 YYYY-MM-DD（或留空）。")
+
+        item = {
+            "id": eid,
+            "target": target,
+            "package": pkg,
+            "reason": reason,
+            "expires": expires,
+        }
+        with self.exc_lock:
+            cur = self._load_exceptions_unlocked()
+            cur.append(item)
+            self._atomic_write_json(self.exceptions_file, {"exceptions": cur})
+            return item, list(cur)
+
+    def _load_exceptions_unlocked(self) -> list[dict]:
+        if not self.exceptions_file.exists():
+            return []
+        raw = self.exceptions_file.read_text(encoding="utf-8").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return list(data)
+        if isinstance(data, dict) and isinstance(data.get("exceptions"), list):
+            return list(data["exceptions"])
+        return []
+
+    def delete_exception(self, idx: int) -> tuple[dict, list[dict]]:
+        with self.exc_lock:
+            cur = self._load_exceptions_unlocked()
+            if idx < 0 or idx >= len(cur):
+                raise IndexError(f"找不到索引為 {idx} 的例外紀錄。")
+            removed = cur.pop(idx)
+            self._atomic_write_json(self.exceptions_file, {"exceptions": cur})
+            return removed, list(cur)
+
+    def resolve_safe_subpath(self, base: Path, raw_rel: str, allow_base: bool = False) -> Path:
+        cleaned = (raw_rel or "").strip().lstrip("/")
+        if not cleaned or cleaned == ".":
+            if allow_base:
+                return base.resolve()
+            raise ValueError("目標路徑不可為空。")
+        if "\x00" in cleaned:
+            raise ValueError("無效的路徑字元。")
+        rel_parts = Path(cleaned).parts
+        if any(p in ("..", ".") for p in rel_parts):
+            raise ValueError("路徑不可包含 '..' 或 '.'。")
+        candidate = (base / cleaned).resolve()
+        base_resolved = base.resolve()
+        if candidate == base_resolved:
+            if allow_base:
+                return candidate
+            raise ValueError("不可直接指定根目錄。")
+        try:
+            candidate.relative_to(base_resolved)
+        except ValueError as exc:
+            raise ValueError("路徑超出允許範圍。") from exc
+        return candidate
+
+    def browse_targets(self) -> dict:
+        collected_items = []
+        if self.collected_dir.is_dir():
+            for entry in self.collected_dir.iterdir():
+                if entry.name.startswith(".") or not entry.is_dir():
+                    continue
+                try:
+                    st = entry.stat()
+                    mtime = st.st_mtime
+                except OSError:
+                    continue
+                host_names = []
+                try:
+                    for sub in sorted(entry.iterdir()):
+                        if not sub.name.startswith(".") and sub.is_dir():
+                            host_names.append(sub.name)
+                except OSError:
+                    pass
+                collected_items.append({
+                    "name": entry.name,
+                    "mtime": datetime.fromtimestamp(mtime, TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)"),
+                    "mtime_epoch": int(mtime),
+                    "host_count": len(host_names),
+                    "hosts": host_names[:10],
+                })
+        collected_items.sort(key=lambda x: (x["mtime_epoch"], x["name"]), reverse=True)
+
+        image_items = []
+        if self.images_dir.is_dir():
+            for entry in self.images_dir.iterdir():
+                if entry.name.startswith(".") or not entry.is_file() or not entry.name.endswith(".tar"):
+                    continue
+                try:
+                    st = entry.stat()
+                    mtime = st.st_mtime
+                    sz = st.st_size
+                except OSError:
+                    continue
+                image_items.append({
+                    "name": entry.name,
+                    "size_bytes": sz,
+                    "mtime": datetime.fromtimestamp(mtime, TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)"),
+                    "mtime_epoch": int(mtime),
+                })
+        image_items.sort(key=lambda x: (x["mtime_epoch"], x["name"]), reverse=True)
+
+        return {"collected": collected_items, "images": image_items}
+
+    def list_reports(self) -> list[dict]:
+        entries: list[dict] = []
+        idx_file = self.reports_dir / "index.json"
+        if idx_file.is_file():
+            try:
+                loaded = json.loads(idx_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    entries = loaded
+            except Exception:
+                entries = []
+
+        if not entries:
+            for spath in glob.glob(str(self.reports_dir / "*" / "summary.json")):
+                p = Path(spath)
+                dname = p.parent.name
+                doc = report_gen.load_json_safe(str(p))
+                if not isinstance(doc, dict):
+                    continue
+                kpis = doc.get("kpis") or {}
+                entries.append({
+                    "dir": dname,
+                    "generated_at": doc.get("generated_at") or "",
+                    "scan_mode": doc.get("scan_mode") or "online",
+                    "db_metadata": report_gen.compact_db_metadata(doc.get("db_metadata") or {}),
+                    "hosts": doc.get("targets") or [],
+                    "active_count": kpis.get("active_findings", 0),
+                    "high_fixable": kpis.get("high_fixable", 0),
+                    "fixable_total": kpis.get("fixable_total", 0),
+                    "report_url": f"{dname}/report.html",
+                })
+
+        # Enrich with summary KPIs (e.g. fixable_total) while keeping newest-first order
+        enriched = []
+        for item in entries:
+            if not isinstance(item, dict) or not item.get("dir"):
+                continue
+            dname = str(item["dir"])
+            sum_path = self.reports_dir / dname / "summary.json"
+            rep_html = self.reports_dir / dname / "report.html"
+            if not sum_path.is_file() and not rep_html.is_file():
+                continue
+            copy_item = dict(item)
+            if "fixable_total" not in copy_item and sum_path.is_file():
+                doc = report_gen.load_json_safe(str(sum_path))
+                if isinstance(doc, dict):
+                    kpis = doc.get("kpis") or {}
+                    copy_item["fixable_total"] = kpis.get("fixable_total", 0)
+                    copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
+                    copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
+                    copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
+            copy_item.setdefault("report_url", f"{dname}/report.html")
+            copy_item["has_report_html"] = rep_html.is_file()
+            enriched.append(copy_item)
+
+        enriched.sort(key=lambda e: (str(e.get("generated_at") or ""), str(e.get("dir") or "")), reverse=True)
+        return enriched
+
+
+class ConsoleHandler(BaseHTTPRequestHandler):
+    server_version = "ucss-pack-console/0.3.0"
+
+    @property
+    def ctx(self) -> ConsoleContext:
+        return self.server.ctx  # type: ignore[attr-defined]
+
+    def log_message(self, format: str, *args) -> None:
+        # Quiet default stderr request spam; critical startup info goes to stdout.
+        return
+
+    def _extract_token(self) -> str:
+        auth = self.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        raw_cookie = self.headers.get("Cookie", "")
+        if raw_cookie:
+            c = SimpleCookie()
+            try:
+                c.load(raw_cookie)
+                if COOKIE_NAME in c:
+                    return c[COOKIE_NAME].value.strip()
+            except Exception:
+                pass
+        return ""
+
+    def _is_authenticated(self) -> bool:
+        if not self.ctx.auth_required:
+            return True
+        return self.ctx.verify_token(self._extract_token())
+
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(
+        self,
+        status: int,
+        payload: dict | list,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, raw, "application/json; charset=utf-8", extra_headers)
+
+    def _read_json_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise ValueError("無效的 Content-Length。") from exc
+        if length <= 0:
+            return {}
+        if length > 2 * 1024 * 1024:
+            raise ValueError("請求內容過大（上限 2 MiB）。")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"JSON 格式錯誤：{exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("請求主體必須為 JSON 物件。")
+        return data
+
+    def _require_auth_api(self) -> bool:
+        if self._is_authenticated():
+            return True
+        self._send_json(
+            HTTPStatus.UNAUTHORIZED,
+            {"ok": False, "error": "需要 Token 驗證才能存取此功能。", "auth_required": True},
+        )
+        return False
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/" or path == "/index.html":
+            idx = self.ctx.index_html
+            if not idx.is_file():
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Missing web/index.html", "text/plain; charset=utf-8")
+                return
+            self._send_bytes(HTTPStatus.OK, idx.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path == "/health":
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path == "/api/auth/status":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "auth_required": self.ctx.auth_required,
+                    "authenticated": self._is_authenticated(),
+                },
+            )
+            return
+
+        if path.startswith("/reports/"):
+            if not self._is_authenticated():
+                self._send_bytes(
+                    HTTPStatus.UNAUTHORIZED,
+                    "需要 Token 驗證：請先於主控制台登入。".encode("utf-8"),
+                    "text/plain; charset=utf-8",
+                )
+                return
+            self._serve_report_file(path[len("/reports/"):])
+            return
+
+        if path.startswith("/api/"):
+            if not self._require_auth_api():
+                return
+            self._handle_api_get(path, parse_qs(parsed.query))
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定路徑。"})
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/auth/login":
+            try:
+                body = self._read_json_body()
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            if not self.ctx.auth_required:
+                self._send_json(HTTPStatus.OK, {"ok": True, "auth_required": False, "authenticated": True})
+                return
+            tok = str(body.get("token") or "").strip()
+            if not self.ctx.verify_token(tok):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Token 驗證失敗，請確認輸入是否正確。"})
+                return
+            cookie_val = f"{COOKIE_NAME}={self.ctx.token}; Path=/; HttpOnly; SameSite=Strict"
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "auth_required": True, "authenticated": True},
+                extra_headers={"Set-Cookie": cookie_val},
+            )
+            return
+
+        if path == "/api/auth/logout":
+            cookie_val = f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "authenticated": not self.ctx.auth_required},
+                extra_headers={"Set-Cookie": cookie_val},
+            )
+            return
+
+        if not path.startswith("/api/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+            return
+
+        if not self._require_auth_api():
+            return
+
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        self._handle_api_post(path, body)
+
+    def do_PUT(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if not path.startswith("/api/hosts/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+            return
+        if not self._require_auth_api():
+            return
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        alias = unquote(path[len("/api/hosts/"):]).strip()
+        if not alias:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "缺少主機別名或 ID。"})
+            return
+        try:
+            with self.ctx.inv_lock:
+                updated = collector.update_host(alias, body, path=str(self.ctx.inventory_file))
+            self._send_json(HTTPStatus.OK, {"ok": True, "host": updated})
+        except collector.ValidationError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if not path.startswith("/api/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+            return
+        if not self._require_auth_api():
+            return
+
+        if path.startswith("/api/hosts/"):
+            alias = unquote(path[len("/api/hosts/"):]).strip()
+            if not alias:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "缺少主機別名或 ID。"})
+                return
+            try:
+                with self.ctx.inv_lock:
+                    removed = collector.delete_host(alias, path=str(self.ctx.inventory_file))
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": removed})
+            except collector.ValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        if path.startswith("/api/exceptions/"):
+            idx_str = unquote(path[len("/api/exceptions/"):]).strip()
+            try:
+                idx = int(idx_str)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "例外索引必須為整數。"})
+                return
+            try:
+                removed, items = self.ctx.delete_exception(idx)
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": removed, "exceptions": items})
+            except IndexError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+
+    def _serve_report_file(self, raw_rel: str) -> None:
+        rel = unquote(raw_rel)
+        if not rel or rel.endswith("/"):
+            candidate_rel = (rel + "index.html") if rel else "index.html"
+        else:
+            candidate_rel = rel
+        try:
+            target = self.ctx.resolve_safe_subpath(self.ctx.reports_dir, candidate_rel, allow_base=False)
+        except ValueError as exc:
+            self._send_bytes(HTTPStatus.FORBIDDEN, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+
+        if target.is_dir():
+            if (target / "report.html").is_file():
+                target = target / "report.html"
+            elif (target / "index.html").is_file():
+                target = target / "index.html"
+            else:
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Directory listing disabled", "text/plain; charset=utf-8")
+                return
+
+        if not target.is_file():
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8")
+            return
+
+        ctype = _extra_content_type(target)
+        try:
+            data = target.read_bytes()
+        except OSError as exc:
+            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        self._send_bytes(HTTPStatus.OK, data, ctype)
+
+    def _handle_api_get(self, path: str, query: dict[str, list[str]]) -> None:
+        if path == "/api/status":
+            self._api_status()
+            return
+        if path == "/api/hosts":
+            try:
+                with self.ctx.inv_lock:
+                    hosts = collector.list_hosts(path=str(self.ctx.inventory_file))
+                self._send_json(HTTPStatus.OK, {"ok": True, "hosts": hosts})
+            except collector.ValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        if path == "/api/browse":
+            self._send_json(HTTPStatus.OK, {"ok": True, **self.ctx.browse_targets()})
+            return
+        if path == "/api/reports":
+            self._send_json(HTTPStatus.OK, {"ok": True, "reports": self.ctx.list_reports()})
+            return
+        if path == "/api/exceptions":
+            self._send_json(HTTPStatus.OK, {"ok": True, "exceptions": self.ctx.load_exceptions_data()})
+            return
+        if path == "/api/jobs":
+            self._send_json(HTTPStatus.OK, {"ok": True, "jobs": self.ctx.jobs.list_jobs()})
+            return
+        if path.startswith("/api/jobs/"):
+            jid = unquote(path[len("/api/jobs/"):]).strip()
+            job = self.ctx.jobs.get_job(jid)
+            if not job:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"找不到任務：{jid}"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "job": job})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+
+    def _api_status(self) -> None:
+        env = self.ctx.build_subprocess_env()
+        try:
+            proc = subprocess.run(
+                [str(self.ctx.scanpack_sh), "auto", "status"],
+                cwd=str(self.ctx.root_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"取得系統狀態失敗：{exc}"})
+            return
+
+        if proc.returncode != 0:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip() or "scanpack.sh auto status 執行失敗"},
+            )
+            return
+
+        try:
+            status_data = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"狀態 JSON 解析失敗：{exc}"})
+            return
+
+        status_data["ok"] = True
+        status_data["offline"] = os.environ.get("UCSS_OFFLINE", "0").strip().lower() in ("1", "true", "yes", "offline")
+        status_data["server"] = {
+            "bind": self.ctx.bind,
+            "port": self.ctx.port,
+            "auth_required": self.ctx.auth_required,
+        }
+        status_data["active_job"] = self.ctx.jobs.active_any_job()
+        self._send_json(HTTPStatus.OK, status_data)
+
+    def _handle_api_post(self, path: str, body: dict) -> None:
+        if path == "/api/self-update/check":
+            env = self.ctx.build_subprocess_env()
+            try:
+                proc = subprocess.run(
+                    [str(self.ctx.scanpack_sh), "auto", "self-update", "--check"],
+                    cwd=str(self.ctx.root_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            except subprocess.TimeoutExpired:
+                self._send_json(HTTPStatus.GATEWAY_TIMEOUT, {"ok": False, "has_update": False, "output": "檢查遠端版本逾時。"})
+                return
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "has_update": False, "output": str(exc)})
+                return
+            output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+            has_update = proc.returncode == 0 and ("發現新版本" in output)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": proc.returncode == 0,
+                    "has_update": has_update,
+                    "output": output.strip(),
+                    "returncode": proc.returncode,
+                },
+            )
+            return
+
+        if path == "/api/self-update/run":
+            self._start_write_subprocess_job(
+                kind="self-update",
+                title="檢查並執行 ucss-pack 自我更新",
+                cmd=[str(self.ctx.scanpack_sh), "auto", "self-update"],
+            )
+            return
+
+        if path == "/api/tools/update":
+            engines = self._parse_engines(body.get("engines"))
+            if not engines:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少勾選一套掃描引擎（trivy / grype / osv）。"})
+                return
+            csv = ",".join(engines)
+            self._start_write_subprocess_job(
+                kind="tools-update",
+                title=f"安裝／更新掃描工具與資料庫（{csv}）",
+                cmd=[str(self.ctx.scanpack_sh), "auto", "update", csv],
+            )
+            return
+
+        if path == "/api/hosts":
+            try:
+                with self.ctx.inv_lock:
+                    created = collector.add_host(body, path=str(self.ctx.inventory_file))
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "host": created})
+            except collector.ValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/hosts/test":
+            raw_aliases = body.get("aliases")
+            aliases: list[str] | None = None
+            if raw_aliases is not None:
+                if not isinstance(raw_aliases, list):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "aliases 必須為字串陣列。"})
+                    return
+                aliases = [str(a).strip() for a in raw_aliases if str(a).strip()]
+            inv_path = str(self.ctx.inventory_file)
+
+            def _run_test(log):
+                label = ", ".join(aliases) if aliases else "全部啟用主機"
+                log(f"開始測試 SSH 連線：{label}")
+                res = collector.test_hosts(aliases=aliases or None, path=inv_path)
+                for r in res.get("results") or []:
+                    if r.get("ok"):
+                        log(f"[PASS] {r['alias']}: {r['os_detected']} | kernel={r['kernel']} | {r['duration_ms']}ms")
+                    else:
+                        log(f"[FAIL] {r['alias']}: {r['error']}")
+                log(f"SSH 測試完成：成功 {res.get('success_count', 0)} 台、失敗 {res.get('failed_count', 0)} 台")
+                rc = 0 if res.get("failed_count", 0) == 0 and len(res.get("results") or []) > 0 else 1
+                return rc, res
+
+            job = self.ctx.jobs.start_custom_job("hosts-test", "測試主機 SSH 連線", _run_test)
+            self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job": job})
+            return
+
+        if path == "/api/hosts/collect":
+            raw_aliases = body.get("aliases")
+            aliases: list[str] = []
+            if raw_aliases is not None:
+                if not isinstance(raw_aliases, list):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "aliases 必須為字串陣列。"})
+                    return
+                aliases = [str(a).strip() for a in raw_aliases if str(a).strip()]
+                for a in aliases:
+                    try:
+                        collector.validate_alias(a)
+                    except collector.ValidationError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+            auto_scan = bool(body.get("auto_scan", False))
+            engines = self._parse_engines(body.get("engines"))
+            if auto_scan and not engines:
+                engines = ["trivy", "grype", "osv"]
+
+            env = self.ctx.build_subprocess_env()
+            scanpack_sh = str(self.ctx.scanpack_sh)
+            root_dir = str(self.ctx.root_dir)
+
+            def _run_collect(log):
+                cmd = [scanpack_sh, "auto", "collect", "--json"]
+                if aliases:
+                    cmd.extend(["--hosts", ",".join(aliases)])
+                log(f"$ {' '.join(cmd)}")
+                proc = subprocess.run(cmd, cwd=root_dir, env=env, capture_output=True, text=True, errors="replace")
+                if proc.stderr.strip():
+                    for ln in proc.stderr.strip().splitlines():
+                        log(ln)
+                parsed = None
+                try:
+                    parsed = json.loads(proc.stdout)
+                except Exception:
+                    for ln in (proc.stdout or "").splitlines():
+                        log(ln)
+                if not isinstance(parsed, dict):
+                    log("採集輸出無法解析為 JSON。")
+                    return 1, {"collect": None}
+
+                out_dir = str(parsed.get("out_dir") or "")
+                ok_cnt = int(parsed.get("success_count") or 0)
+                fail_cnt = int(parsed.get("failed_count") or 0)
+                log(f"採集目錄：{out_dir}")
+                for r in parsed.get("results") or []:
+                    if r.get("ok"):
+                        log(f"[成功] {r.get('alias')}: os={r.get('os_detected')} files={r.get('files_count')} ({r.get('duration_ms')}ms)")
+                    else:
+                        log(f"[失敗] {r.get('alias')}: {r.get('error')}")
+                log(f"採集結果：成功 {ok_cnt} 台、失敗 {fail_cnt} 台")
+
+                result_obj = {"collect": parsed, "report_dir": "", "report_name": ""}
+                if ok_cnt <= 0 or not out_dir:
+                    return 1, result_obj
+
+                if not auto_scan:
+                    return (0 if fail_cnt == 0 else 1), result_obj
+
+                eng_csv = ",".join(engines)
+                scan_cmd = [scanpack_sh, "auto", "scan", "collected", out_dir, eng_csv]
+                log(f"--- 接續執行弱點掃描（{eng_csv}）---")
+                log(f"$ {' '.join(scan_cmd)}")
+                sproc = subprocess.Popen(
+                    scan_cmd,
+                    cwd=root_dir,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    bufsize=1,
+                )
+                assert sproc.stdout is not None
+                for ln in sproc.stdout:
+                    clean = ln.rstrip("\r\n")
+                    log(clean)
+                    if clean.startswith("REPORT_DIR="):
+                        rdir = clean.split("=", 1)[1].strip()
+                        result_obj["report_dir"] = rdir
+                        result_obj["report_name"] = Path(rdir).name
+                src = sproc.wait()
+                return src, result_obj
+
+            try:
+                job = self.ctx.jobs.start_custom_job(
+                    "collect",
+                    "執行 SSH 唯讀採集" + ("並接續掃描" if auto_scan else ""),
+                    _run_collect,
+                )
+                self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job": job})
+            except JobConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": str(exc), "job_id": exc.active_job_id, "active_job_id": exc.active_job_id},
+                )
+            return
+
+        if path == "/api/scan":
+            self._api_scan(body)
+            return
+
+        if path == "/api/exceptions":
+            try:
+                item, items = self.ctx.add_exception(body)
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "exception": item, "exceptions": items})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/clean":
+            target = str(body.get("target") or "").strip()
+            if target not in VALID_CLEAN_TARGETS:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "無效的清理目標，僅允許 work、reports 或 cache。"},
+                )
+                return
+            self._start_write_subprocess_job(
+                kind="clean",
+                title=f"安全清理：{target}/",
+                cmd=[str(self.ctx.scanpack_sh), "auto", "clean", target],
+            )
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+
+    def _api_scan(self, body: dict) -> None:
+        raw_mode = str(body.get("mode") or "").strip().lower()
+        if raw_mode not in ("collected", "image", "tar", "local"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "無效的掃描模式，僅允許 collected、image 或 local。"})
+            return
+
+        engines = self._parse_engines(body.get("engines"))
+        if not engines:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少選取一套已安裝的掃描引擎。"})
+            return
+
+        offline = bool(body.get("offline", False))
+        raw_target = str(body.get("target") or "").strip()
+
+        if raw_mode == "local":
+            scan_mode = "local"
+            safe_target = "/"
+            label = "本機（/）"
+        elif raw_mode == "collected":
+            if raw_target.startswith("collected/"):
+                raw_target = raw_target[len("collected/"):]
+            try:
+                resolved = self.ctx.resolve_safe_subpath(self.ctx.collected_dir, raw_target, allow_base=False)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"掃描目標無效：{exc}"})
+                return
+            if not resolved.is_dir():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"找不到採集目錄：{raw_target}"})
+                return
+            scan_mode = "collected"
+            safe_target = str(resolved)
+            label = f"collected/{resolved.name}"
+        else:
+            if raw_target.startswith("images/"):
+                raw_target = raw_target[len("images/"):]
+            if not raw_target or raw_target in (".", "__all__"):
+                resolved = self.ctx.images_dir
+                tars = [p for p in resolved.iterdir() if p.is_file() and p.name.endswith(".tar")]
+                if not tars:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "images/ 目錄內目前沒有任何 .tar 容器映像檔。"})
+                    return
+                label = "images/（全部 .tar）"
+            else:
+                try:
+                    resolved = self.ctx.resolve_safe_subpath(self.ctx.images_dir, raw_target, allow_base=False)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"映像目標無效：{exc}"})
+                    return
+                if not resolved.is_file() or not resolved.name.endswith(".tar"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"找不到 .tar 映像檔：{raw_target}"})
+                    return
+                label = f"images/{resolved.name}"
+            scan_mode = "tar"
+            safe_target = str(resolved)
+
+        eng_csv = ",".join(engines)
+        cmd = [str(self.ctx.scanpack_sh), "auto", "scan", scan_mode, safe_target, eng_csv]
+        if offline:
+            cmd.append("--offline")
+
+        self._start_write_subprocess_job(
+            kind="scan",
+            title=f"掃描 {label}（{eng_csv}）",
+            cmd=cmd,
+            offline=offline,
+            parse_report_dir=True,
+        )
+
+    @staticmethod
+    def _parse_engines(raw) -> list[str]:
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            items = [x.strip().lower() for x in raw.split(",") if x.strip()]
+        elif isinstance(raw, list):
+            items = [str(x).strip().lower() for x in raw if str(x).strip()]
+        else:
+            return []
+        out = []
+        for e in items:
+            if e in VALID_ENGINES and e not in out:
+                out.append(e)
+        return out
+
+    def _start_write_subprocess_job(
+        self,
+        kind: str,
+        title: str,
+        cmd: list[str],
+        offline: bool = False,
+        parse_report_dir: bool = False,
+    ) -> None:
+        env = self.ctx.build_subprocess_env(offline=offline)
+        try:
+            job = self.ctx.jobs.start_subprocess_job(
+                kind=kind,
+                title=title,
+                cmd=cmd,
+                cwd=self.ctx.root_dir,
+                env=env,
+                parse_report_dir=parse_report_dir,
+            )
+            self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job": job})
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "job_id": exc.active_job_id,
+                    "active_job_id": exc.active_job_id,
+                },
+            )
+
+
+class ConsoleHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, RequestHandlerClass, ctx: ConsoleContext):
+        self.ctx = ctx
+        super().__init__(server_address, RequestHandlerClass)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ucss-pack v0.3.0 Web Console")
+    parser.add_argument("--bind", default="127.0.0.1", help="監聽位址（預設 127.0.0.1）")
+    parser.add_argument("--port", type=int, default=18473, help="監聽埠號（1024–65535，預設 18473）")
+    parser.add_argument("--token", default=None, help="選填存取 Token；非 loopback 綁定未指定時自動生成")
+    parser.add_argument("--root", default=str(SCRIPT_DIR), help="ucss-pack 根目錄（預設為 web_console.py 所在目錄）")
+    args = parser.parse_args(argv)
+
+    if args.port < 1024 or args.port > 65535:
+        print(f"錯誤：--port 必須介於 1024 至 65535（收到 {args.port}）。", file=sys.stderr)
+        return 2
+
+    root_dir = Path(args.root).resolve()
+    if not root_dir.is_dir():
+        print(f"錯誤：找不到指定的 --root 目錄：{root_dir}", file=sys.stderr)
+        return 2
+
+    ctx = ConsoleContext(root_dir=root_dir, bind=args.bind, port=args.port, token=args.token)
+    try:
+        srv = ConsoleHTTPServer((args.bind, args.port), ConsoleHandler, ctx)
+    except OSError as exc:
+        print(f"錯誤：無法於 {args.bind}:{args.port} 啟動伺服器：{exc}", file=sys.stderr)
+        return 1
+
+    host_show = args.bind if ":" not in args.bind else f"[{args.bind}]"
+    print(f"ucss-pack Web Console v0.3.0 已啟動：http://{host_show}:{args.port}/", flush=True)
+    print(f"工作根目錄：{ctx.root_dir}", flush=True)
+    if ctx.auth_required:
+        print(f"存取驗證：已啟用 Token 驗證", flush=True)
+        print(f"ACCESS_TOKEN={ctx.token}", flush=True)
+    else:
+        print("存取驗證：本機 Loopback 免登入", flush=True)
+
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n收到中斷訊號，正在關閉 Web Console...", flush=True)
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

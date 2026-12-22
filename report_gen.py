@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.2.3 — report_gen.py
+ucss-pack v0.3.0 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -30,6 +30,103 @@ KIND_LABEL = {
 
 def now_tpe() -> str:
     return datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)")
+
+
+def get_scan_mode() -> str:
+    val = os.environ.get("UCSS_OFFLINE", "").strip().lower()
+    return "offline" if val in ("1", "true", "yes", "offline") else "online"
+
+
+def collect_db_metadata(cache_dir: str = "", root_dir: str = "") -> dict:
+    """Collect latest mtime of each engine's DB under cache/ and optional root manifest.json."""
+    root = os.path.abspath(root_dir or os.environ.get("PACK_DIR") or os.path.dirname(os.path.abspath(__file__)))
+    cdir = os.path.abspath(cache_dir or os.environ.get("SCANPACK_CACHE_DIR") or os.path.join(root, "cache"))
+
+    manifest_packaged_at = ""
+    manifest_engines = {}
+    manifest_path = os.path.join(root, "manifest.json")
+    manifest = load_json_safe(manifest_path)
+    if isinstance(manifest, dict):
+        manifest_packaged_at = str(
+            manifest.get("packaged_at")
+            or manifest.get("created_at")
+            or manifest.get("generated_at")
+            or ""
+        ).strip()
+        if isinstance(manifest.get("databases"), dict):
+            manifest_engines = manifest["databases"]
+        elif isinstance(manifest.get("db_dates"), dict):
+            manifest_engines = manifest["db_dates"]
+
+    env_dirs = {
+        "trivy": os.environ.get("TRIVY_CACHE_DIR") or os.path.join(cdir, "trivy"),
+        "grype": os.environ.get("GRYPE_DB_CACHE_DIR") or os.path.join(cdir, "grype"),
+        "osv": os.environ.get("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY") or os.path.join(cdir, "osv"),
+    }
+    now_ts = datetime.now(timezone.utc).timestamp()
+    engines_meta = {}
+
+    for eng, edir in env_dirs.items():
+        max_mtime = 0.0
+        file_count = 0
+        if edir and os.path.isdir(edir):
+            for dirpath, _dirnames, filenames in os.walk(edir):
+                for fn in filenames:
+                    if fn.startswith("."):
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        st = os.stat(fp)
+                        if st.st_size > 0:
+                            file_count += 1
+                            if st.st_mtime > max_mtime:
+                                max_mtime = st.st_mtime
+                    except OSError:
+                        pass
+        if max_mtime > 0:
+            dt = datetime.fromtimestamp(max_mtime, TZ_TPE)
+            age_days = max(0, int((now_ts - max_mtime) // 86400))
+            engines_meta[eng] = {
+                "present": True,
+                "file_count": file_count,
+                "updated_at": dt.strftime("%Y-%m-%d %H:%M:%S CST (+0800)"),
+                "updated_date": dt.strftime("%Y-%m-%d"),
+                "updated_ts": int(max_mtime),
+                "age_days": age_days,
+                "manifest_date": str(manifest_engines.get(eng) or ""),
+            }
+        else:
+            engines_meta[eng] = {
+                "present": False,
+                "file_count": 0,
+                "updated_at": "",
+                "updated_date": "",
+                "updated_ts": None,
+                "age_days": None,
+                "manifest_date": str(manifest_engines.get(eng) or ""),
+            }
+
+    return {
+        "manifest_packaged_at": manifest_packaged_at,
+        "engines": engines_meta,
+    }
+
+
+def compact_db_metadata(db_meta: dict) -> dict:
+    if not isinstance(db_meta, dict):
+        return {"manifest_packaged_at": "", "engines": {}}
+    engines = {}
+    for eng in ("trivy", "grype", "osv"):
+        info = (db_meta.get("engines") or {}).get(eng) or {}
+        engines[eng] = {
+            "present": bool(info.get("present")),
+            "updated_date": info.get("updated_date") or "",
+            "age_days": info.get("age_days"),
+        }
+    return {
+        "manifest_packaged_at": db_meta.get("manifest_packaged_at") or "",
+        "engines": engines,
+    }
 
 
 def norm_id(vid: str) -> str:
@@ -477,6 +574,8 @@ def update_reports_index(reports_root: str):
         entries.append({
             "dir": dname,
             "generated_at": doc.get("generated_at") or "",
+            "scan_mode": doc.get("scan_mode") or "online",
+            "db_metadata": compact_db_metadata(doc.get("db_metadata") or {}),
             "hosts": doc.get("targets") or [],
             "active_count": kpis.get("active_findings", 0),
             "high_fixable": kpis.get("high_fixable", 0),
@@ -711,9 +810,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             if len(top_actions) >= 6:
                 break
 
+    db_metadata = collect_db_metadata()
+    scan_mode = get_scan_mode()
+
     summary = {
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
+        "scan_mode": scan_mode,
+        "db_metadata": db_metadata,
         "tool_versions": tool_versions,
         "targets": [t["name"] for t in targets],
         "target_meta": target_meta,

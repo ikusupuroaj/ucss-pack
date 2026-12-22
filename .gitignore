@@ -13,6 +13,9 @@ images-*/
 # Local exception list (may contain internal hostnames)
 exceptions/ignore.json
 
+# Host inventory (may contain internal IPs/hosts; keep hosts.example.json tracked)
+inventory/hosts.json
+
 # Python / OS artifacts
 __pycache__/
 *.pyc

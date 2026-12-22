@@ -1,0 +1,2180 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ucss-pack v0.3.0 — Web Console</title>
+  <style>
+    :root {
+      /* Canonical 品牌色彩 */
+      --canonical-orange: #E95420;
+      --canonical-orange-hover: #C74415;
+      --canonical-aubergine: #772953;
+      --canonical-aubergine-dark: #2C001E;
+      --canonical-aubergine-mid: #5E2750;
+      --canonical-aubergine-light: #77216F;
+
+      /* 灰階與背景 */
+      --canonical-black: #111111;
+      --canonical-text: #333333;
+      --canonical-text-muted: #666666;
+      --canonical-border: #D9D9D9;
+      --canonical-border-light: #E5E5E5;
+      --canonical-bg-paper: #F7F7F7;
+      --canonical-bg-white: #FFFFFF;
+
+      /* 狀態語意色 */
+      --canonical-success: #38B44A;
+      --canonical-warning: #EFB700;
+      --canonical-danger: #C7162B;
+      --canonical-info: #0066CC;
+      --canonical-cyan: #19B6EE;
+
+      /* 雙軌容錯無版權字體棧（100% 離線，不載入任何外部 CDN） */
+      --font-main: 'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang TC', 'Microsoft JhengHei', 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: 'Ubuntu Mono', 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', 'Courier New', monospace;
+
+      --topbar-h: 56px;
+      --sidebar-w: 256px;
+      --sidebar-rail-w: 64px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: var(--font-main);
+      color: var(--canonical-text);
+      background: var(--canonical-bg-paper);
+      line-height: 1.5;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    a { color: var(--canonical-info); text-decoration: none; }
+    a:hover { color: var(--canonical-orange); text-decoration: underline; }
+    code, pre, .mono { font-family: var(--font-mono); }
+    code {
+      background: var(--canonical-bg-paper);
+      border: 1px solid var(--canonical-border-light);
+      padding: 0.1rem 0.35rem;
+      border-radius: 3px;
+      font-size: 0.85em;
+      color: var(--canonical-aubergine);
+    }
+
+    /* Top Navbar */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: var(--topbar-h);
+      background: var(--canonical-aubergine-dark);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 1rem;
+      z-index: 100;
+      border-bottom: 2px solid var(--canonical-orange);
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-width: 0;
+    }
+    .hamburger-btn {
+      width: 38px;
+      height: 38px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: transparent;
+      color: #FFFFFF;
+      border-radius: 3px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s ease;
+    }
+    .hamburger-btn:hover { background: rgba(255,255,255,0.12); }
+    .brand-title {
+      font-size: 1.125rem;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.15rem 0.5rem;
+      border-radius: 3px;
+      background: var(--canonical-aubergine);
+      color: #FFFFFF;
+      border: 1px solid rgba(255,255,255,0.25);
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .top-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 3px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      border: 1px solid rgba(255,255,255,0.25);
+      background: rgba(255,255,255,0.08);
+      color: #FFFFFF;
+      white-space: nowrap;
+    }
+    .top-pill--online { border-color: var(--canonical-success); background: rgba(56,180,74,0.2); }
+    .top-pill--offline { border-color: var(--canonical-warning); background: rgba(239,183,0,0.2); color: #FFE89A; }
+    .top-pill--db-ok { border-color: rgba(25,182,238,0.6); background: rgba(25,182,238,0.15); }
+    .top-pill--db-warn { border-color: var(--canonical-warning); background: rgba(239,183,0,0.22); color: #FFE89A; }
+
+    .log-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 3px;
+      border: 1px solid rgba(255,255,255,0.3);
+      background: rgba(255,255,255,0.1);
+      color: #FFFFFF;
+      font-family: var(--font-main);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .log-toggle-btn:hover { background: rgba(255,255,255,0.18); }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #888;
+      display: inline-block;
+    }
+    .pulse-dot.running {
+      background: var(--canonical-orange);
+      box-shadow: 0 0 0 0 rgba(233,84,32,0.7);
+      animation: ucss-pulse 1.4s infinite;
+    }
+    @keyframes ucss-pulse {
+      0% { box-shadow: 0 0 0 0 rgba(233,84,32,0.75); }
+      70% { box-shadow: 0 0 0 7px rgba(233,84,32,0); }
+      100% { box-shadow: 0 0 0 0 rgba(233,84,32,0); }
+    }
+
+    /* App Shell */
+    .shell {
+      display: flex;
+      padding-top: var(--topbar-h);
+      min-height: 100vh;
+    }
+
+    /* Left Collapsible Sidebar (YouTube Style) */
+    .sidebar {
+      position: fixed;
+      top: var(--topbar-h);
+      left: 0;
+      bottom: 0;
+      width: var(--sidebar-w);
+      background: var(--canonical-bg-white);
+      border-right: 1px solid var(--canonical-border);
+      overflow-y: auto;
+      overflow-x: hidden;
+      z-index: 80;
+      transition: width 0.16s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    body.sidebar-collapsed .sidebar {
+      width: var(--sidebar-rail-w);
+    }
+
+    .nav-group {
+      padding: 0.6rem 0.5rem;
+      border-bottom: 1px solid var(--canonical-border-light);
+    }
+    .nav-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      padding: 0.6rem 0.7rem;
+      margin-bottom: 0.15rem;
+      border: none;
+      border-left: 3px solid transparent;
+      background: transparent;
+      color: var(--canonical-text);
+      font-family: var(--font-main);
+      font-size: 0.9rem;
+      font-weight: 500;
+      border-radius: 3px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .nav-item:hover {
+      background: var(--canonical-bg-paper);
+      color: var(--canonical-black);
+    }
+    .nav-item.active {
+      background: #FFF3EE;
+      color: var(--canonical-orange);
+      border-left-color: var(--canonical-orange);
+      font-weight: 700;
+    }
+    .nav-icon {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    body.sidebar-collapsed .nav-item {
+      justify-content: center;
+      padding: 0.7rem 0;
+      border-left-width: 3px;
+    }
+    body.sidebar-collapsed .nav-label,
+    body.sidebar-collapsed .sidebar-reports-section {
+      display: none;
+    }
+
+    /* Sidebar Collapsible Reports Section */
+    .sidebar-reports-section {
+      padding: 0.6rem 0.5rem 1.25rem;
+      flex: 1;
+    }
+    .sidebar-section-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.45rem 0.6rem;
+      border: none;
+      background: transparent;
+      color: var(--canonical-text-muted);
+      font-family: var(--font-main);
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      border-radius: 3px;
+    }
+    .sidebar-section-toggle:hover {
+      background: var(--canonical-bg-paper);
+      color: var(--canonical-text);
+    }
+    .sidebar-reports-list {
+      margin-top: 0.35rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+    .sidebar-reports-list.hidden { display: none; }
+    .sidebar-report-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.25rem;
+      padding: 0.35rem 0.45rem;
+      border-radius: 3px;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .sidebar-report-row:hover {
+      background: var(--canonical-bg-paper);
+      border-color: var(--canonical-border-light);
+    }
+    .sidebar-report-row.active {
+      background: #FFF3EE;
+      border-color: #F4C3B2;
+    }
+    .sidebar-report-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .sidebar-report-ts {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--canonical-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sidebar-report-meta {
+      font-size: 0.72rem;
+      color: var(--canonical-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .icon-link-btn {
+      width: 26px;
+      height: 26px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 3px;
+      color: var(--canonical-text-muted);
+      border: 1px solid transparent;
+    }
+    .icon-link-btn:hover {
+      color: var(--canonical-orange);
+      background: var(--canonical-bg-white);
+      border-color: var(--canonical-border);
+      text-decoration: none;
+    }
+
+    /* Main Content Area */
+    .main {
+      flex: 1;
+      margin-left: var(--sidebar-w);
+      padding: 1.5rem;
+      padding-bottom: 5rem;
+      min-width: 0;
+      transition: margin-left 0.16s ease;
+    }
+    body.sidebar-collapsed .main {
+      margin-left: var(--sidebar-rail-w);
+    }
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+    }
+
+    .view-section { display: none; }
+    .view-section.active { display: block; }
+
+    .page-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+      padding-bottom: 0.85rem;
+      border-bottom: 1px solid var(--canonical-border);
+      flex-wrap: wrap;
+    }
+    .page-header h1 {
+      font-size: 1.625rem;
+      font-weight: 500;
+      color: var(--canonical-black);
+      margin-bottom: 0.2rem;
+    }
+    .page-subtitle {
+      font-size: 0.875rem;
+      color: var(--canonical-text-muted);
+    }
+
+    /* Cards & Grids */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    @media (max-width: 1024px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      .kpi-grid, .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .p-card {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+    }
+    .p-card--highlight { border-top: 3px solid var(--canonical-orange); }
+    .p-card--aubergine { border-top: 3px solid var(--canonical-aubergine); }
+    .p-card h2 { font-size: 1.15rem; font-weight: 500; margin-bottom: 0.65rem; color: var(--canonical-black); }
+    .p-card h3 { font-size: 1rem; font-weight: 500; margin-bottom: 0.5rem; color: var(--canonical-black); }
+
+    .kpi-card {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-top: 3px solid var(--canonical-aubergine);
+      border-radius: 3px;
+      padding: 1rem 1.15rem;
+    }
+    .kpi-card--orange { border-top-color: var(--canonical-orange); }
+    .kpi-card--success { border-top-color: var(--canonical-success); }
+    .kpi-card--danger { border-top-color: var(--canonical-danger); }
+    .kpi-label { font-size: 0.8125rem; color: var(--canonical-text-muted); margin-bottom: 0.35rem; }
+    .kpi-value { font-size: 1.75rem; font-weight: 500; color: var(--canonical-black); line-height: 1.2; }
+    .kpi-note { font-size: 0.78rem; color: var(--canonical-text-muted); margin-top: 0.3rem; }
+
+    /* Buttons */
+    .btn-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .p-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      padding: 0.45rem 1rem;
+      font-size: 0.875rem;
+      font-family: var(--font-main);
+      font-weight: 500;
+      border-radius: 3px;
+      cursor: pointer;
+      border: 1px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text);
+      text-decoration: none;
+      transition: background 0.12s ease, border-color 0.12s ease;
+      white-space: nowrap;
+    }
+    .p-button:hover:not(:disabled) {
+      background: var(--canonical-bg-paper);
+      border-color: var(--canonical-black);
+      color: var(--canonical-black);
+      text-decoration: none;
+    }
+    .p-button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .p-button--positive {
+      background: var(--canonical-orange);
+      border-color: var(--canonical-orange);
+      color: #FFFFFF;
+    }
+    .p-button--positive:hover:not(:disabled) {
+      background: var(--canonical-orange-hover);
+      border-color: var(--canonical-orange-hover);
+      color: #FFFFFF;
+    }
+    .p-button--danger {
+      background: var(--canonical-bg-white);
+      border-color: var(--canonical-danger);
+      color: var(--canonical-danger);
+    }
+    .p-button--danger:hover:not(:disabled) {
+      background: #FDF0F0;
+      border-color: var(--canonical-danger);
+      color: #900;
+    }
+    .p-button--sm { padding: 0.25rem 0.65rem; font-size: 0.8rem; }
+
+    /* Badges */
+    .p-badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      border-radius: 3px;
+      line-height: 1.35;
+      white-space: nowrap;
+    }
+    .p-badge--success { background: #E7F7E9; color: #0E8420; border: 1px solid var(--canonical-success); }
+    .p-badge--warning { background: #FFF8E1; color: #8F6B00; border: 1px solid var(--canonical-warning); }
+    .p-badge--danger  { background: #FDF0F0; color: #900; border: 1px solid var(--canonical-danger); }
+    .p-badge--info    { background: #EBF4FD; color: #004E9E; border: 1px solid var(--canonical-info); }
+    .p-badge--muted   { background: var(--canonical-bg-paper); color: var(--canonical-text-muted); border: 1px solid var(--canonical-border); }
+    .p-badge--pro     { background: var(--canonical-aubergine-dark); color: #FFFFFF; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.6rem 0.65rem;
+      border-bottom: 1px solid var(--canonical-border-light);
+      vertical-align: middle;
+    }
+    th {
+      font-weight: 700;
+      font-size: 0.8rem;
+      color: var(--canonical-text-muted);
+      background: var(--canonical-bg-paper);
+      border-bottom: 1px solid var(--canonical-border);
+      white-space: nowrap;
+    }
+    tbody tr:hover { background: #FAFAFA; }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.85rem 1rem;
+    }
+    @media (max-width: 720px) { .form-grid { grid-template-columns: 1fr; } }
+    .form-field { display: flex; flex-direction: column; gap: 0.3rem; }
+    .form-field--full { grid-column: 1 / -1; }
+    .form-field label {
+      font-size: 0.8125rem;
+      font-weight: 700;
+      color: var(--canonical-text);
+    }
+    .form-hint { font-size: 0.75rem; color: var(--canonical-text-muted); }
+    input[type="text"], input[type="number"], input[type="password"], input[type="date"], select, textarea {
+      width: 100%;
+      padding: 0.45rem 0.65rem;
+      font-family: var(--font-main);
+      font-size: 0.875rem;
+      color: var(--canonical-text);
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--canonical-orange);
+      box-shadow: 0 0 0 2px rgba(233,84,32,0.15);
+    }
+    .check-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      cursor: pointer;
+      font-size: 0.875rem;
+    }
+
+    /* Callouts */
+    .notice {
+      padding: 0.8rem 1rem;
+      border-radius: 3px;
+      border: 1px solid var(--canonical-border);
+      border-left: 4px solid var(--canonical-info);
+      background: var(--canonical-bg-white);
+      font-size: 0.875rem;
+      margin-bottom: 1rem;
+    }
+    .notice--warn { border-left-color: var(--canonical-warning); background: #FFFCF2; }
+    .notice--danger { border-left-color: var(--canonical-danger); background: #FDF6F6; }
+    .notice--orange { border-left-color: var(--canonical-orange); background: #FFF8F5; }
+
+    /* Embedded Report Viewer */
+    .viewer-panel {
+      display: none;
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-top: 3px solid var(--canonical-orange);
+      border-radius: 3px;
+      margin-top: 1rem;
+      overflow: hidden;
+    }
+    .viewer-panel.open { display: block; }
+    .viewer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 1rem;
+      background: var(--canonical-bg-paper);
+      border-bottom: 1px solid var(--canonical-border);
+      flex-wrap: wrap;
+    }
+    .viewer-frame {
+      width: 100%;
+      height: 75vh;
+      min-height: 520px;
+      border: none;
+      display: block;
+      background: #FFFFFF;
+    }
+
+    /* Modals & Auth Overlay */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(17, 17, 17, 0.58);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      z-index: 200;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      width: 100%;
+      max-width: 680px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-top: 4px solid var(--canonical-orange);
+      border-radius: 3px;
+      padding: 1.25rem 1.4rem;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.22);
+    }
+    .modal-box--sm { max-width: 440px; }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.9rem;
+      padding-bottom: 0.6rem;
+      border-bottom: 1px solid var(--canonical-border-light);
+    }
+    .modal-head h2 { font-size: 1.15rem; font-weight: 500; margin: 0; }
+
+    /* Bottom Live Log Drawer */
+    .log-drawer {
+      position: fixed;
+      left: var(--sidebar-w);
+      right: 0;
+      bottom: 0;
+      background: var(--canonical-black);
+      color: #F2F2F2;
+      border-top: 2px solid var(--canonical-orange);
+      border-left: 3px solid var(--canonical-orange);
+      z-index: 90;
+      transition: left 0.16s ease;
+    }
+    body.sidebar-collapsed .log-drawer { left: var(--sidebar-rail-w); }
+    .log-drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.45rem 0.9rem;
+      background: #1B1B1B;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.82rem;
+    }
+    .log-drawer-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+    }
+    .log-drawer-body {
+      display: none;
+      padding: 0.65rem 0.9rem;
+      border-top: 1px solid #2D2D2D;
+    }
+    .log-drawer.open .log-drawer-body { display: block; }
+    .log-pre {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: #EDEDED;
+      max-height: 240px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-drawer-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      top: calc(var(--topbar-h) + 0.75rem);
+      right: 1rem;
+      z-index: 250;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      max-width: 380px;
+    }
+    .toast {
+      background: var(--canonical-aubergine-dark);
+      color: #FFFFFF;
+      border-left: 4px solid var(--canonical-orange);
+      border-radius: 3px;
+      padding: 0.65rem 0.9rem;
+      font-size: 0.85rem;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+    }
+    .toast--err { border-left-color: var(--canonical-danger); }
+    .toast--ok { border-left-color: var(--canonical-success); }
+
+    .text-muted { color: var(--canonical-text-muted); }
+    .small { font-size: 0.8125rem; }
+    .mt-1 { margin-top: 0.5rem; }
+    .mt-2 { margin-top: 1rem; }
+    .mb-1 { margin-bottom: 0.5rem; }
+  </style>
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="sidebarToggleBtn" class="hamburger-btn" type="button" title="展開或收合左側導覽列" aria-label="切換左側導覽列">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </button>
+      <span class="brand-title">ucss-pack</span>
+      <span id="versionBadge" class="brand-ver">v0.3.0</span>
+    </div>
+    <div class="topbar-right">
+      <span id="modeBadge" class="top-pill top-pill--online" title="目前網路與掃描模式（階段 3 離線包支援預留）">Online 模式</span>
+      <span id="dbFreshBadge" class="top-pill top-pill--db-warn" title="本機漏洞資料庫快取狀態">DB：檢查中</span>
+      <button id="logToggleTopBtn" class="log-toggle-btn" type="button" title="開啟或收合底部任務日誌">
+        <span id="topPulseDot" class="pulse-dot"></span>
+        <span id="topJobLabel">任務日誌</span>
+      </button>
+      <button id="logoutBtn" class="log-toggle-btn" type="button" style="display:none;" title="登出並清除 Token Cookie">登出</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Left Collapsible Sidebar -->
+    <aside class="sidebar" aria-label="主導覽列">
+      <nav class="nav-group">
+        <button class="nav-item active" data-view="dashboard" title="總覽">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          </span>
+          <span class="nav-label">總覽</span>
+        </button>
+        <button class="nav-item" data-view="tools" title="工具與更新">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+          </span>
+          <span class="nav-label">工具與更新</span>
+        </button>
+        <button class="nav-item" data-view="hosts" title="被掃描機器">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="1"/><rect x="2" y="14" width="20" height="7" rx="1"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          </span>
+          <span class="nav-label">被掃描機器</span>
+        </button>
+        <button class="nav-item" data-view="scan" title="啟動掃描">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+          </span>
+          <span class="nav-label">啟動掃描</span>
+        </button>
+        <button class="nav-item" data-view="reports" title="歷史報告">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+          </span>
+          <span class="nav-label">歷史報告</span>
+        </button>
+        <button class="nav-item" data-view="exceptions" title="例外清單">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </span>
+          <span class="nav-label">例外清單</span>
+        </button>
+        <button class="nav-item" data-view="clean" title="安全清理">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          </span>
+          <span class="nav-label">安全清理</span>
+        </button>
+      </nav>
+
+      <!-- Collapsible Historical Reports Quick List -->
+      <div class="sidebar-reports-section">
+        <button id="sidebarReportsToggle" class="sidebar-section-toggle" type="button">
+          <span>歷史報告（最近 10 份）</span>
+          <span id="sidebarReportsChevron">▾</span>
+        </button>
+        <div id="sidebarReportsList" class="sidebar-reports-list">
+          <div class="small text-muted" style="padding:0.4rem 0.6rem;">載入中...</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main View -->
+    <main class="main">
+      <div class="container">
+
+        <!-- 1. Dashboard -->
+        <section id="view-dashboard" class="view-section active">
+          <div class="page-header">
+            <div>
+              <h1>環境總覽</h1>
+              <p class="page-subtitle">確認掃描引擎、漏洞資料庫（DB）更新時間、納管主機與最新弱點盤點摘要。</p>
+            </div>
+            <div class="btn-row">
+              <button class="p-button" type="button" onclick="refreshAll()">重新整理</button>
+              <button class="p-button p-button--positive" type="button" onclick="switchView('scan')">前往啟動掃描</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-card--orange">
+              <div class="kpi-label">已安裝引擎</div>
+              <div id="kpiEnginesVal" class="kpi-value">-</div>
+              <div id="kpiEnginesNote" class="kpi-note">Trivy / Syft+Grype / OSV</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">納管主機數</div>
+              <div id="kpiHostsVal" class="kpi-value">-</div>
+              <div id="kpiHostsNote" class="kpi-note">僅支援 SSH Key 唯讀採集</div>
+            </div>
+            <div class="kpi-card kpi-card--success">
+              <div class="kpi-label">歷史報告數</div>
+              <div id="kpiReportsVal" class="kpi-value">-</div>
+              <div id="kpiReportsNote" class="kpi-note">尚未產出報告</div>
+            </div>
+            <div class="kpi-card kpi-card--danger">
+              <div class="kpi-label">最新報告可修補漏洞</div>
+              <div id="kpiFixableVal" class="kpi-value">-</div>
+              <div id="kpiFixableNote" class="kpi-note">高風險／重大：-</div>
+            </div>
+          </div>
+
+          <div class="p-card p-card--highlight">
+            <h2>快速操作</h2>
+            <div class="btn-row">
+              <button class="p-button" type="button" onclick="switchView('tools')">安裝／更新工具與 DB</button>
+              <button class="p-button" type="button" onclick="runHostsTest([])">測試全部啟用主機 SSH</button>
+              <button class="p-button" type="button" onclick="switchView('hosts')">管理主機與採集</button>
+              <button id="dashOpenLatestBtn" class="p-button p-button--positive" type="button" onclick="openLatestReport()" disabled>檢視最新報告</button>
+            </div>
+          </div>
+
+          <div class="p-card">
+            <h2>掃描工具版本與資料庫狀態</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>工具名稱</th>
+                    <th>安裝狀態</th>
+                    <th>執行檔版本</th>
+                    <th>DB 最後更新時間</th>
+                    <th>DB 新鮮度</th>
+                  </tr>
+                </thead>
+                <tbody id="dashToolsBody">
+                  <tr><td colspan="5" class="text-muted">載入中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="notice">
+            <strong>唯讀盤點聲明：</strong>本工具為社群整合介面，僅透過 SSH 唯讀採集套件清單與核心資訊進行弱點比對，不會自動修補套件、卸載模組或重新啟動主機。
+          </div>
+        </section>
+
+        <!-- 2. Tools & Self-Update -->
+        <section id="view-tools" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>工具安裝與自我更新</h1>
+              <p class="page-subtitle">下載至本機 <code>bin/</code> 與 <code>cache/</code>，SHA256 校驗通過後才啟用，不更動系統套件。</p>
+            </div>
+          </div>
+
+          <div class="p-card p-card--highlight">
+            <h2>掃描引擎與漏洞資料庫（DB）</h2>
+            <p class="small text-muted mb-1">勾選要安裝或更新的引擎。若已是上游最新版本會自動略過執行檔下載，僅更新本機漏洞資料庫。</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:42px;"><input id="toolsSelectAll" type="checkbox" checked aria-label="全選工具"></th>
+                    <th>引擎組合</th>
+                    <th>適用強項與容量參考</th>
+                    <th>狀態</th>
+                    <th>目前版本</th>
+                    <th>DB 最後更新</th>
+                  </tr>
+                </thead>
+                <tbody id="toolsTableBody">
+                  <tr><td colspan="6" class="text-muted">載入中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="btn-row mt-2">
+              <button id="runToolsUpdateBtn" class="p-button p-button--positive" type="button" onclick="submitToolsUpdate()">安裝／更新所選引擎與資料庫</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="p-card p-card--aubergine">
+              <h2>ucss-pack 自我更新</h2>
+              <p class="small text-muted mb-1">透過 Git 檢查並同步 <code>origin/main</code>（若工作區有未提交變更會自動中止保護）。</p>
+              <div id="selfUpdateMeta" class="small mb-1">目前版本：-</div>
+              <div class="btn-row">
+                <button id="checkSelfUpdateBtn" class="p-button" type="button" onclick="checkSelfUpdate()">檢查遠端更新</button>
+                <button id="runSelfUpdateBtn" class="p-button p-button--positive" type="button" onclick="runSelfUpdate()">立即執行更新</button>
+              </div>
+              <pre id="selfUpdateResult" class="log-pre mt-2" style="background:#111;padding:0.75rem;border-left:3px solid #E95420;border-radius:3px;display:none;"></pre>
+            </div>
+
+            <div class="p-card">
+              <h2>官方計畫與工具文件參考</h2>
+              <ul style="padding-left:1.25rem;font-size:0.875rem;line-height:1.8;">
+                <li><a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener noreferrer">Canonical Ubuntu Certified Security Scanner Program 官方公告</a></li>
+                <li><a href="https://trivy.dev/" target="_blank" rel="noopener noreferrer">Trivy 官方網站</a> / <a href="https://github.com/aquasecurity/trivy" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+                <li><a href="https://github.com/anchore/syft" target="_blank" rel="noopener noreferrer">Syft (SBOM 產生器)</a> / <a href="https://github.com/anchore/grype" target="_blank" rel="noopener noreferrer">Grype (漏洞比對)</a></li>
+                <li><a href="https://google.github.io/osv-scanner/" target="_blank" rel="noopener noreferrer">OSV-Scanner 文件</a> / <a href="https://github.com/google/osv-scanner" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Hosts Inventory -->
+        <section id="view-hosts" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>被掃描機器清單與 SSH 採集</h1>
+              <p class="page-subtitle">僅支援 SSH Key 驗證（支援 <code>ssh_config_host</code> 與 <code>ProxyJump</code>），遠端單次唯讀讀取不留暫存檔。</p>
+            </div>
+            <div class="btn-row">
+              <button class="p-button p-button--positive" type="button" onclick="openHostModal()">+ 新增主機</button>
+            </div>
+          </div>
+
+          <div class="p-card">
+            <div class="btn-row" style="justify-content:space-between;margin-bottom:0.85rem;">
+              <div class="btn-row">
+                <button class="p-button" type="button" onclick="testSelectedHosts()">測試 SSH 連線</button>
+                <button class="p-button p-button--positive" type="button" onclick="collectSelectedHosts()">執行唯讀採集</button>
+                <label class="check-row" style="margin-left:0.5rem;">
+                  <input id="collectAutoScanChk" type="checkbox" checked>
+                  <span>採集後自動掃描</span>
+                </label>
+              </div>
+              <div id="collectEnginesWrap" class="btn-row small">
+                <span class="text-muted">自動掃描引擎：</span>
+                <label class="check-row"><input type="checkbox" name="collectEng" value="trivy" checked><span>Trivy</span></label>
+                <label class="check-row"><input type="checkbox" name="collectEng" value="grype" checked><span>Grype</span></label>
+                <label class="check-row"><input type="checkbox" name="collectEng" value="osv" checked><span>OSV</span></label>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:36px;"><input id="hostsSelectAll" type="checkbox" aria-label="全選主機"></th>
+                    <th>別名 (Alias)</th>
+                    <th>連線目標</th>
+                    <th>跳板機 (ProxyJump)</th>
+                    <th>SSH 金鑰</th>
+                    <th>OS 類型</th>
+                    <th>狀態</th>
+                    <th>額外路徑</th>
+                    <th style="width:140px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="hostsTableBody">
+                  <tr><td colspan="9" class="text-muted">載入中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="sshTestResultCard" class="p-card p-card--highlight" style="display:none;">
+            <h2>SSH 連線測試結果</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>別名</th>
+                    <th>結果</th>
+                    <th>偵測系統</th>
+                    <th>Kernel</th>
+                    <th>延遲</th>
+                    <th>訊息</th>
+                  </tr>
+                </thead>
+                <tbody id="sshTestResultBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Start Scan -->
+        <section id="view-scan" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>啟動弱點掃描</h1>
+              <p class="page-subtitle">選取離線採集資料夾、Podman／Docker 容器映像 <code>.tar</code> 或本機目錄，產出單檔 5 頁籤 HTML 報告。</p>
+            </div>
+            <div class="btn-row">
+              <button class="p-button" type="button" onclick="loadBrowseTargets()">重新整理目錄</button>
+            </div>
+          </div>
+
+          <div class="p-card p-card--highlight">
+            <div class="form-grid">
+              <div class="form-field form-field--full">
+                <label>掃描模式</label>
+                <div class="btn-row">
+                  <label class="check-row"><input type="radio" name="scanMode" value="collected" checked onchange="onScanModeChange()"><span>離線採集資料夾（collected/）</span></label>
+                  <label class="check-row"><input type="radio" name="scanMode" value="image" onchange="onScanModeChange()"><span>容器映像 .tar（images/）</span></label>
+                  <label class="check-row"><input type="radio" name="scanMode" value="local" onchange="onScanModeChange()"><span>本機唯讀掃描（/）</span></label>
+                </div>
+              </div>
+
+              <div id="scanTargetGroup" class="form-field form-field--full">
+                <label for="scanTargetSelect">選擇掃描目標</label>
+                <select id="scanTargetSelect"></select>
+                <div id="scanTargetHint" class="form-hint">預設挑選最新一次採集批次。</div>
+              </div>
+
+              <div class="form-field form-field--full">
+                <label>選用掃描引擎（需先於「工具與更新」完成安裝）</label>
+                <div id="scanEnginesWrap" class="btn-row">
+                  <label class="check-row"><input type="checkbox" name="scanEng" value="trivy"><span>Trivy</span></label>
+                  <label class="check-row"><input type="checkbox" name="scanEng" value="grype"><span>Syft + Grype</span></label>
+                  <label class="check-row"><input type="checkbox" name="scanEng" value="osv"><span>OSV-Scanner</span></label>
+                </div>
+              </div>
+
+              <div class="form-field form-field--full">
+                <label class="check-row">
+                  <input id="scanOfflineChk" type="checkbox">
+                  <span>以純離線模式（<code>--offline</code>）執行並標記報告</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="btn-row mt-2">
+              <button id="startScanBtn" class="p-button p-button--positive" type="button" onclick="submitScan()">開始掃描</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Reports -->
+        <section id="view-reports" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>歷史報告檢視</h1>
+              <p class="page-subtitle">點選「內嵌預覽」在下方開啟，或按「另開新視窗」並排比對多份報告（5 頁籤與延遲載入 Diff 皆可正常運作）。</p>
+            </div>
+            <div class="btn-row">
+              <button class="p-button" type="button" onclick="loadReports()">重新整理清單</button>
+            </div>
+          </div>
+
+          <div class="p-card">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>報告時間戳</th>
+                    <th>模式</th>
+                    <th>目標主機／映像</th>
+                    <th>活躍漏洞</th>
+                    <th>可修補高風險</th>
+                    <th style="width:210px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="reportsTableBody">
+                  <tr><td colspan="6" class="text-muted">載入中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="reportViewerPanel" class="viewer-panel">
+            <div class="viewer-bar">
+              <div>
+                <strong>報告預覽：</strong>
+                <span id="viewerTitle" class="mono small"></span>
+              </div>
+              <div class="btn-row">
+                <a id="viewerExternalLink" class="p-button p-button--sm" href="#" target="_blank" rel="noopener">另開新視窗 ↗</a>
+                <button class="p-button p-button--sm" type="button" onclick="closeReportViewer()">關閉預覽</button>
+              </div>
+            </div>
+            <iframe id="reportViewerFrame" class="viewer-frame" title="ucss-pack 報告檢視器"></iframe>
+          </div>
+        </section>
+
+        <!-- 6. Exceptions -->
+        <section id="view-exceptions" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>例外與風險接受清單</h1>
+              <p class="page-subtitle">寫入 <code>exceptions/ignore.json</code>，掃描產出報告時會將符合條件的項目歸類至「已接受例外」。</p>
+            </div>
+          </div>
+
+          <div class="p-card p-card--highlight">
+            <h2>新增例外規則</h2>
+            <form id="exceptionForm" onsubmit="submitException(event)">
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="excId">CVE／漏洞編號 *</label>
+                  <input id="excId" type="text" required placeholder="例如 CVE-2024-12345">
+                </div>
+                <div class="form-field">
+                  <label for="excTarget">適用目標（主機或映像）</label>
+                  <input id="excTarget" type="text" value="*" placeholder="* 代表全部">
+                </div>
+                <div class="form-field">
+                  <label for="excPackage">適用套件名稱</label>
+                  <input id="excPackage" type="text" value="*" placeholder="* 代表全部">
+                </div>
+                <div class="form-field">
+                  <label for="excExpires">到期日（選填）</label>
+                  <input id="excExpires" type="date">
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="excReason">接受理由／處置說明</label>
+                  <input id="excReason" type="text" placeholder="例如：已透過防火牆隔離或等待上游修補">
+                </div>
+              </div>
+              <div class="btn-row mt-2">
+                <button class="p-button p-button--positive" type="submit">新增例外</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="p-card">
+            <h2>現有例外紀錄</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>編號 (CVE)</th>
+                    <th>適用目標</th>
+                    <th>套件</th>
+                    <th>到期日</th>
+                    <th>理由</th>
+                    <th style="width:90px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="exceptionsTableBody">
+                  <tr><td colspan="6" class="text-muted">載入中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. Safe Clean -->
+        <section id="view-clean" class="view-section">
+          <div class="page-header">
+            <div>
+              <h1>安全清理</h1>
+              <p class="page-subtitle">只清理暫存區、歷史報告或資料庫快取，保留關鍵採集與設定資料。</p>
+            </div>
+          </div>
+
+          <div class="notice notice--warn">
+            <strong>安全保護範圍：</strong>以下清理操作<strong>絕對不會</strong>異動或刪除 <code>collected/</code>（SSH 採集證據）、<code>images/</code>（容器 .tar 映像）、<code>inventory/hosts.json</code>（主機清單）與 <code>exceptions/ignore.json</code>（例外紀錄）。
+          </div>
+
+          <div class="grid-3">
+            <div class="p-card">
+              <h3>暫存工作區 (<code>work/</code>)</h3>
+              <p class="small text-muted">掃描過程產生的暫存檔。</p>
+              <div id="cleanSizeWork" class="kpi-value mt-1 mb-1" style="font-size:1.35rem;">-</div>
+              <button class="p-button p-button--danger" type="button" onclick="confirmClean('work', '暫存工作區 (work/)')">清空 work/</button>
+            </div>
+            <div class="p-card">
+              <h3>歷史報告 (<code>reports/</code>)</h3>
+              <p class="small text-muted">過去產出的 HTML、CSV 與 JSON 報告。</p>
+              <div id="cleanSizeReports" class="kpi-value mt-1 mb-1" style="font-size:1.35rem;">-</div>
+              <button class="p-button p-button--danger" type="button" onclick="confirmClean('reports', '歷史報告 (reports/)')">清空 reports/</button>
+            </div>
+            <div class="p-card">
+              <h3>資料庫快取 (<code>cache/</code>)</h3>
+              <p class="small text-muted">Trivy、Grype 與 OSV 的本地漏洞資料庫。</p>
+              <div id="cleanSizeCache" class="kpi-value mt-1 mb-1" style="font-size:1.35rem;">-</div>
+              <button class="p-button p-button--danger" type="button" onclick="confirmClean('cache', '離線資料庫快取 (cache/)')">清空 cache/</button>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- Shared Bottom Live Log Drawer -->
+  <div id="logDrawer" class="log-drawer">
+    <div class="log-drawer-head" onclick="toggleLogDrawer()">
+      <div class="log-drawer-title">
+        <span id="drawerPulseDot" class="pulse-dot"></span>
+        <strong id="drawerTitle">尚無執行中任務</strong>
+        <span id="drawerStatusBadge" class="p-badge p-badge--muted">待命</span>
+      </div>
+      <div class="btn-row">
+        <span id="drawerTimeInfo" class="small mono" style="color:#BBB;"></span>
+        <span id="drawerChevron" style="color:#FFF;">▴</span>
+      </div>
+    </div>
+    <div class="log-drawer-body">
+      <pre id="drawerLogPre" class="log-pre">點擊任何「安裝／更新」、「測試 SSH」、「採集」、「掃描」或「清理」後，即時輸出會顯示於此。</pre>
+      <div id="drawerJobActions" class="log-drawer-actions" style="display:none;"></div>
+    </div>
+  </div>
+
+  <!-- Host Add/Edit Modal -->
+  <div id="hostModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="hostModalTitle">新增主機</h2>
+        <button class="p-button p-button--sm" type="button" onclick="closeHostModal()">關閉</button>
+      </div>
+      <div class="notice notice--orange small">
+        <strong>驗證規範：</strong>僅支援 SSH Key 驗證（含 <code>~/.ssh/config</code> 與 <code>ProxyJump</code> 跳板機），不接受也不儲存任何登入密碼。
+      </div>
+      <form id="hostForm" onsubmit="submitHostForm(event)">
+        <input id="hostEditOriginalAlias" type="hidden">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="fAlias">主機別名 (alias) *</label>
+            <input id="fAlias" type="text" required placeholder="例如 web-prod-01">
+            <span class="form-hint">僅允許英數字、<code>.</code>、<code>_</code> 與 <code>-</code>。</span>
+          </div>
+          <div class="form-field">
+            <label for="fOsFamily">OS 類型</label>
+            <select id="fOsFamily">
+              <option value="auto">auto（自動偵測）</option>
+              <option value="debian">debian（Ubuntu / Debian）</option>
+              <option value="rhel">rhel（RHEL / Rocky / Alma）</option>
+              <option value="alpine">alpine（Alpine Linux）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="fHost">主機 IP 或 FQDN</label>
+            <input id="fHost" type="text" placeholder="若改填 ssh_config_host 可留空">
+          </div>
+          <div class="form-field">
+            <label for="fPort">SSH Port</label>
+            <input id="fPort" type="number" min="1" max="65535" value="22">
+          </div>
+          <div class="form-field">
+            <label for="fUser">SSH 使用者名稱</label>
+            <input id="fUser" type="text" placeholder="例如 ubuntu">
+          </div>
+          <div class="form-field">
+            <label for="fKeyPath">SSH 私鑰路徑</label>
+            <input id="fKeyPath" type="text" value="~/.ssh/id_ed25519" placeholder="~/.ssh/id_ed25519">
+          </div>
+          <div class="form-field">
+            <label for="fSshConfig">ssh_config_host（選填）</label>
+            <input id="fSshConfig" type="text" placeholder="對應 ~/.ssh/config 的 Host 別名">
+          </div>
+          <div class="form-field">
+            <label for="fProxyJump">ProxyJump 跳板機（選填）</label>
+            <input id="fProxyJump" type="text" placeholder="例如 jumpuser@bastion.example.com">
+          </div>
+          <div class="form-field form-field--full">
+            <label for="fAppPaths">額外應用程式相依路徑（選填，逗號或換行分隔絕對路徑）</label>
+            <textarea id="fAppPaths" rows="2" placeholder="例如 /opt/app/requirements.txt, /srv/web/package-lock.json"></textarea>
+          </div>
+          <div class="form-field form-field--full">
+            <label for="fNotes">備註（選填）</label>
+            <input id="fNotes" type="text" placeholder="主機用途或環境說明">
+          </div>
+          <div class="form-field form-field--full">
+            <label class="check-row"><input id="fEnabled" type="checkbox" checked><span>啟用此主機（納入全部測試與批次採集）</span></label>
+          </div>
+        </div>
+        <div class="btn-row mt-2" style="justify-content:flex-end;">
+          <button class="p-button" type="button" onclick="closeHostModal()">取消</button>
+          <button class="p-button p-button--positive" type="submit">儲存主機</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Confirm Clean Modal -->
+  <div id="cleanModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box modal-box--sm">
+      <div class="modal-head">
+        <h2>確認安全清理</h2>
+        <button class="p-button p-button--sm" type="button" onclick="closeCleanModal()">關閉</button>
+      </div>
+      <p id="cleanModalMsg" class="mb-1"></p>
+      <p class="small text-muted mb-1">刪除後無法復原（不會影響 <code>collected/</code>、<code>images/</code>、<code>inventory/</code> 與 <code>exceptions/</code>）。</p>
+      <div class="btn-row mt-2" style="justify-content:flex-end;">
+        <button class="p-button" type="button" onclick="closeCleanModal()">取消</button>
+        <button id="cleanConfirmBtn" class="p-button p-button--danger" type="button">確認清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Token Login Overlay -->
+  <div id="authModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box modal-box--sm">
+      <div class="modal-head">
+        <h2>需要 Token 驗證</h2>
+      </div>
+      <p class="small text-muted mb-1">目前 Web Console 已啟用存取驗證。請貼上啟動終端機輸出的 <code>ACCESS_TOKEN</code>（或透過 <code>--token</code> 指定的金鑰）：</p>
+      <form onsubmit="submitLogin(event)">
+        <div class="form-field">
+          <label for="loginTokenInput">存取 Token</label>
+          <input id="loginTokenInput" type="password" required autocomplete="current-password" placeholder="貼上 Token">
+        </div>
+        <div id="loginErrorMsg" class="small mt-1" style="color:var(--canonical-danger);display:none;"></div>
+        <div class="btn-row mt-2" style="justify-content:flex-end;">
+          <button class="p-button p-button--positive" type="submit">驗證並登入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+
+  <script>
+    const state = {
+      status: null,
+      hosts: [],
+      reports: [],
+      exceptions: [],
+      browse: { collected: [], images: [] },
+      activeJobId: null,
+      pollTimer: null,
+      lastPolledJobStatus: null,
+      cleanTargetPending: null,
+      activeReportDir: null,
+    };
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function fmtBytes(n) {
+      const b = Number(n || 0);
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+      if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
+    function showToast(msg, kind = 'info') {
+      const wrap = document.getElementById('toastWrap');
+      const div = document.createElement('div');
+      div.className = 'toast' + (kind === 'err' ? ' toast--err' : kind === 'ok' ? ' toast--ok' : '');
+      div.textContent = msg;
+      wrap.appendChild(div);
+      setTimeout(() => { div.remove(); }, 4500);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (res.status === 401 && !url.startsWith('/api/auth/')) {
+        await checkAuthStatus();
+        throw new Error('需要重新驗證 Token');
+      }
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        if (res.status === 409 && data.job_id) {
+          attachJob(data.job_id, true);
+        }
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    // Sidebar collapse state in localStorage
+    function initSidebar() {
+      const collapsed = localStorage.getItem('ucss_sidebar_collapsed') === '1';
+      document.body.classList.toggle('sidebar-collapsed', collapsed);
+      document.getElementById('sidebarToggleBtn').addEventListener('click', () => {
+        const next = !document.body.classList.contains('sidebar-collapsed');
+        document.body.classList.toggle('sidebar-collapsed', next);
+        localStorage.setItem('ucss_sidebar_collapsed', next ? '1' : '0');
+      });
+
+      const repOpen = localStorage.getItem('ucss_sidebar_reports_open') !== '0';
+      document.getElementById('sidebarReportsList').classList.toggle('hidden', !repOpen);
+      document.getElementById('sidebarReportsChevron').textContent = repOpen ? '▾' : '▸';
+      document.getElementById('sidebarReportsToggle').addEventListener('click', () => {
+        const list = document.getElementById('sidebarReportsList');
+        const hidden = list.classList.toggle('hidden');
+        document.getElementById('sidebarReportsChevron').textContent = hidden ? '▸' : '▾';
+        localStorage.setItem('ucss_sidebar_reports_open', hidden ? '0' : '1');
+      });
+
+      document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+        btn.addEventListener('click', () => switchView(btn.dataset.view));
+      });
+    }
+
+    function switchView(viewId) {
+      document.querySelectorAll('.view-section').forEach(sec => sec.classList.remove('active'));
+      const target = document.getElementById(`view-${viewId}`);
+      if (target) target.classList.add('active');
+      document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.view === viewId);
+      });
+      if (viewId === 'scan') loadBrowseTargets();
+      if (viewId === 'hosts') loadHosts();
+      if (viewId === 'reports') loadReports();
+      if (viewId === 'exceptions') loadExceptions();
+    }
+
+    // Auth
+    async function checkAuthStatus() {
+      const st = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
+      const backdrop = document.getElementById('authModalBackdrop');
+      const logoutBtn = document.getElementById('logoutBtn');
+      if (st.auth_required && !st.authenticated) {
+        backdrop.classList.add('open');
+        logoutBtn.style.display = 'none';
+        return false;
+      }
+      backdrop.classList.remove('open');
+      logoutBtn.style.display = st.auth_required ? 'inline-flex' : 'none';
+      return true;
+    }
+
+    async function submitLogin(ev) {
+      ev.preventDefault();
+      const tok = document.getElementById('loginTokenInput').value.trim();
+      const errBox = document.getElementById('loginErrorMsg');
+      errBox.style.display = 'none';
+      try {
+        await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ token: tok }) });
+        document.getElementById('loginTokenInput').value = '';
+        document.getElementById('authModalBackdrop').classList.remove('open');
+        document.getElementById('logoutBtn').style.display = 'inline-flex';
+        showToast('登入成功', 'ok');
+        await refreshAll();
+      } catch (e) {
+        errBox.textContent = e.message;
+        errBox.style.display = 'block';
+      }
+    }
+
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      try {
+        await api('/api/auth/logout', { method: 'POST', body: '{}' });
+        await checkAuthStatus();
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    });
+
+    // Status & Dashboard
+    async function loadStatus() {
+      const st = await api('/api/status');
+      state.status = st;
+
+      const ver = st.version || '0.3.0';
+      const commit = st.git_commit ? ` (${st.git_commit})` : '';
+      document.getElementById('versionBadge').textContent = `v${ver}`;
+      document.getElementById('selfUpdateMeta').innerHTML = `目前版本：<code>v${esc(ver)}${esc(commit)}</code>` + (st.git_dirty ? ' <span class="p-badge p-badge--warning">工作區有未提交變更</span>' : '');
+
+      const modeBadge = document.getElementById('modeBadge');
+      if (st.offline) {
+        modeBadge.className = 'top-pill top-pill--offline';
+        modeBadge.textContent = 'Offline 模式';
+      } else {
+        modeBadge.className = 'top-pill top-pill--online';
+        modeBadge.textContent = 'Online 模式';
+      }
+
+      const enginesMeta = (st.db_metadata && st.db_metadata.engines) || {};
+      const presentDbs = Object.values(enginesMeta).filter(x => x && x.present);
+      const dbBadge = document.getElementById('dbFreshBadge');
+      if (presentDbs.length === 0) {
+        dbBadge.className = 'top-pill top-pill--db-warn';
+        dbBadge.textContent = 'DB：尚無快取';
+      } else {
+        const maxAge = Math.max(...presentDbs.map(x => Number(x.age_days || 0)));
+        dbBadge.className = maxAge > 7 ? 'top-pill top-pill--db-warn' : 'top-pill top-pill--db-ok';
+        dbBadge.textContent = maxAge === 0 ? 'DB：今日已更新' : `DB：${maxAge} 天前更新`;
+      }
+
+      // KPI 1: installed engines
+      const tools = st.tools || {};
+      const installedNames = [];
+      if (tools.trivy && tools.trivy.installed) installedNames.push('Trivy');
+      if (tools.grype && tools.grype.installed) installedNames.push('Syft+Grype');
+      if (tools.osv && tools.osv.installed) installedNames.push('OSV');
+      document.getElementById('kpiEnginesVal').textContent = `${installedNames.length} / 3`;
+      document.getElementById('kpiEnginesNote').textContent = installedNames.length ? installedNames.join(' · ') : '尚未安裝任何引擎';
+
+      // KPI 2: hosts
+      document.getElementById('kpiHostsVal').textContent = String(st.hosts_count ?? 0);
+
+      // Clean sizes
+      const disk = st.disk_usage || {};
+      document.getElementById('cleanSizeWork').textContent = fmtBytes(disk.work_bytes);
+      document.getElementById('cleanSizeReports').textContent = fmtBytes(disk.reports_bytes);
+      document.getElementById('cleanSizeCache').textContent = fmtBytes(disk.cache_bytes);
+
+      renderToolsTables(tools, enginesMeta);
+      syncScanEngineCheckboxes(tools);
+
+      if (st.active_job && st.active_job.id && !state.activeJobId) {
+        attachJob(st.active_job.id, false);
+      }
+    }
+
+    function renderToolsTables(tools, dbEngines) {
+      const rowsMeta = [
+        { key: 'trivy', label: 'Trivy', tool: tools.trivy, db: dbEngines.trivy, desc: 'OS／容器／lockfile 快速掃描（DB 約 1.9G）' },
+        { key: 'syft', label: 'Syft', tool: tools.syft, db: null, desc: '產生標準 CycloneDX SBOM（Grype 與 OSV 資料夾掃描必備）' },
+        { key: 'grype', label: 'Grype', tool: tools.grype, db: dbEngines.grype, desc: 'SBOM 漏洞比對與 EPSS/Risk（DB 約 4.1G）' },
+        { key: 'osv', label: 'OSV-Scanner', tool: tools.osv, db: dbEngines.osv, desc: 'Python／Node 相依與修補版本查詢（約 253M）' },
+      ];
+
+      document.getElementById('dashToolsBody').innerHTML = rowsMeta.map(r => {
+        const inst = r.tool && r.tool.installed;
+        const ver = (r.tool && r.tool.version) || '未安裝';
+        const stBadge = inst ? '<span class="p-badge p-badge--success">已安裝</span>' : '<span class="p-badge p-badge--muted">未安裝</span>';
+        let dbAt = '—';
+        let dbAge = '—';
+        if (r.db) {
+          if (r.db.present) {
+            dbAt = esc(r.db.updated_at || r.db.updated_date || '');
+            const d = Number(r.db.age_days || 0);
+            dbAge = d === 0 ? '<span class="p-badge p-badge--success">今日更新</span>' : `<span class="p-badge ${d > 7 ? 'p-badge--warning' : 'p-badge--info'}">${d} 天前</span>`;
+          } else {
+            dbAt = '尚未下載';
+            dbAge = '<span class="p-badge p-badge--muted">無快取</span>';
+          }
+        }
+        return `<tr>
+          <td><strong>${esc(r.label)}</strong></td>
+          <td>${stBadge}</td>
+          <td class="mono">${esc(ver)}</td>
+          <td class="small">${dbAt}</td>
+          <td>${dbAge}</td>
+        </tr>`;
+      }).join('');
+
+      const updateGroups = [
+        { val: 'trivy', label: 'Trivy', tool: tools.trivy, db: dbEngines.trivy, desc: 'OS／容器／lockfile 快掃（DB 約 1.9G）' },
+        { val: 'grype', label: 'Syft + Grype', tool: tools.grype, verText: `Syft ${(tools.syft && tools.syft.version) || '未安裝'} / Grype ${(tools.grype && tools.grype.version) || '未安裝'}`, db: dbEngines.grype, desc: '標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）' },
+        { val: 'osv', label: 'OSV-Scanner', tool: tools.osv, db: dbEngines.osv, desc: 'Python/Node 相依與修復建議（約 253M）' },
+      ];
+      document.getElementById('toolsTableBody').innerHTML = updateGroups.map(g => {
+        const inst = g.tool && g.tool.installed;
+        const ver = g.verText || ((g.tool && g.tool.version) || '未安裝');
+        const dbStr = (g.db && g.db.present) ? esc(g.db.updated_date || g.db.updated_at) : '無本機快取';
+        return `<tr>
+          <td><input type="checkbox" name="updateEng" value="${g.val}" checked></td>
+          <td><strong>${esc(g.label)}</strong></td>
+          <td class="small text-muted">${esc(g.desc)}</td>
+          <td>${inst ? '<span class="p-badge p-badge--success">已安裝</span>' : '<span class="p-badge p-badge--muted">未安裝</span>'}</td>
+          <td class="mono small">${esc(ver)}</td>
+          <td class="small">${dbStr}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    document.getElementById('toolsSelectAll').addEventListener('change', (ev) => {
+      document.querySelectorAll('input[name="updateEng"]').forEach(c => { c.checked = ev.target.checked; });
+    });
+
+    async function submitToolsUpdate() {
+      const engines = [...document.querySelectorAll('input[name="updateEng"]:checked')].map(c => c.value);
+      if (!engines.length) {
+        showToast('請至少勾選一套引擎', 'err');
+        return;
+      }
+      try {
+        const res = await api('/api/tools/update', { method: 'POST', body: JSON.stringify({ engines }) });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    async function checkSelfUpdate() {
+      const outBox = document.getElementById('selfUpdateResult');
+      outBox.style.display = 'block';
+      outBox.textContent = '正在連線檢查 origin/main ...';
+      try {
+        const res = await api('/api/self-update/check', { method: 'POST', body: '{}' });
+        outBox.textContent = res.output || (res.has_update ? '發現新版本。' : '已是最新版本。');
+      } catch (e) {
+        outBox.textContent = `檢查失敗：${e.message}`;
+      }
+    }
+
+    async function runSelfUpdate() {
+      try {
+        const res = await api('/api/self-update/run', { method: 'POST', body: '{}' });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    // Hosts
+    async function loadHosts() {
+      const res = await api('/api/hosts');
+      state.hosts = res.hosts || [];
+      const enabledCount = state.hosts.filter(h => h.enabled !== false).length;
+      document.getElementById('kpiHostsVal').textContent = String(state.hosts.length);
+      document.getElementById('kpiHostsNote').textContent = `已啟用 ${enabledCount} 台 · 僅 SSH Key`;
+
+      const tbody = document.getElementById('hostsTableBody');
+      if (!state.hosts.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-muted">目前尚無納管主機，請點選右上角「+ 新增主機」。</td></tr>';
+        return;
+      }
+      tbody.innerHTML = state.hosts.map(h => {
+        const target = h.ssh_config_host
+          ? `ssh_config:${h.ssh_config_host}`
+          : `${h.user ? h.user + '@' : ''}${h.host || ''}:${h.port || 22}`;
+        const enabledBadge = h.enabled !== false
+          ? '<span class="p-badge p-badge--success">啟用</span>'
+          : '<span class="p-badge p-badge--muted">停用</span>';
+        const apps = Array.isArray(h.app_paths) && h.app_paths.length ? `${h.app_paths.length} 個路徑` : '—';
+        return `<tr>
+          <td><input type="checkbox" class="host-row-chk" value="${esc(h.alias)}"></td>
+          <td><strong>${esc(h.alias)}</strong>${h.notes ? `<div class="small text-muted">${esc(h.notes)}</div>` : ''}</td>
+          <td class="mono small">${esc(target)}</td>
+          <td class="mono small">${esc(h.proxy_jump || '—')}</td>
+          <td class="mono small">${esc(h.ssh_key_path || '（依 ssh_config）')}</td>
+          <td><span class="p-badge p-badge--info">${esc(h.os_family || 'auto')}</span></td>
+          <td>${enabledBadge}</td>
+          <td class="small" title="${esc((h.app_paths || []).join('\n'))}">${esc(apps)}</td>
+          <td>
+            <div class="btn-row">
+              <button class="p-button p-button--sm" type="button" onclick="openHostModal(${JSON.stringify(h.alias).replace(/"/g, '&quot;')})">編輯</button>
+              <button class="p-button p-button--sm p-button--danger" type="button" onclick="deleteHost(${JSON.stringify(h.alias).replace(/"/g, '&quot;')})">刪除</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    document.getElementById('hostsSelectAll').addEventListener('change', (ev) => {
+      document.querySelectorAll('.host-row-chk').forEach(c => { c.checked = ev.target.checked; });
+    });
+
+    function getSelectedHostAliases() {
+      return [...document.querySelectorAll('.host-row-chk:checked')].map(c => c.value);
+    }
+
+    function openHostModal(alias = null) {
+      const modal = document.getElementById('hostModalBackdrop');
+      const title = document.getElementById('hostModalTitle');
+      document.getElementById('hostForm').reset();
+      document.getElementById('hostEditOriginalAlias').value = alias || '';
+      if (alias) {
+        const h = state.hosts.find(x => x.alias === alias);
+        if (!h) return;
+        title.textContent = `編輯主機：${alias}`;
+        document.getElementById('fAlias').value = h.alias || '';
+        document.getElementById('fOsFamily').value = h.os_family || 'auto';
+        document.getElementById('fHost').value = h.host || '';
+        document.getElementById('fPort').value = h.port || 22;
+        document.getElementById('fUser').value = h.user || '';
+        document.getElementById('fKeyPath').value = h.ssh_key_path || '';
+        document.getElementById('fSshConfig').value = h.ssh_config_host || '';
+        document.getElementById('fProxyJump').value = h.proxy_jump || '';
+        document.getElementById('fAppPaths').value = (h.app_paths || []).join(', ');
+        document.getElementById('fNotes').value = h.notes || '';
+        document.getElementById('fEnabled').checked = h.enabled !== false;
+      } else {
+        title.textContent = '新增主機';
+        document.getElementById('fPort').value = '22';
+        document.getElementById('fKeyPath').value = '~/.ssh/id_ed25519';
+        document.getElementById('fOsFamily').value = 'auto';
+        document.getElementById('fEnabled').checked = true;
+      }
+      modal.classList.add('open');
+    }
+
+    function closeHostModal() {
+      document.getElementById('hostModalBackdrop').classList.remove('open');
+    }
+
+    async function submitHostForm(ev) {
+      ev.preventDefault();
+      const origAlias = document.getElementById('hostEditOriginalAlias').value;
+      const payload = {
+        alias: document.getElementById('fAlias').value.trim(),
+        os_family: document.getElementById('fOsFamily').value,
+        host: document.getElementById('fHost').value.trim(),
+        port: Number(document.getElementById('fPort').value || 22),
+        user: document.getElementById('fUser').value.trim(),
+        ssh_key_path: document.getElementById('fKeyPath').value.trim(),
+        ssh_config_host: document.getElementById('fSshConfig').value.trim(),
+        proxy_jump: document.getElementById('fProxyJump').value.trim(),
+        app_paths: document.getElementById('fAppPaths').value.trim(),
+        notes: document.getElementById('fNotes').value.trim(),
+        enabled: document.getElementById('fEnabled').checked,
+      };
+      try {
+        if (origAlias) {
+          await api(`/api/hosts/${encodeURIComponent(origAlias)}`, { method: 'PUT', body: JSON.stringify(payload) });
+          showToast(`已更新主機 ${payload.alias}`, 'ok');
+        } else {
+          await api('/api/hosts', { method: 'POST', body: JSON.stringify(payload) });
+          showToast(`已新增主機 ${payload.alias}`, 'ok');
+        }
+        closeHostModal();
+        await loadHosts();
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    async function deleteHost(alias) {
+      if (!confirm(`確定要從清單移除「${alias}」嗎？（已採集的 collected/ 資料會保留）`)) return;
+      try {
+        await api(`/api/hosts/${encodeURIComponent(alias)}`, { method: 'DELETE' });
+        showToast(`已刪除主機 ${alias}`, 'ok');
+        await loadHosts();
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    async function runHostsTest(aliases) {
+      try {
+        const res = await api('/api/hosts/test', { method: 'POST', body: JSON.stringify({ aliases }) });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    function testSelectedHosts() {
+      const aliases = getSelectedHostAliases();
+      runHostsTest(aliases);
+    }
+
+    async function collectSelectedHosts() {
+      const aliases = getSelectedHostAliases();
+      const autoScan = document.getElementById('collectAutoScanChk').checked;
+      const engines = [...document.querySelectorAll('input[name="collectEng"]:checked')].map(c => c.value);
+      try {
+        const res = await api('/api/hosts/collect', {
+          method: 'POST',
+          body: JSON.stringify({ aliases, auto_scan: autoScan, engines }),
+        });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    function renderSshTestResults(resultObj) {
+      if (!resultObj || !Array.isArray(resultObj.results)) return;
+      const card = document.getElementById('sshTestResultCard');
+      const body = document.getElementById('sshTestResultBody');
+      card.style.display = 'block';
+      body.innerHTML = resultObj.results.map(r => {
+        const badge = r.ok
+          ? '<span class="p-badge p-badge--success">PASS</span>'
+          : '<span class="p-badge p-badge--danger">FAIL</span>';
+        return `<tr>
+          <td><strong>${esc(r.alias)}</strong></td>
+          <td>${badge}</td>
+          <td class="small">${esc(r.os_pretty || r.os_detected || '—')}</td>
+          <td class="mono small">${esc(r.kernel || '—')}</td>
+          <td class="mono small">${r.duration_ms ? `${r.duration_ms} ms` : '—'}</td>
+          <td class="small" style="color:${r.ok ? 'var(--canonical-text-muted)' : 'var(--canonical-danger)'};">${esc(r.ok ? `hostname: ${r.hostname || '-'}` : r.error)}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    // Browse & Scan
+    function syncScanEngineCheckboxes(tools) {
+      const map = {
+        trivy: !!(tools.trivy && tools.trivy.installed),
+        grype: !!(tools.grype && tools.grype.installed),
+        osv: !!(tools.osv && tools.osv.installed),
+      };
+      document.querySelectorAll('input[name="scanEng"], input[name="collectEng"]').forEach(chk => {
+        const ok = map[chk.value];
+        chk.disabled = !ok;
+        chk.checked = ok;
+      });
+    }
+
+    async function loadBrowseTargets() {
+      const res = await api('/api/browse');
+      state.browse = { collected: res.collected || [], images: res.images || [] };
+      onScanModeChange();
+    }
+
+    function onScanModeChange() {
+      const mode = document.querySelector('input[name="scanMode"]:checked').value;
+      const group = document.getElementById('scanTargetGroup');
+      const sel = document.getElementById('scanTargetSelect');
+      const hint = document.getElementById('scanTargetHint');
+
+      if (mode === 'local') {
+        group.style.display = 'none';
+        return;
+      }
+      group.style.display = 'flex';
+      if (mode === 'collected') {
+        const items = state.browse.collected || [];
+        hint.textContent = '預設挑選最新採集的批次目錄（位於 collected/）。';
+        if (!items.length) {
+          sel.innerHTML = '<option value="">（collected/ 目前為空，請先執行 SSH 採集或放入採集目錄）</option>';
+        } else {
+          sel.innerHTML = items.map((it, idx) =>
+            `<option value="${esc(it.name)}" ${idx === 0 ? 'selected' : ''}>${esc(it.name)}（${it.host_count} 台主機 · ${esc(it.mtime)}）</option>`
+          ).join('');
+        }
+      } else {
+        const items = state.browse.images || [];
+        hint.textContent = '選擇單一 .tar 映像檔，或掃描 images/ 內全部映像檔。';
+        if (!items.length) {
+          sel.innerHTML = '<option value="">（images/ 目前沒有 .tar 檔案）</option>';
+        } else {
+          const opts = items.map((it, idx) =>
+            `<option value="${esc(it.name)}" ${idx === 0 ? 'selected' : ''}>${esc(it.name)}（${fmtBytes(it.size_bytes)} · ${esc(it.mtime)}）</option>`
+          );
+          if (items.length > 1) {
+            opts.unshift(`<option value="__all__">全部 .tar 映像（共 ${items.length} 個）</option>`);
+          }
+          sel.innerHTML = opts.join('');
+        }
+      }
+    }
+
+    async function submitScan() {
+      const mode = document.querySelector('input[name="scanMode"]:checked').value;
+      const target = mode === 'local' ? '/' : document.getElementById('scanTargetSelect').value;
+      if (mode !== 'local' && !target) {
+        showToast('請先確認目標目錄內有可掃描的檔案或資料夾', 'err');
+        return;
+      }
+      const engines = [...document.querySelectorAll('input[name="scanEng"]:checked')].map(c => c.value);
+      if (!engines.length) {
+        showToast('請至少勾選一套已安裝的掃描引擎', 'err');
+        return;
+      }
+      const offline = document.getElementById('scanOfflineChk').checked;
+      try {
+        const res = await api('/api/scan', {
+          method: 'POST',
+          body: JSON.stringify({ mode, target, engines, offline }),
+        });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    // Reports
+    async function loadReports() {
+      const res = await api('/api/reports');
+      state.reports = res.reports || [];
+
+      document.getElementById('kpiReportsVal').textContent = String(state.reports.length);
+      const latest = state.reports[0];
+      const latestBtn = document.getElementById('dashOpenLatestBtn');
+      if (latest) {
+        document.getElementById('kpiReportsNote').textContent = `最新：${latest.generated_at || latest.dir}`;
+        const fixable = latest.fixable_total !== undefined ? latest.fixable_total : (latest.high_fixable ?? '-');
+        document.getElementById('kpiFixableVal').textContent = String(fixable);
+        document.getElementById('kpiFixableNote').textContent = `高風險／重大可修補：${latest.high_fixable ?? 0} · 活躍：${latest.active_count ?? 0}`;
+        latestBtn.disabled = false;
+      } else {
+        document.getElementById('kpiReportsNote').textContent = '尚未產出報告';
+        document.getElementById('kpiFixableVal').textContent = '-';
+        document.getElementById('kpiFixableNote').textContent = '高風險／重大：-';
+        latestBtn.disabled = true;
+      }
+
+      renderSidebarReports();
+
+      const tbody = document.getElementById('reportsTableBody');
+      if (!state.reports.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-muted">目前尚無掃描報告，請前往「啟動掃描」執行首次掃描。</td></tr>';
+        return;
+      }
+      tbody.innerHTML = state.reports.map(r => {
+        const dir = r.dir;
+        const url = `/reports/${encodeURIComponent(dir)}/report.html`;
+        const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '—';
+        const modeBadge = r.scan_mode === 'offline'
+          ? '<span class="p-badge p-badge--warning">Offline</span>'
+          : '<span class="p-badge p-badge--info">Online</span>';
+        return `<tr>
+          <td><strong class="mono">${esc(dir)}</strong><div class="small text-muted">${esc(r.generated_at || '')}</div></td>
+          <td>${modeBadge}</td>
+          <td class="small">${esc(hostsStr)}</td>
+          <td class="mono">${r.active_count ?? 0}</td>
+          <td class="mono">${r.high_fixable ?? 0}</td>
+          <td>
+            <div class="btn-row">
+              <button class="p-button p-button--sm p-button--positive" type="button" onclick="openReportInViewer(${JSON.stringify(dir).replace(/"/g, '&quot;')})">內嵌預覽</button>
+              <a class="p-button p-button--sm" href="${url}" target="_blank" rel="noopener">另開新視窗 ↗</a>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    function renderSidebarReports() {
+      const box = document.getElementById('sidebarReportsList');
+      const top10 = state.reports.slice(0, 10);
+      if (!top10.length) {
+        box.innerHTML = '<div class="small text-muted" style="padding:0.4rem 0.6rem;">尚無報告</div>';
+        return;
+      }
+      box.innerHTML = top10.map(r => {
+        const dir = r.dir;
+        const url = `/reports/${encodeURIComponent(dir)}/report.html`;
+        const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '報告';
+        const activeCls = state.activeReportDir === dir ? ' active' : '';
+        return `<div class="sidebar-report-row${activeCls}" onclick="openReportInViewer(${JSON.stringify(dir).replace(/"/g, '&quot;')})">
+          <div class="sidebar-report-main">
+            <div class="sidebar-report-ts">${esc(dir)}</div>
+            <div class="sidebar-report-meta">${esc(hostsStr)} · 高風險 ${r.high_fixable ?? 0}</div>
+          </div>
+          <a class="icon-link-btn" href="${url}" target="_blank" rel="noopener" title="在新視窗開啟（可並排比較）" onclick="event.stopPropagation()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </a>
+        </div>`;
+      }).join('');
+    }
+
+    function openReportInViewer(dir) {
+      state.activeReportDir = dir;
+      switchView('reports');
+      const url = `/reports/${encodeURIComponent(dir)}/report.html`;
+      document.getElementById('viewerTitle').textContent = dir;
+      document.getElementById('viewerExternalLink').href = url;
+      document.getElementById('reportViewerFrame').src = url;
+      document.getElementById('reportViewerPanel').classList.add('open');
+      renderSidebarReports();
+      document.getElementById('reportViewerPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function openLatestReport() {
+      if (state.reports.length) {
+        openReportInViewer(state.reports[0].dir);
+      }
+    }
+
+    function closeReportViewer() {
+      state.activeReportDir = null;
+      document.getElementById('reportViewerPanel').classList.remove('open');
+      document.getElementById('reportViewerFrame').src = 'about:blank';
+      renderSidebarReports();
+    }
+
+    // Exceptions
+    async function loadExceptions() {
+      const res = await api('/api/exceptions');
+      state.exceptions = res.exceptions || [];
+      const tbody = document.getElementById('exceptionsTableBody');
+      if (!state.exceptions.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-muted">目前沒有設定任何例外規則。</td></tr>';
+        return;
+      }
+      tbody.innerHTML = state.exceptions.map((e, idx) => `<tr>
+        <td class="mono"><strong>${esc(e.id || e.cve || '')}</strong></td>
+        <td class="mono small">${esc(e.target || '*')}</td>
+        <td class="mono small">${esc(e.package || '*')}</td>
+        <td class="mono small">${esc(e.expires || '—')}</td>
+        <td class="small">${esc(e.reason || '—')}</td>
+        <td><button class="p-button p-button--sm p-button--danger" type="button" onclick="deleteException(${idx})">刪除</button></td>
+      </tr>`).join('');
+    }
+
+    async function submitException(ev) {
+      ev.preventDefault();
+      const payload = {
+        id: document.getElementById('excId').value.trim(),
+        target: document.getElementById('excTarget').value.trim() || '*',
+        package: document.getElementById('excPackage').value.trim() || '*',
+        expires: document.getElementById('excExpires').value.trim(),
+        reason: document.getElementById('excReason').value.trim(),
+      };
+      try {
+        await api('/api/exceptions', { method: 'POST', body: JSON.stringify(payload) });
+        document.getElementById('excId').value = '';
+        document.getElementById('excReason').value = '';
+        document.getElementById('excExpires').value = '';
+        showToast('已新增例外紀錄', 'ok');
+        await loadExceptions();
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    async function deleteException(idx) {
+      try {
+        await api(`/api/exceptions/${idx}`, { method: 'DELETE' });
+        showToast('已刪除例外紀錄', 'ok');
+        await loadExceptions();
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    }
+
+    // Safe Clean
+    function confirmClean(target, label) {
+      state.cleanTargetPending = target;
+      document.getElementById('cleanModalMsg').innerHTML = `確定要清空 <strong>${esc(label)}</strong> 內的全部檔案嗎？`;
+      document.getElementById('cleanModalBackdrop').classList.add('open');
+    }
+
+    function closeCleanModal() {
+      state.cleanTargetPending = null;
+      document.getElementById('cleanModalBackdrop').classList.remove('open');
+    }
+
+    document.getElementById('cleanConfirmBtn').addEventListener('click', async () => {
+      const target = state.cleanTargetPending;
+      closeCleanModal();
+      if (!target) return;
+      try {
+        const res = await api('/api/clean', { method: 'POST', body: JSON.stringify({ target }) });
+        attachJob(res.job.id, true);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
+    });
+
+    // Live Job Log Drawer
+    function toggleLogDrawer(forceState = null) {
+      const drawer = document.getElementById('logDrawer');
+      const open = forceState !== null ? forceState : !drawer.classList.contains('open');
+      drawer.classList.toggle('open', open);
+      document.getElementById('drawerChevron').textContent = open ? '▾' : '▴';
+    }
+    document.getElementById('logToggleTopBtn').addEventListener('click', () => toggleLogDrawer());
+
+    function attachJob(jobId, openDrawer = true) {
+      state.activeJobId = jobId;
+      state.lastPolledJobStatus = 'running';
+      if (openDrawer) toggleLogDrawer(true);
+      if (state.pollTimer) clearInterval(state.pollTimer);
+      pollActiveJob();
+      state.pollTimer = setInterval(pollActiveJob, 1500);
+    }
+
+    async function pollActiveJob() {
+      if (!state.activeJobId) return;
+      try {
+        const res = await api(`/api/jobs/${encodeURIComponent(state.activeJobId)}`);
+        const job = res.job;
+        if (!job) return;
+
+        const running = job.status === 'running';
+        document.getElementById('topPulseDot').classList.toggle('running', running);
+        document.getElementById('drawerPulseDot').classList.toggle('running', running);
+        document.getElementById('topJobLabel').textContent = running ? '任務執行中' : '任務日誌';
+        document.getElementById('drawerTitle').textContent = job.title || job.kind;
+        document.getElementById('drawerTimeInfo').textContent = `${(job.duration_ms / 1000).toFixed(1)}s`;
+
+        const badge = document.getElementById('drawerStatusBadge');
+        if (job.status === 'running') {
+          badge.className = 'p-badge p-badge--warning';
+          badge.textContent = '執行中';
+        } else if (job.status === 'succeeded') {
+          badge.className = 'p-badge p-badge--success';
+          badge.textContent = '完成';
+        } else {
+          badge.className = 'p-badge p-badge--danger';
+          badge.textContent = `失敗 (exit ${job.returncode})`;
+        }
+
+        const pre = document.getElementById('drawerLogPre');
+        const atBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 30;
+        pre.textContent = (job.logs && job.logs.length) ? job.logs.join('\n') : '等待輸出...';
+        if (atBottom || running) {
+          pre.scrollTop = pre.scrollHeight;
+        }
+
+        const actionsBox = document.getElementById('drawerJobActions');
+        actionsBox.style.display = 'none';
+        actionsBox.innerHTML = '';
+
+        if (!running) {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+
+          if (state.lastPolledJobStatus === 'running') {
+            state.lastPolledJobStatus = job.status;
+            if (job.kind === 'hosts-test' && job.result) {
+              renderSshTestResults(job.result);
+            }
+            if (job.result && job.result.report_name) {
+              const rname = job.result.report_name;
+              actionsBox.style.display = 'flex';
+              const btn = document.createElement('button');
+              btn.className = 'p-button p-button--sm p-button--positive';
+              btn.type = 'button';
+              btn.textContent = `開啟新報告 (${rname})`;
+              btn.onclick = () => openReportInViewer(rname);
+              const lnk = document.createElement('a');
+              lnk.className = 'p-button p-button--sm';
+              lnk.href = `/reports/${encodeURIComponent(rname)}/report.html`;
+              lnk.target = '_blank';
+              lnk.rel = 'noopener';
+              lnk.textContent = '另開新視窗 ↗';
+              actionsBox.appendChild(btn);
+              actionsBox.appendChild(lnk);
+            }
+            showToast(`${job.title}：${job.status === 'succeeded' ? '已完成' : '執行未成功'}`, job.status === 'succeeded' ? 'ok' : 'err');
+            await refreshAll();
+          }
+        }
+      } catch (e) {
+        if (state.pollTimer) {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+        }
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        await Promise.all([
+          loadStatus(),
+          loadReports(),
+          loadHosts(),
+          loadExceptions(),
+          loadBrowseTargets(),
+        ]);
+      } catch (e) {
+        if (!String(e.message).includes('Token')) {
+          showToast(e.message, 'err');
+        }
+      }
+    }
+
+    (async function boot() {
+      initSidebar();
+      const ok = await checkAuthStatus();
+      if (ok) {
+        await refreshAll();
+      }
+    })();
+  </script>
+</body>
+</html>
