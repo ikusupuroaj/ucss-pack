@@ -1,6 +1,6 @@
-# ucss-pack (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.2.0 (Ubuntu Multi-Scanner Pack)
 
-A lightweight, **zero-Docker, zero-system-pollution, fully interactive** wrapper that runs **Trivy**, **Syft + Grype**, and **OSV-Scanner** together, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **4-layer decision-maker HTML report** with **Day 2 Diff & exception tracking**.
+A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` with plain-text fallback) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, normalizes their findings, collects **generic runtime kernel evidence**, and produces a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, inline diff, and exception tracking**.
 
 > **Zero hardcoding**: The tool never hardcodes specific CVE IDs or kernel module names. It collects generic runtime state (`uname -r`, reboot-required status, full `lsmod`, Livepatch status, OS EOL) so it stays useful for future vulnerabilities.
 
