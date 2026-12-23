@@ -69,7 +69,7 @@ PY
 }
 
 tui_msg() {
-  local title="$1" text="$2" h="${3:-0}" w="${4:-76}"
+  local title="$1" text="$2" h="${3:-0}" w="${4:-76}" ok_btn="${5:-}"
   if [ -n "$TUI" ]; then
     local rendered vis_lines calc_h
     printf -v rendered '%b' "$text"
@@ -78,6 +78,13 @@ tui_msg() {
       h="$calc_h"
     fi
     local -a opts=(--title "$title")
+    if [ -n "$ok_btn" ]; then
+      if [ "$TUI" = "dialog" ]; then
+        opts+=(--ok-label "$ok_btn")
+      else
+        opts+=(--ok-button "$ok_btn")
+      fi
+    fi
     if [ "$((vis_lines + 6))" -gt "$h" ]; then
       opts+=(--scrolltext)
     fi
@@ -480,8 +487,8 @@ menu_update_tools() {
     selected="$("$TUI" --title "安裝／更新掃描工具（空白鍵勾選）" --checklist \
       "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 17 84 4 \
       "trivy" "Trivy（${tv}）：OS／容器／lockfile 快掃（DB 約 1.9G）" ON \
-      "grype" "Syft ${sv}+Grype ${gv}：SBOM、EPSS/Risk（DB 約 4.1G）" OFF \
-      "osv"   "OSV-Scanner（${ov}）：Python/Node 相依（約 253M）" OFF \
+      "grype" "Syft ${sv}+Grype ${gv}：SBOM、EPSS/Risk（DB 約 4.1G）" ON \
+      "osv"   "OSV-Scanner（${ov}）：Python/Node 相依（約 253M）" ON \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$selected" ] || return 0
     local logf
@@ -769,15 +776,15 @@ menu_preview() {
   if [ "$has_console" = true ]; then
     local bsel=""
     if [ -n "$TUI" ]; then
-      bsel="$("$TUI" --title "選擇監聽位址（Bind Address）" --menu "預設僅綁定本機 127.0.0.1（最安全）；若需區網直連請改選 0.0.0.0：" 14 76 2 \
+      bsel="$("$TUI" --title "選擇監聽位址（Bind Address）" --menu "預設僅綁定本機 127.0.0.1（最安全）；若需區網直連或透過宿主機 ssh -L 轉發請選 0.0.0.0：" 15 80 2 \
         "1" "127.0.0.1（預設，本機／SSH 轉發，免登入 Token）" \
-        "2" "0.0.0.0（區網／遠端直連，自動生成一次性 Token）" \
+        "2" "0.0.0.0（區網直連／LXD VM 經宿主機 ssh -L 轉發請選此項）" \
         3>&1 1>&2 2>&3 || true)"
       [ -n "$bsel" ] || return 0
     else
       echo "監聽位址選項："
       echo "  1) 127.0.0.1（預設，本機／SSH 轉發，免登入 Token）"
-      echo "  2) 0.0.0.0（區網／遠端直連，自動生成一次性 Token）"
+      echo "  2) 0.0.0.0（區網直連／LXD VM 經宿主機 ssh -L 轉發請選此項）"
       read -r -p "請選擇 [1-2，預設 1]: " bsel
       bsel="${bsel:-1}"
     fi
@@ -832,7 +839,7 @@ menu_preview() {
         local access_tok
         access_tok="$(awk -F= '/^ACCESS_TOKEN=/{print $2; exit}' "$console_log" 2>/dev/null || true)"
         [ -n "$access_tok" ] || access_tok="（請查看啟動日誌）"
-        msg="狀態：Web Console 管理介面運行中（對外綁定 0.0.0.0）\n網址：http://${ip}:${PREVIEW_PORT}/\n一次性存取 Token：${access_tok}\n\n若無法從區網連線，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
+        msg="狀態：Web Console 管理介面運行中（對外綁定 0.0.0.0）\n區網網址：http://${ip}:${PREVIEW_PORT}/\n一次性存取 Token：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
       else
         msg="狀態：Web Console 管理介面運行中（僅限本機 127.0.0.1）\n埠號：${PREVIEW_PORT}\n\n若從本機電腦透過 SSH 轉發，請執行：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
       fi
@@ -849,7 +856,7 @@ menu_preview() {
     trap cleanup_preview EXIT INT TERM
     local rendered
     printf -v rendered '%b' "$msg"
-    "$TUI" --title "網頁預覽／管理介面運行中" --ok-button "停止服務並返回" --msgbox -- "$rendered" 22 78 || true
+    "$TUI" --title "網頁預覽／管理介面運行中" --ok-button "停止服務並返回" --msgbox -- "$rendered" 24 80 || true
     cleanup_preview
     trap - EXIT INT TERM
   else
@@ -857,6 +864,7 @@ menu_preview() {
       if [ "$bind_addr" = "0.0.0.0" ]; then
         printf "\n[Web Console 管理介面（0.0.0.0:%s，按 Ctrl+C 停止）]\n" "$PREVIEW_PORT"
         printf "區網網址：http://%s:%s/\n" "$ip" "$PREVIEW_PORT"
+        printf "SSH 轉發指令：ssh -L %s:%s:%s <USER>@<HOST>\n瀏覽器開啟：http://127.0.0.1:%s/\n" "$PREVIEW_PORT" "$ip" "$PREVIEW_PORT" "$PREVIEW_PORT"
         printf "防火牆放行提醒：sudo ufw allow %s/tcp\n（結束後移除：sudo ufw delete allow %s/tcp）\n\n" "$PREVIEW_PORT" "$PREVIEW_PORT"
       else
         printf "\n[Web Console 管理介面（127.0.0.1:%s，按 Ctrl+C 停止）]\n" "$PREVIEW_PORT"
@@ -868,6 +876,73 @@ menu_preview() {
       python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" || true
     fi
   fi
+}
+
+SELECTED_HOSTS_CSV=""
+select_hosts_checklist() {
+  local title="$1"
+  SELECTED_HOSTS_CSV=""
+  local list_json=""
+  list_json="$(python3 "${PACK_DIR}/collector.py" list --json 2>/dev/null || true)"
+  local items_tsv=""
+  items_tsv="$(python3 - "$list_json" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    data = {}
+hosts = data.get("hosts") or []
+for h in hosts:
+    alias = str(h.get("alias") or "").strip()
+    if not alias:
+        continue
+    enabled = h.get("enabled", True)
+    port = h.get("port", 22)
+    if h.get("ssh_config_host"):
+        target = f"{h['ssh_config_host']}:{port}"
+    else:
+        user = h.get("user") or ""
+        host = h.get("host") or ""
+        target = f"{user}@{host}:{port}".lstrip("@")
+    jp = f" [via {h['proxy_jump']}]" if h.get("proxy_jump") else ""
+    tag_note = "" if enabled else " [停用]"
+    desc = f"{target}{jp}{tag_note}"
+    st = "ON" if enabled else "OFF"
+    print(f"{alias}\t{desc}\t{st}")
+PY
+)"
+  if [ -z "$items_tsv" ]; then
+    tui_msg "尚未新增主機" "目前主機清單為空，請先選擇「2) 新增主機」。"
+    return 1
+  fi
+  local -a chk_args=()
+  local a d s
+  while IFS=$'\t' read -r a d s; do
+    [ -n "$a" ] || continue
+    chk_args+=("$a" "$d" "$s")
+  done <<< "$items_tsv"
+
+  local raw_sel="" rc=0
+  raw_sel="$("$TUI" --title "$title" --checklist \
+    "空白鍵勾選／取消，直接按 Enter 即全部執行：" 20 80 10 \
+    "${chk_args[@]}" 3>&1 1>&2 2>&3)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return 1
+  fi
+  SELECTED_HOSTS_CSV="$(python3 - "$raw_sel" <<'PY'
+import shlex, sys
+try:
+    tokens = shlex.split(sys.argv[1])
+except Exception:
+    tokens = sys.argv[1].replace('"', '').split()
+print(",".join(t for t in tokens if t))
+PY
+)"
+  if [ -z "$SELECTED_HOSTS_CSV" ]; then
+    tui_msg "未勾選任何主機" "未勾選任何主機，已返回清單。"
+    return 1
+  fi
+  return 0
 }
 
 menu_inventory() {
@@ -945,16 +1020,28 @@ menu_inventory() {
         fi
         ;;
       4)
-        local thosts test_args=() test_out=""
-        thosts="$(tui_input "測試 SSH 連線" "指定主機別名（逗號分隔；留空代表全部啟用主機）：" "")"
-        [ -n "$thosts" ] && test_args+=(--hosts "$thosts")
+        local test_args=() test_out=""
+        if [ -n "$TUI" ]; then
+          select_hosts_checklist "測試 SSH 連線" || continue
+          test_args+=(--hosts "$SELECTED_HOSTS_CSV")
+        else
+          local thosts=""
+          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" thosts
+          [ -n "$thosts" ] && test_args+=(--hosts "$thosts")
+        fi
         test_out="$(python3 "${PACK_DIR}/collector.py" test "${test_args[@]}" 2>&1 || true)"
         tui_msg "SSH 連線測試結果" "$test_out"
         ;;
       5)
-        local chosts col_args=(--json) col_json="" col_rc=0
-        chosts="$(tui_input "執行 SSH 唯讀採集" "指定主機別名（逗號分隔；留空代表全部啟用主機）：" "")"
-        [ -n "$chosts" ] && col_args+=(--hosts "$chosts")
+        local col_args=(--json) col_json="" col_rc=0
+        if [ -n "$TUI" ]; then
+          select_hosts_checklist "執行 SSH 唯讀採集" || continue
+          col_args+=(--hosts "$SELECTED_HOSTS_CSV")
+        else
+          local chosts=""
+          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" chosts
+          [ -n "$chosts" ] && col_args+=(--hosts "$chosts")
+        fi
         col_json="$(python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}" 2>&1)" || col_rc=$?
         local parsed_info="" out_dir="" ok_cnt=0
         parsed_info="$(python3 - "$col_json" <<'PY'
@@ -983,7 +1070,7 @@ PY
         ok_cnt="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $2}')"
         out_dir="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $3}')"
         if [ "${ok_cnt:-0}" -gt 0 ] 2>/dev/null && [ -n "$out_dir" ]; then
-          if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n是否立即掃描這次採集的目錄（${out_dir}）？" "立即掃描" "返回清單"; then
+          if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n採集目錄：\n  ${out_dir}\n\n是否立即掃描這次採集的結果？" "立即掃描" "返回清單"; then
             local avail_eng=""
             avail_eng="$(filter_installed_engines "trivy grype osv")"
             if [ -n "$TUI" ]; then
@@ -1199,7 +1286,7 @@ menu_clean() {
 
 show_welcome() {
   local info="歡迎使用 ucss-pack v${VERSION}（安裝路徑：${PACK_DIR}）\n\n【免責宣告】\n• 本工具為社群整合腳本，非 Canonical 官方認證或背書產品。\n• 僅作唯讀弱點盤點與輔助參考，不會自動修補、重開機或卸載核心模組。\n• 掃描結果受漏洞資料庫更新時間影響，重要決策請搭配官方安全公告複核。\n\n【工具說明與官方連結】\nCanonical 公告：\n  https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program\n\n• Trivy（OS／容器／相依檔快掃，DB 約 1.9G）：\n  https://trivy.dev/  |  https://github.com/aquasecurity/trivy\n• Syft + Grype（標準 SBOM、EPSS/Risk、OpenVEX，DB 約 4.1G）：\n  https://github.com/anchore/syft  |  https://github.com/anchore/grype\n• OSV-Scanner（Python／Node 相依與修復建議，約 253M）：\n  https://google.github.io/osv-scanner/  |  https://github.com/google/osv-scanner"
-  tui_msg "免責宣告與工具說明" "$info" 24 82
+  tui_msg "免責宣告與工具說明" "$info" 24 82 "進入主選單"
 }
 
 main_menu() {
@@ -1208,7 +1295,13 @@ main_menu() {
     local choice="" ver_line=""
     ver_line="$(tool_versions_summary)"
     if [ -n "$TUI" ]; then
-      choice="$("$TUI" --title "ucss-pack v${VERSION}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 20 78 8 \
+      local -a menu_opts=(--title "ucss-pack v${VERSION}")
+      if [ "$TUI" = "dialog" ]; then
+        menu_opts+=(--cancel-label "離開")
+      else
+        menu_opts+=(--cancel-button "離開")
+      fi
+      choice="$("$TUI" "${menu_opts[@]}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 20 78 8 \
         "1" "安裝／更新掃描工具與 ucss-pack" \
         "2" "被掃描機器清單與 SSH 唯讀採集" \
         "3" "開始掃描（瀏覽選取資料夾或 .tar）" \
@@ -1217,7 +1310,7 @@ main_menu() {
         "6" "管理例外／風險接受清單" \
         "7" "清除暫存、報告或快取" \
         "0" "離開" \
-        3>&1 1>&2 2>&3 || echo "0")"
+        3>&1 1>&2 2>&3)" || choice="0"
     else
       echo ""
       echo "=== ucss-pack v${VERSION}（${PACK_DIR}）==="
@@ -1236,7 +1329,7 @@ main_menu() {
       5) menu_preview ;;
       6) menu_exceptions ;;
       7) menu_clean ;;
-      0) echo "Bye!"; exit 0 ;;
+      0|"") echo "Bye!"; exit 0 ;;
       *) ;;
     esac
   done

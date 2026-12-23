@@ -43,6 +43,7 @@ VALID_ENGINES = ("trivy", "grype", "osv")
 VALID_CLEAN_TARGETS = ("work", "reports", "cache")
 WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
 COOKIE_NAME = "ucss_token"
+SAFE_TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 MAX_LOG_LINES = 500
 MAX_JOB_HISTORY = 30
 
@@ -73,6 +74,12 @@ def _extra_content_type(path: Path) -> str:
         ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".ico": "image/x-icon",
         ".txt": "text/plain; charset=utf-8",
         ".log": "text/plain; charset=utf-8",
     }
@@ -294,7 +301,7 @@ class ConsoleContext:
             self.auto_generated_token = False
         elif not self.loopback:
             self.auth_required = True
-            self.token = secrets.token_urlsafe(24)
+            self.token = "".join(secrets.choice(SAFE_TOKEN_ALPHABET) for _ in range(6))
             self.auto_generated_token = True
         else:
             self.auth_required = False
@@ -324,6 +331,20 @@ class ConsoleContext:
         if candidate.is_file():
             return candidate
         return self.pack_dir / "web" / "index.html"
+
+    @property
+    def guide_html(self) -> Path:
+        candidate = self.root_dir / "web" / "guide.html"
+        if candidate.is_file():
+            return candidate
+        return self.pack_dir / "web" / "guide.html"
+
+    @property
+    def assets_dir(self) -> Path:
+        candidate = (self.root_dir / "web" / "assets").resolve()
+        if candidate.is_dir():
+            return candidate
+        return (self.pack_dir / "web" / "assets").resolve()
 
     @property
     def reports_dir(self) -> Path:
@@ -367,9 +388,11 @@ class ConsoleContext:
     def verify_token(self, candidate: str) -> bool:
         if not self.auth_required:
             return True
-        if not candidate:
+        norm_cand = (candidate or "").strip().lower()
+        norm_tok = self.token.strip().lower()
+        if not norm_cand or not norm_tok:
             return False
-        return hmac.compare_digest(candidate.encode("utf-8"), self.token.encode("utf-8"))
+        return hmac.compare_digest(norm_cand.encode("utf-8"), norm_tok.encode("utf-8"))
 
     @staticmethod
     def _atomic_write_json(target: Path, payload: dict) -> None:
@@ -697,6 +720,26 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, idx.read_bytes(), "text/html; charset=utf-8")
             return
 
+        if path in ("/guide", "/guide.html"):
+            guide = self.ctx.guide_html
+            if not guide.is_file():
+                msg = (
+                    "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='UTF-8'>"
+                    "<title>使用教學尚未建置</title></head>"
+                    "<body style='font-family:sans-serif;padding:2rem;color:#333;'>"
+                    "<h1>使用教學頁面（web/guide.html）尚未建立</h1>"
+                    "<p>此路由已預留，待放置 <code>web/guide.html</code> 後即可顯示。</p>"
+                    "</body></html>"
+                ).encode("utf-8")
+                self._send_bytes(HTTPStatus.NOT_FOUND, msg, "text/html; charset=utf-8")
+                return
+            self._send_bytes(HTTPStatus.OK, guide.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path.startswith("/assets/"):
+            self._serve_asset_file(path[len("/assets/"):])
+            return
+
         if path == "/health":
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
@@ -842,6 +885,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
+
+    def _serve_asset_file(self, raw_rel: str) -> None:
+        rel = unquote(raw_rel)
+        assets_dir = self.ctx.assets_dir
+        if not assets_dir.is_dir():
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Assets directory not found", "text/plain; charset=utf-8")
+            return
+        try:
+            target = self.ctx.resolve_safe_subpath(assets_dir, rel, allow_base=False)
+        except ValueError as exc:
+            self._send_bytes(HTTPStatus.FORBIDDEN, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        if not target.is_file():
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8")
+            return
+        ctype = _extra_content_type(target)
+        try:
+            data = target.read_bytes()
+        except OSError as exc:
+            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        self._send_bytes(HTTPStatus.OK, data, ctype)
 
     def _serve_report_file(self, raw_rel: str) -> None:
         rel = unquote(raw_rel)

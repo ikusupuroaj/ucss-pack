@@ -1,0 +1,1449 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ucss-pack 新手使用教學</title>
+  <style>
+    :root {
+      /* Canonical 品牌色彩 */
+      --canonical-orange: #E95420;
+      --canonical-orange-hover: #C74415;
+      --canonical-aubergine: #772953;
+      --canonical-aubergine-dark: #2C001E;
+      --canonical-aubergine-mid: #5E2750;
+
+      /* 灰階與背景 */
+      --canonical-black: #111111;
+      --canonical-text: #333333;
+      --canonical-text-muted: #666666;
+      --canonical-border: #D9D9D9;
+      --canonical-border-light: #E5E5E5;
+      --canonical-bg-paper: #F7F7F7;
+      --canonical-bg-white: #FFFFFF;
+
+      /* 狀態語意色 */
+      --canonical-success: #38B44A;
+      --canonical-warning: #EFB700;
+      --canonical-danger: #C7162B;
+      --canonical-info: #0066CC;
+
+      /* 雙軌容錯無版權字體棧（零外部 CDN，完全離線可用） */
+      --font-main: 'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang TC', 'Microsoft JhengHei', 'Helvetica Neue', Arial, sans-serif;
+      --font-mono: 'Ubuntu Mono', 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', 'Courier New', monospace;
+
+      --topbar-h: 64px;
+      --footer-h: 68px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font-main);
+      color: var(--canonical-text);
+      background: var(--canonical-bg-paper);
+      line-height: 1.65;
+      font-size: 15.5px;
+      -webkit-font-smoothing: antialiased;
+      padding-top: var(--topbar-h);
+      padding-bottom: calc(var(--footer-h) + 24px);
+    }
+
+    code, pre, .mono { font-family: var(--font-mono); }
+    code {
+      background: var(--canonical-bg-paper);
+      border: 1px solid var(--canonical-border-light);
+      padding: 0.1rem 0.38rem;
+      border-radius: 3px;
+      font-size: 0.86em;
+      color: var(--canonical-aubergine);
+    }
+
+    /* Fixed Top Header */
+    .guide-topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: var(--topbar-h);
+      background: var(--canonical-aubergine-dark);
+      color: #FFFFFF;
+      border-bottom: 2px solid var(--canonical-orange);
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0 1.25rem;
+    }
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-width: 0;
+    }
+    .topbar-brand h1 {
+      font-size: 1.05rem;
+      font-weight: 500;
+      color: #FFFFFF;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-tag {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.15rem 0.45rem;
+      border-radius: 3px;
+      background: var(--canonical-aubergine);
+      color: #FFFFFF;
+      border: 1px solid rgba(255,255,255,0.22);
+      white-space: nowrap;
+    }
+    .topbar-progress-wrap {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex: 1;
+      max-width: 340px;
+    }
+    .progress-track {
+      flex: 1;
+      height: 8px;
+      background: rgba(255,255,255,0.18);
+      border-radius: 999px;
+      overflow: hidden;
+      min-width: 90px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 12.5%;
+      background: var(--canonical-orange);
+      transition: width 0.22s ease;
+    }
+    .progress-text {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: #F2F2F2;
+      white-space: nowrap;
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+    .top-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.38rem 0.8rem;
+      font-family: var(--font-main);
+      font-size: 0.83rem;
+      font-weight: 500;
+      color: #FFFFFF;
+      background: rgba(255,255,255,0.1);
+      border: 1px solid rgba(255,255,255,0.28);
+      border-radius: 3px;
+      cursor: pointer;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .top-btn:hover {
+      background: rgba(255,255,255,0.2);
+      color: #FFFFFF;
+    }
+    .top-btn--primary {
+      background: var(--canonical-orange);
+      border-color: var(--canonical-orange);
+    }
+    .top-btn--primary:hover {
+      background: var(--canonical-orange-hover);
+      border-color: var(--canonical-orange-hover);
+    }
+
+    /* Horizontal Step Navigation Strip */
+    .step-nav-bar {
+      background: var(--canonical-bg-white);
+      border-bottom: 1px solid var(--canonical-border);
+      padding: 0.65rem 1.25rem;
+    }
+    .step-nav-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: flex;
+      gap: 0.45rem;
+      overflow-x: auto;
+      padding-bottom: 0.15rem;
+    }
+    .step-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.4rem 0.72rem;
+      border-radius: 3px;
+      border: 1px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text);
+      font-family: var(--font-main);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .step-pill:hover {
+      background: var(--canonical-bg-paper);
+      border-color: var(--canonical-black);
+    }
+    .step-pill .step-num {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.08rem 0.35rem;
+      border-radius: 2px;
+      background: var(--canonical-bg-paper);
+      color: var(--canonical-text-muted);
+    }
+    .step-pill.visited .step-num {
+      background: #E7F7E9;
+      color: #0E8420;
+    }
+    .step-pill.active {
+      background: #FFF3EE;
+      border-color: var(--canonical-orange);
+      color: var(--canonical-orange);
+      font-weight: 700;
+    }
+    .step-pill.active .step-num {
+      background: var(--canonical-orange);
+      color: #FFFFFF;
+    }
+
+    /* Main Container */
+    .guide-main {
+      max-width: 1040px;
+      margin: 1.5rem auto 0;
+      padding: 0 1.25rem;
+    }
+
+    .step-page {
+      display: none;
+    }
+    .step-page.active {
+      display: block;
+    }
+
+    .step-hero {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-top: 4px solid var(--canonical-orange);
+      border-radius: 3px;
+      padding: 1.4rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    .step-eyebrow {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--canonical-aubergine);
+      background: #F4EAF0;
+      padding: 0.16rem 0.5rem;
+      border-radius: 3px;
+      margin-bottom: 0.55rem;
+    }
+    .step-hero h2 {
+      font-size: 1.55rem;
+      font-weight: 500;
+      color: var(--canonical-black);
+      line-height: 1.3;
+      margin-bottom: 0.5rem;
+    }
+    .step-lead {
+      font-size: 1rem;
+      color: var(--canonical-text);
+    }
+
+    /* Cards & Grids */
+    .p-card {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      padding: 1.25rem 1.4rem;
+      margin-bottom: 1.15rem;
+    }
+    .p-card--aubergine { border-top: 3px solid var(--canonical-aubergine); }
+    .p-card--highlight { border-top: 3px solid var(--canonical-orange); }
+    .p-card h3 {
+      font-size: 1.12rem;
+      font-weight: 500;
+      color: var(--canonical-black);
+      margin-bottom: 0.65rem;
+    }
+    .p-card p + p { margin-top: 0.75rem; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.15rem;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.15rem;
+    }
+    @media (max-width: 820px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .topbar-progress-wrap { display: none; }
+    }
+
+    .mini-box {
+      background: var(--canonical-bg-paper);
+      border: 1px solid var(--canonical-border-light);
+      border-radius: 3px;
+      padding: 0.95rem 1rem;
+    }
+    .mini-box strong {
+      display: block;
+      color: var(--canonical-black);
+      margin-bottom: 0.3rem;
+      font-size: 0.96rem;
+    }
+    .mini-box p {
+      font-size: 0.9rem;
+      color: var(--canonical-text);
+      margin: 0;
+    }
+
+    /* Callouts & Reminders */
+    .tip-box {
+      background: #FFF8F5;
+      border: 1px solid #F4C3B2;
+      border-left: 4px solid var(--canonical-orange);
+      border-radius: 3px;
+      padding: 0.95rem 1.15rem;
+      margin-bottom: 1.15rem;
+      font-size: 0.94rem;
+    }
+    .tip-box-title {
+      font-weight: 700;
+      color: var(--canonical-orange-hover);
+      margin-bottom: 0.28rem;
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .info-box {
+      background: #F4F9FE;
+      border: 1px solid #C6DDF5;
+      border-left: 4px solid var(--canonical-info);
+      border-radius: 3px;
+      padding: 0.95rem 1.15rem;
+      margin-bottom: 1.15rem;
+      font-size: 0.94rem;
+    }
+    .warn-box {
+      background: #FFFCF2;
+      border: 1px solid #EED68A;
+      border-left: 4px solid var(--canonical-warning);
+      border-radius: 3px;
+      padding: 0.95rem 1.15rem;
+      margin-bottom: 1.15rem;
+      font-size: 0.94rem;
+    }
+
+    /* Lists */
+    .clean-list {
+      padding-left: 1.35rem;
+      line-height: 1.7;
+    }
+    .clean-list li + li { margin-top: 0.4rem; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin-top: 0.65rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.62rem 0.75rem;
+      border-bottom: 1px solid var(--canonical-border-light);
+      vertical-align: top;
+    }
+    th {
+      background: var(--canonical-bg-paper);
+      color: var(--canonical-black);
+      font-weight: 700;
+      border-bottom: 1px solid var(--canonical-border);
+      white-space: nowrap;
+    }
+
+    /* Badges */
+    .p-badge {
+      display: inline-block;
+      padding: 0.14rem 0.5rem;
+      font-size: 0.75rem;
+      font-weight: 700;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+    .p-badge--success { background: #E7F7E9; color: #0E8420; border: 1px solid var(--canonical-success); }
+    .p-badge--warning { background: #FFF8E1; color: #8F6B00; border: 1px solid var(--canonical-warning); }
+    .p-badge--danger  { background: #FDF0F0; color: #900; border: 1px solid var(--canonical-danger); }
+    .p-badge--info    { background: #EBF4FD; color: #004E9E; border: 1px solid var(--canonical-info); }
+
+    /* Clickable Figures & Screenshots */
+    .shot-figure {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      padding: 0.85rem;
+      margin-bottom: 1.15rem;
+    }
+    .shot-trigger {
+      display: block;
+      width: 100%;
+      border: 1px solid var(--canonical-border-light);
+      border-radius: 3px;
+      background: var(--canonical-bg-paper);
+      padding: 0;
+      cursor: zoom-in;
+      overflow: hidden;
+      position: relative;
+      text-align: left;
+    }
+    .shot-trigger img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .shot-zoom-badge {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      background: rgba(44, 0, 30, 0.88);
+      color: #FFFFFF;
+      font-size: 0.76rem;
+      font-weight: 500;
+      padding: 0.28rem 0.65rem;
+      border-radius: 3px;
+      border: 1px solid rgba(255,255,255,0.25);
+      pointer-events: none;
+    }
+    .shot-trigger:hover .shot-zoom-badge {
+      background: var(--canonical-orange);
+    }
+    .shot-caption {
+      font-size: 0.85rem;
+      color: var(--canonical-text-muted);
+      margin-top: 0.55rem;
+    }
+
+    /* IT Ask Templates */
+    .ask-card {
+      background: var(--canonical-bg-paper);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      padding: 0.8rem 1rem;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.65rem;
+    }
+    .ask-text {
+      font-size: 0.92rem;
+      color: var(--canonical-black);
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 0.3rem 0.68rem;
+      font-family: var(--font-main);
+      font-size: 0.78rem;
+      font-weight: 500;
+      border: 1px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .copy-btn:hover {
+      border-color: var(--canonical-orange);
+      color: var(--canonical-orange);
+    }
+
+    /* Error Translation Rows */
+    .err-block {
+      border: 1px solid var(--canonical-border);
+      border-left: 4px solid var(--canonical-danger);
+      border-radius: 3px;
+      padding: 0.95rem 1.1rem;
+      margin-bottom: 0.85rem;
+      background: var(--canonical-bg-white);
+    }
+    .err-code {
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--canonical-danger);
+      margin-bottom: 0.35rem;
+    }
+
+    /* Terminal Preview Snippet */
+    .term-mock {
+      background: var(--canonical-black);
+      color: #F0F0F0;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      line-height: 1.5;
+      padding: 0.9rem 1.1rem;
+      border-radius: 3px;
+      border-left: 3px solid var(--canonical-orange);
+      overflow-x: auto;
+      margin-top: 0.65rem;
+    }
+
+    /* FAQ */
+    .faq-item {
+      border-bottom: 1px solid var(--canonical-border-light);
+      padding: 0.85rem 0;
+    }
+    .faq-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .faq-q {
+      font-weight: 700;
+      color: var(--canonical-black);
+      margin-bottom: 0.3rem;
+    }
+    .faq-a {
+      color: var(--canonical-text);
+      font-size: 0.94rem;
+    }
+
+    /* Fixed Bottom Navigation Bar */
+    .guide-footer {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: var(--footer-h);
+      background: var(--canonical-bg-white);
+      border-top: 1px solid var(--canonical-border);
+      z-index: 95;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 1.25rem;
+    }
+    .guide-footer-inner {
+      width: 100%;
+      max-width: 1040px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .footer-hint {
+      font-size: 0.82rem;
+      color: var(--canonical-text-muted);
+    }
+    @media (max-width: 680px) {
+      .footer-hint { display: none; }
+    }
+
+    .p-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      padding: 0.5rem 1.15rem;
+      font-family: var(--font-main);
+      font-size: 0.92rem;
+      font-weight: 500;
+      border-radius: 3px;
+      cursor: pointer;
+      border: 1px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .p-button:hover:not(:disabled) {
+      background: var(--canonical-bg-paper);
+      border-color: var(--canonical-black);
+      color: var(--canonical-black);
+    }
+    .p-button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .p-button--positive {
+      background: var(--canonical-orange);
+      border-color: var(--canonical-orange);
+      color: #FFFFFF;
+    }
+    .p-button--positive:hover:not(:disabled) {
+      background: var(--canonical-orange-hover);
+      border-color: var(--canonical-orange-hover);
+      color: #FFFFFF;
+    }
+
+    /* Lightbox Modal */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(17, 17, 17, 0.84);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+      z-index: 300;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-dialog {
+      max-width: 1180px;
+      max-height: 92vh;
+      width: 100%;
+      background: var(--canonical-bg-white);
+      border-radius: 3px;
+      border-top: 4px solid var(--canonical-orange);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .lightbox-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.7rem 1rem;
+      background: var(--canonical-bg-paper);
+      border-bottom: 1px solid var(--canonical-border);
+    }
+    .lightbox-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--canonical-black);
+    }
+    .lightbox-body {
+      padding: 0.85rem;
+      overflow: auto;
+      background: #FAFAFA;
+      text-align: center;
+    }
+    .lightbox-body img {
+      max-width: 100%;
+      height: auto;
+      border: 1px solid var(--canonical-border);
+      background: #FFFFFF;
+    }
+  </style>
+</head>
+<body>
+  <!-- Fixed Header -->
+  <header class="guide-topbar">
+    <div class="topbar-brand">
+      <h1>ucss-pack 新手使用教學</h1>
+      <span class="topbar-tag">8 步驟帶看</span>
+    </div>
+
+    <div class="topbar-progress-wrap" aria-label="學習進度">
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <span id="progressText" class="progress-text">步驟 1 / 8（13%）</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="restartBtn" class="top-btn" type="button" title="回到第 1 步">從頭開始</button>
+      <a class="top-btn top-btn--primary" href="/" title="回到 ucss-pack 主控台">回主控台</a>
+    </div>
+  </header>
+
+  <!-- Step Navigation Strip -->
+  <nav class="step-nav-bar" aria-label="教學章節導覽">
+    <div id="stepNavList" class="step-nav-inner"></div>
+  </nav>
+
+  <main class="guide-main">
+
+    <!-- STEP 1 -->
+    <section class="step-page" data-step="1" data-title="先看懂流程：這套工具在做什麼？">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 1 步 / 8 · 認識工具</span>
+        <h2>先看懂流程：這套工具在做什麼？</h2>
+        <p class="step-lead">你可以把 <code>ucss-pack</code> 想成幫 Linux 主機做「健康檢查」的櫃台軟體：全程在瀏覽器點滑鼠，不用背任何指令，就能算出主機上有沒有已知漏洞、哪些能立刻修好。</p>
+      </div>
+
+      <div class="info-box">
+        <div class="tip-box-title" style="color:#004E9E;">登入前先拿 6 碼入場券（Token）</div>
+        打開網頁主控台時，畫面會先請你輸入一組 <strong>6 碼小寫英數的入場券（Token）</strong>：
+        <ul class="clean-list" style="margin-top:0.35rem;">
+          <li><strong>自己啟動的人：</strong>回到啟動主控台的終端機視窗，畫面上會印出一行 <code>ACCESS_TOKEN</code>（6 碼小寫英數），複製貼上就能登入。</li>
+          <li><strong>IT 幫你架好的人：</strong>不用自己找視窗，直接向幫你架設的 IT 人員索取這組 6 碼入場券即可。</li>
+        </ul>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-workflow.svg" data-zoom-alt="ucss-pack 5 大階段流程圖（本教學拆成 8 個小步帶你做）：裝工具與更新、登記要查的機器、抓套件清單、跑弱點掃描、看報告與比較。">
+          <img src="/assets/guide-workflow.svg" alt="ucss-pack 5 大階段流程圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 1：第一次使用照這 5 大階段順序走完一遍就行（本教學拆成 8 個小步帶你做），橘色框住的第 4 階段是核心比對動作。</figcaption>
+      </figure>
+
+      <div class="p-card">
+        <h3>三個常見疑問，先講清楚</h3>
+        <div class="grid-3">
+          <div class="mini-box">
+            <strong>不會打 Linux 指令能用嗎？</strong>
+            <p>可以。所有安裝工具、加主機、抓清單、掃描和看報告都做成網頁按鈕了，照左側選單由上往下點就好。</p>
+          </div>
+          <div class="mini-box">
+            <strong>它會自己幫主機安裝更新嗎？</strong>
+            <p>不會。這套工具只負責「檢查並開出清單」，不會偷偷改系統、不會更新套件，也不會把伺服器重開機。</p>
+          </div>
+          <div class="mini-box">
+            <strong>一定要把這套裝進每一台機器嗎？</strong>
+            <p>不用。只需要裝在你用來操作的那一台電腦或管理機上，再用 SSH 門禁卡去抄別人家的套件清單回來比對。</p>
+          </div>
+        </div>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-dashboard.png" data-zoom-alt="ucss-pack 環境總覽畫面，上方有 4 張數據卡與快速操作列，下方列出掃描工具版本與資料庫更新狀態。">
+          <img src="/assets/step-dashboard.png" alt="ucss-pack 環境總覽頁面截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 2：登入主控台後第一個看到的是「環境總覽」，可以一眼確認引擎裝了幾套、納管幾台機器、最新報告有沒有高風險項目。</figcaption>
+      </figure>
+
+      <div class="p-card p-card--aubergine">
+        <h3>具體範例：總覽頁上的 4 張數字卡怎麼看？</h3>
+        <p>打開「環境總覽」時，上方 4 張卡片代表你目前的準備狀態：</p>
+        <ul class="clean-list">
+          <li><strong>已安裝引擎</strong>：顯示 <code>3 / 3</code> 代表 Trivy、Syft+Grype、OSV 三套都裝好了；剛開始看到 <code>0 / 3</code> 很正常，下一步去裝起來就好。</li>
+          <li><strong>納管主機數</strong>：目前登記了幾台要檢查的電腦。</li>
+          <li><strong>歷史報告數</strong>：過去總共產出過幾份掃描報告。</li>
+          <li><strong>最新報告可修補漏洞</strong>：最近一份報告裡，官方已經有更新檔可以修好的漏洞總數。</li>
+        </ul>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        第一次打開主控台，先看右上角的「Online 模式」和「<code>DB</code>（漏洞比對字典檔）：檢查中／尚無快取」兩個標籤。只要「DB」顯示黃底，就代表還沒載過漏洞比對字典檔，先走第 2 步把它裝起來。
+      </div>
+    </section>
+
+    <!-- STEP 2 -->
+    <section class="step-page" data-step="2" data-title="安裝與更新掃描工具">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 2 步 / 8 · 準備引擎與資料庫</span>
+        <h2>安裝與更新掃描工具</h2>
+        <p class="step-lead">切到左側選單的「<strong>工具與更新</strong>」，勾選三套工具按橘色按鈕，系統就會自動下載並檢查檔案有沒有下載完整或損毀，全部放進軟體自己的資料夾，不污染你的作業系統。</p>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-tools.png" data-zoom-alt="工具安裝與自我更新頁面，上半部可勾選 Trivy、Syft+Grype、OSV-Scanner 並安裝更新，下半部有自我更新與官方連結。">
+          <img src="/assets/step-tools.png" alt="ucss-pack 工具與更新頁面截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 3：在「工具與更新」頁面可一次下載三套掃描引擎與本機漏洞資料庫，下方也能同步主控台本身的版本。</figcaption>
+      </figure>
+
+      <div class="p-card">
+        <h3>為什麼要用三套工具交叉比對，不能只用一套嗎？</h3>
+        <p>把這件事想成看病或做健檢：每套工具拿手的項目不一樣，同時跑三套交叉比對，最容易找出「大家一致認為要修」的真正風險。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>引擎名稱</th>
+                <th>它最擅長檢查什麼？</th>
+                <th>本機資料庫約佔多少空間</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Trivy</strong></td>
+                <td>Linux 系統套件、容器映像、常見程式相依清單，速度快、資料準</td>
+                <td>約 <code>1.9 GB</code></td>
+              </tr>
+              <tr>
+                <td><strong>Syft + Grype</strong></td>
+                <td>先由 Syft 產出 <code>SBOM</code>（軟體成分標示表），再由 Grype 做深度漏洞比對與風險評分</td>
+                <td>約 <code>4.1 GB</code></td>
+              </tr>
+              <tr>
+                <td><strong>OSV-Scanner</strong></td>
+                <td>Google 維護的開源漏洞庫，抓 Python、Node.js 等程式套件和修補版本很準</td>
+                <td>約 <code>253 MB</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="p-card">
+          <h3>什麼是「漏洞資料庫（DB）」？</h3>
+          <p>漏洞資料庫就像防毒軟體的「病毒碼」或醫院的「最新疾病名冊」。新漏洞每天都在公布，工具本身裝好之後，還要把這份名冊下載到本機 <code>cache/</code> 資料夾，掃描時才能對得出最近剛公開的風險。</p>
+          <p>之後每隔幾天想掃描前，只要再來這裡按一次「安裝／更新所選引擎與資料庫」，程式已經是最新版的不會重抓，只會幫你把資料庫更新到今天。</p>
+        </div>
+        <div class="p-card p-card--aubergine">
+          <h3>下方的「ucss-pack 自我更新」是什麼？</h3>
+          <p>這塊是在更新「主控台網頁跟腳本自己」，跟上面三套掃描引擎分開。想看有沒有新版功能時，可以先按「檢查遠端更新」看看差異，確定要升級再按「立即執行更新」。</p>
+          <p>如果工程師曾經改過裡面的程式檔、還沒正式保存下來，它會直接擋下來保護，不會硬蓋掉本機修改。</p>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        首次安裝三套工具加資料庫總共約 <code>6.3 GB</code>。按下「安裝／更新所選引擎與資料庫」後，底部的黑底「任務日誌」會自動彈開並印出下載進度，第一次下載需要幾分鐘，看到狀態變成綠底「完成」再進行下一步。若機器完全無法連外網，下載會失敗，請先參考第 8 步 Q2 的離線搬運做法。
+      </div>
+    </section>
+
+    <!-- STEP 3 -->
+    <section class="step-page" data-step="3" data-title="登記要檢查的機器（不懂 Linux 也能填）">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 3 步 / 8 · 填寫主機資料</span>
+        <h2>登記要檢查的機器（不懂 Linux 也能填）</h2>
+        <p class="step-lead">切到左側選單的「<strong>被掃描機器</strong>」，點右上角橘色「<strong>+ 新增主機</strong>」。這一步只是告訴主控台目標機器的門牌跟門禁卡放在哪，完全不會在對方主機裝任何程式。</p>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-readonly-flow.svg" data-zoom-alt="唯讀採集安全性原理圖：掃描機拿 SSH 金鑰透過指定 Port 或跳板機，在被掃描機執行唯讀查詢，只把套件清單抄回本機。">
+          <img src="/assets/guide-readonly-flow.svg" alt="ucss-pack 唯讀採集安全性原理圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 4：掃描機只帶著 SSH 門禁卡進門抄一份套件清單就離開，不在被掃描機裝程式、不存密碼，也不改系統設定。</figcaption>
+      </figure>
+
+      <div class="p-card">
+        <h3>4 個聽起來很技術的詞，用大樓門禁一次聽懂</h3>
+        <div class="grid-2">
+          <div class="mini-box">
+            <strong>1. 主機 IP 或 FQDN ＝ 大樓門牌號碼</strong>
+            <p>你要檢查哪台電腦，就要有它的門牌。長得像 <code>192.0.2.10</code> 的數字是 IP，長得像 <code>web01.example.com</code> 的網址叫 FQDN。</p>
+          </div>
+          <div class="mini-box">
+            <strong>2. SSH Port ＝ 進入大樓的幾號門</strong>
+            <p>Linux 遠端通道預設走 <code>22</code> 號門。有些公司為了安全，會把門號改成 <code>2222</code> 或其他數字，那就要改填實際的號碼。</p>
+          </div>
+          <div class="mini-box">
+            <strong>3. SSH 金鑰 ＝ 門禁卡（私鑰檔案）</strong>
+            <p>這個工具不收帳號密碼，一律用「門禁卡」登入。這裡說的本機是指<strong>跑著 Web Console 的那台掃描機</strong>，不是你手上開瀏覽器的個人筆電；預設 <code>~/.ssh/id_ed25519</code> 裡的 <code>~/</code> 就是掃描機帳號的家目錄，若公司給的是 <code>.pem</code> 或別支鑰匙，請 IT 提供那支檔案在掃描機上的完整路徑。一句話分清：<strong>私鑰</strong>留在掃描機（像你手上的門禁卡），<strong>公鑰</strong>交給被掃描機的 IT 登記進系統（像門口的讀卡機白名單）。</p>
+          </div>
+          <div class="mini-box">
+            <strong>4. ProxyJump ＝ 大樓警衛室（跳板機）</strong>
+            <p>有些內網機器規定不能從外面直連，必須先刷卡進警衛室，再轉進去目標機器。沒有這種規定時，這一格留空就好。</p>
+          </div>
+        </div>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-hosts.png" data-zoom-alt="被掃描機器清單畫面，展示多台納管主機的別名、連線目標、Port、跳板機、SSH 金鑰與 OS 類型。">
+          <img src="/assets/step-hosts.png" alt="ucss-pack 被掃描機器清單截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 5：「被掃描機器」清單頁，點右上角「+ 新增主機」就會跳出填寫表單。</figcaption>
+      </figure>
+
+      <div class="p-card p-card--highlight">
+        <h3>可以直接照抄的填寫範例表</h3>
+        <p>以下三個情境是實務上最常遇到的寫法（IP 均為文件示範用位址，請換成你自己的主機資訊）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>情境</th>
+                <th>主機別名</th>
+                <th>主機 IP 或 FQDN</th>
+                <th>SSH Port</th>
+                <th>SSH 使用者名稱</th>
+                <th>SSH 私鑰路徑</th>
+                <th>ProxyJump</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>一般直連主機</strong></td>
+                <td><code>web-01</code></td>
+                <td><code>192.0.2.10</code></td>
+                <td><code>22</code></td>
+                <td><code>ubuntu</code></td>
+                <td><code>~/.ssh/id_ed25519</code></td>
+                <td>（留空）</td>
+              </tr>
+              <tr>
+                <td><strong>改過 Port 的主機</strong></td>
+                <td><code>db-backup</code></td>
+                <td><code>198.51.100.25</code></td>
+                <td><code>2222</code></td>
+                <td><code>ucss</code></td>
+                <td><code>~/.ssh/id_ed25519</code></td>
+                <td>（留空）</td>
+              </tr>
+              <tr>
+                <td><strong>需先過跳板機</strong></td>
+                <td><code>app-internal</code></td>
+                <td><code>203.0.113.50</code></td>
+                <td><code>22</code></td>
+                <td><code>ubuntu</code></td>
+                <td><code>~/.ssh/id_ed25519</code></td>
+                <td><code>jumpuser@bastion.example.com</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="margin-top:0.75rem;font-size:0.92rem;color:#333333;"><strong>ProxyJump 寫法拆解：</strong>格式為 <code>跳板機登入帳號@跳板機IP或網址</code>（長得像 Email，但不是信箱），例如 <code>ubuntu@192.0.2.1</code>；能直連的主機這一格留空即可。</p>
+        <p style="margin-top:0.4rem;font-size:0.9rem;color:#666666;">表單裡的「OS 類型」維持預設的 <code>auto（自動偵測）</code> 即可，它連上去會自己認得 Ubuntu、Debian、RHEL 或 Alpine。</p>
+      </div>
+
+      <div class="p-card p-card--aubergine">
+        <h3>如果我不知道這些資料，怎麼請 IT／系統管理員給我？</h3>
+        <p>直接複製下面這 4 句問管理員，通常一次就能拿到全部要填的欄位：</p>
+        <div style="margin-top:0.75rem;">
+          <div class="ask-card">
+            <span class="ask-text">1. 「我要幫主機做唯讀套件盤點，可以給我目標主機的 <strong>IP 或域名</strong>，還有 <strong>SSH Port</strong> 是預設 22 還是有改別的數字嗎？」</span>
+            <button class="copy-btn" type="button" onclick="copyText(this)">複製</button>
+          </div>
+          <div class="ask-card">
+            <span class="ask-text">2. 「請問我登入這台主機要用哪個 <strong>SSH 使用者名稱</strong>（例如 ubuntu 或專屬唯讀帳號）？」</span>
+            <button class="copy-btn" type="button" onclick="copyText(this)">複製</button>
+          </div>
+          <div class="ask-card">
+            <span class="ask-text">3. 「這套工具只支援 SSH 金鑰免密碼登入，可以把掃描機的<strong>公鑰</strong>登記進被掃描機的授權名單嗎？如果改用公司發的 <code>.pem</code> 或其他私鑰，也請給我那支檔案在<strong>掃描機上的完整路徑</strong>。」</span>
+            <button class="copy-btn" type="button" onclick="copyText(this)">複製</button>
+          </div>
+          <div class="ask-card">
+            <span class="ask-text">4. 「這台機器能直接連線嗎，還是必須先經過某台 <strong>跳板機（ProxyJump）</strong> 才能進得去？」</span>
+            <button class="copy-btn" type="button" onclick="copyText(this)">複製</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        「主機別名（alias）」自己看得懂就好，只能用英文、數字、點（<code>.</code>）、底線（<code>_</code>）或減號（<code>-</code>），不要用中文或空格。至於「額外應用程式相依路徑（<code>app_paths</code>，<strong>選填</strong>）」，一般只掃 Linux 系統本身時留空即可，不填完全不影響掃描；若想順便檢查目標主機上的 Python 或 Node.js 專案套件，再填入目標主機上的檔案路徑（例如 <code>/opt/app/requirements.txt</code>，多筆用逗號隔開），不知道的話先留空即可。
+      </div>
+    </section>
+
+    <!-- STEP 4 -->
+    <section class="step-page" data-step="4" data-title="測試連線並抓取套件清單">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 4 步 / 8 · 敲門確認與抓清單</span>
+        <h2>測試連線並抓取套件清單</h2>
+        <p class="step-lead">維持在剛剛的「<strong>被掃描機器</strong>」同一頁（可回看第 3 步圖 5 截圖對照按鈕位置），勾選主機列表最左邊的核取方塊，先按表格上方的「<strong>測試 SSH 連線</strong>」，確定每台都是綠燈 <code>PASS</code>，再按橘色的「<strong>執行唯讀採集</strong>」去抓清單。</p>
+      </div>
+
+      <div class="p-card">
+        <h3>為什麼要先按「測試 SSH 連線」，再按「執行唯讀採集」？</h3>
+        <p>這就像寄包裹前先打電話確認地址有人收。假設你一次勾了 10 台機器，第 7 台的 Port 填錯或金鑰沒授權，先跑 2 秒鐘的「測試 SSH 連線」，畫面下方馬上會列出一張總表，告訴你哪幾台 <code>PASS</code>、哪一台 <code>FAIL</code>，不必等到抓清單跑一半才卡住。</p>
+        <p>測試全過之後，勾選右上方的「<strong>採集後自動掃描</strong>」（預設已勾好），再按下橘色的「<strong>執行唯讀採集</strong>」。主控台會把每台機器的系統版本、Kernel 核心與安裝套件清單抄回掃描機資料夾（<code>collected/</code>），接著直接進入掃描。</p>
+      </div>
+
+      <div class="p-card p-card--highlight">
+        <h3>測試遇到紅字 FAIL 別慌：3 種常見錯誤的白話翻譯</h3>
+        <p>如果測試結果出現紅色的 <code>FAIL</code>，先看「訊息」欄位裡出現哪幾個關鍵英文字：</p>
+
+        <div class="err-block" style="margin-top:0.85rem;">
+          <div class="err-code">1. Connection timed out / Operation timed out（連線逾時）</div>
+          <p><strong>白話翻譯</strong>：敲門敲了十幾秒都沒人應門。通常是<strong>門牌 IP 寫錯</strong>、對方機器沒開機，或是兩台機器中間的防火牆把連線擋住了（也可能是需要填寫跳板機 ProxyJump）。</p>
+        </div>
+
+        <div class="err-block">
+          <div class="err-code">2. Permission denied (publickey)（金鑰權限被拒）</div>
+          <p><strong>白話翻譯</strong>：找到大樓大門了，但警衛不認你這張門禁卡。請回「編輯」檢查三件事：<strong>SSH 私鑰路徑</strong>是否指對檔案、<strong>SSH 使用者名稱</strong>有沒有寫錯（例如把 <code>ucss</code> 寫成 <code>root</code>），以及對方主機是否已經把對應的公鑰加進授權名單。</p>
+        </div>
+
+        <div class="err-block">
+          <div class="err-code">3. Connection refused（連線被拒）</div>
+          <p><strong>白話翻譯</strong>：對方電腦有開機，但你敲錯門號了。最常見的原因是對方主機把 SSH 改開在自訂 Port（例如 <code>2222</code>），但你表單裡留了預設的 <code>22</code>。請向管理員確認正確 Port 後修改再測一次。</p>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        如果列表裡某台主機這次暫時不想掃描，可以點該列右邊的「編輯」，把最下面的「啟用此主機」取消勾選，以後沒勾選任何主機直接點「測試／執行唯讀採集」時，系統就會只針對「啟用中」的主機抓清單。
+      </div>
+    </section>
+
+    <!-- STEP 5 -->
+    <section class="step-page" data-step="5" data-title="啟動掃描">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 5 步 / 8 · 開始比對漏洞</span>
+        <h2>啟動掃描</h2>
+        <p class="step-lead">如果你剛剛抓清單時沒有勾「採集後自動掃描」，或是想拿同一批抄回來的清單換別的設定重掃一次，就切到左側選單的「<strong>啟動掃描</strong>」。</p>
+      </div>
+
+      <div class="warn-box">
+        <strong>剛才若有勾「採集後自動掃描」？</strong> 系統已經自動開始掃描了，直接看視窗最底部的黑色「<strong>任務日誌</strong>」等它變綠燈「<strong>完成</strong>」即可，不用重複按開始掃描；本頁是給想拿舊資料重掃或手動啟動時使用。
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-scan.png" data-zoom-alt="啟動弱點掃描畫面，可選擇離線採集資料夾、容器映像 .tar 或本機唯讀掃描，底下可勾選三套引擎與純離線模式。">
+          <img src="/assets/step-scan.png" alt="ucss-pack 啟動掃描頁面截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 6：「啟動掃描」頁面上方選模式與目標批次，下方選掃描引擎，按下「開始掃描」就會在背景啟動。</figcaption>
+      </figure>
+
+      <div class="p-card">
+        <h3>三種掃描模式怎麼挑？</h3>
+        <div class="grid-3">
+          <div class="mini-box">
+            <strong>1. 離線採集資料夾（collected/）</strong>
+            <p>最常用。直接掃描第 4 步從遠端主機抄回來的套件清單，下拉選單預設會幫你挑好最新那一批。</p>
+          </div>
+          <div class="mini-box">
+            <strong>2. 容器映像 .tar（images/）</strong>
+            <p>給 Docker 或 Podman 使用者用（<strong>一般只掃主機的人可以跳過</strong>）。把匯出的 <code>.tar</code> 映像檔放進 <code>images/</code> 資料夾後，可選單一檔案或一次全掃。</p>
+          </div>
+          <div class="mini-box">
+            <strong>3. 本機唯讀掃描（/）</strong>
+            <p>想順便檢查「現在跑著 ucss-pack 的這台電腦自己」有沒有漏洞時選這個，一樣只讀不改系統。</p>
+          </div>
+        </div>
+        <p style="margin-top:0.5rem;">下方有個畫面上的「<strong>純離線模式</strong>」勾選框：當你的掃描機完全拔掉網路線、只想靠先前載好的本機漏洞資料庫運作時，才需要勾它，報告上也會蓋上「Offline」標籤，方便大家分辨這份是在斷網環境跑出來的。</p>
+      </div>
+
+      <div class="p-card p-card--aubergine">
+        <h3>按下「開始掃描」後，怎麼知道跑到哪裡了？</h3>
+        <p>看視窗最底部那一條黑色的「<strong>任務日誌</strong>」抽屜！當它正在跑時，左邊圓點會閃橘燈，狀態標籤寫黃底「執行中」，畫面會一行一行印出目前跑完哪套引擎：</p>
+        <div class="term-mock">[ucss-pack] 目標批次：collected/20261223-164950 (4 台主機)
+[1/3] 執行 Trivy 掃描中... 完成
+[2/3] 執行 Syft + Grype 掃描中... 完成
+[3/3] 執行 OSV-Scanner 掃描中... 完成
+[report_gen] 正在彙整三引擎交叉結果與紅綠燈狀態...
+[DONE] 已產出報告：reports/20261223-165259/report.html</div>
+        <p style="margin-top:0.75rem;">等狀態變成綠底「<strong>完成</strong>」，日誌最下方就會直接冒出「開啟新報告」和「另開新視窗 ↗」兩顆按鈕，點一下就能看結果。</p>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        如果下拉選單顯示某個掃描引擎灰掉不能勾，代表那一套還沒在「工具與更新」安裝好。另外，同一個時間點主控台只會執行一個掃描或更新任務，避免把電腦記憶體吃光。
+      </div>
+    </section>
+
+    <!-- STEP 6 -->
+    <section class="step-page" data-step="6" data-title="看懂報告：別被上萬筆數字嚇到">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 6 步 / 8 · 解讀掃描結果</span>
+        <h2>看懂報告：別被上萬筆數字嚇到</h2>
+        <p class="step-lead">第一次打開報告，看到 Trivy 或 Grype 寫著「18,888」甚至「60,893」筆漏洞，很多人會嚇一跳。別緊張，那裡面超過九成現在根本不用你修，先把焦點放在三個數字就好。</p>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-overview.png" data-zoom-alt="5 頁籤報告的總覽頁，顯示 6 張整體狀態 KPI 卡、3 個圓餅圖，以及三套工具的總計與可修補數對照。">
+          <img src="/assets/step-report-overview.png" alt="ucss-pack 報告總覽頁截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 7：報告「總覽」頁籤。你看下方三套工具原始筆數高達數萬筆，但真正「高危且可修補」只有 147 筆。</figcaption>
+      </figure>
+
+      <div class="p-card p-card--highlight">
+        <h3>為什麼總數幾萬筆，實際只要修幾十筆？</h3>
+        <p>把上面這張截圖放大看，你會發現一件事：Grype 雖然列了 60,893 筆，但右邊灰字寫著「暫無修補：60,511」，代表作業系統官方還沒出修補檔，或是風險極低、官方評估不影響一般使用；真正「<strong>已有修補版</strong>」的只有 382 筆，而高風險以上又可以修的，整個環境加起來只有 <strong>147 筆</strong>，其中三套工具都同時點名要修的更是只有 <strong>81 筆</strong>。</p>
+        <p>所以看報告請抓這三個優先順序，不要一頭栽進幾萬筆明細裡：</p>
+        <ol class="clean-list">
+          <li><strong>先看「可修補（Fixable）」</strong>：有修補版代表工程師只要跑系統更新就能消滅它；暫無修補版的通常只能靠防火牆隔離或先觀望。</li>
+          <li><strong>鎖定「High / Critical（高危／重大）」</strong>：嚴重度有分 Critical、High、Medium、Low，從最前面兩級處理最划算。</li>
+          <li><strong>優先信「三套都報（3/3 共識）」</strong>：三套工具來源不同卻全部跳警告，幾乎不會是誤報，這批排第一順位。</li>
+        </ol>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-hosts.png" data-zoom-alt="5 頁籤報告的主機清單頁籤，展示每台主機的紅綠燈狀態標籤、Kernel 版本、EOL 標記與各工具可修補統計。">
+          <img src="/assets/step-report-hosts.png" alt="ucss-pack 報告主機清單頁籤截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 8：切到「主機清單」頁籤，可以立刻看出哪幾台亮紅燈要「先處理」，以及哪一台已經「已過支援（EOL）」。</figcaption>
+      </figure>
+
+      <div class="p-card">
+        <h3>「主機清單」頁籤的紅綠燈與提醒標籤</h3>
+        <div class="grid-3">
+          <div class="mini-box">
+            <strong><span class="p-badge p-badge--danger">先處理</span> 紅燈</strong>
+            <p>這台機器上有「高風險或重大、而且已經有修補檔」的漏洞，建議排在最前面更新。</p>
+          </div>
+          <div class="mini-box">
+            <strong><span class="p-badge p-badge--warning">排程處理</span> 黃燈</strong>
+            <p>沒有高危可修補項目，但還有中低風險可以修，或者有「待重開機」等排程事項。</p>
+          </div>
+          <div class="mini-box">
+            <strong><span class="p-badge p-badge--success">正常</span> 綠燈</strong>
+            <p>像圖中的 <code>alpine323</code>，高危可修為 0，代表目前沒有急著動手的已知可修補漏洞。</p>
+          </div>
+        </div>
+        <p style="margin-top:0.5rem;">如果主機名稱旁出現紫色的 <code>已過支援 EOL</code>（像圖裡的 <code>u20</code>），代表這個作業系統版本的官方免費維護期已經過了，之後可能再也等不到官方修補檔，該規劃升級系統或評估延伸支援。</p>
+      </div>
+
+      <div class="p-card p-card--highlight">
+        <h3>報告裡 5 個頁籤各自看什麼？</h3>
+        <p>打開報告後，上方有一排 5 個頁籤，照日常分工這樣點最快：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>頁籤順序與名稱</th>
+                <th>這頁專門看什麼？</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. 總覽</strong></td>
+                <td>看整個環境的 6 張狀態卡、風險比例圓餅圖，以及三套工具的總數與可修補數對照。</td>
+              </tr>
+              <tr>
+                <td><strong>2. 主機清單</strong></td>
+                <td>看哪幾台亮紅燈要「先處理」、Kernel 核心版本，以及有沒有已過支援（EOL）的舊系統。</td>
+              </tr>
+              <tr>
+                <td><strong>3. 工具比較</strong></td>
+                <td>把 Trivy、Syft+Grype、OSV 的比對結果放在一起看，確認三套工具的涵蓋與一致程度。</td>
+              </tr>
+              <tr>
+                <td><strong>4. 漏洞明細與搜尋</strong></td>
+                <td>要看「<strong>今天要修哪幾筆</strong>」就點這裡！勾選「<strong>只看可修補</strong>」＋「<strong>三工具共識</strong>」，底下就會列出確切套件名與修補版。</td>
+              </tr>
+              <tr>
+                <td><strong>5. 與上次比較</strong></td>
+                <td>直接跟前一次掃描比對，列出這次新增了哪些、又修掉了哪些漏洞（第 7 步會詳細看）。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="p-card p-card--aubergine">
+        <h3>怎麼把報告存下來寄給主管？</h3>
+        <ul class="clean-list">
+          <li><strong>方法一（瀏覽器直接另存）：</strong>在「<strong>歷史報告</strong>」點報告旁的 <code>↗</code> 另開新視窗後，直接在瀏覽器按 <code>Ctrl+S</code>（Mac 按 <code>Cmd+S</code>），就能另存成單一 HTML 檔直接寄信給主管，對方雙擊打開就能看完整互動圖表，不用裝任何軟體。</li>
+          <li><strong>方法二（從掃描機資料夾拿取）：</strong>也可以直接從掃描機的 <code>reports/&lt;時間戳&gt;/</code> 資料夾，拿取互動網頁檔 <code>report.html</code> 與用 Excel 就能打開的 <code>findings.csv</code> 清單檔。</li>
+        </ul>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        分享出來的 <code>report.html</code> 本身就是完全離線的單一檔案，就算收信的主管沒有連進公司內網、也不開 ucss-pack 主控台，一樣能切換 5 個頁籤與篩選「只看可修補」。
+      </div>
+    </section>
+
+    <!-- STEP 7 -->
+    <section class="step-page" data-step="7" data-title="前後比較與多視窗並排檢視">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 7 步 / 8 · 驗收修補成果</span>
+        <h2>前後比較與多視窗並排檢視</h2>
+        <p class="step-lead">請 IT 修補完主機之後，你一定想確認「剛剛更新到底有沒有修掉？」這裡有兩種超實用的比對方式，不需要自己用 Excel 慢慢對。</p>
+      </div>
+
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-reports.png" data-zoom-alt="歷史報告檢視頁，列出歷次報告時間戳與摘要，並提供「內嵌預覽」與「另開新視窗 ↗」按鈕，左側欄也有最近 10 份報告快選清單。">
+          <img src="/assets/step-reports.png" alt="ucss-pack 歷史報告頁截圖">
+          <span class="shot-zoom-badge">點擊放大檢視</span>
+        </button>
+        <figcaption class="shot-caption">圖 9：從「歷史報告」頁的「另開新視窗 ↗」按鈕，或左側欄每份報告旁邊的「↗」小圖示，都能各自彈出獨立視窗。</figcaption>
+      </figure>
+
+      <div class="grid-2">
+        <div class="p-card p-card--highlight">
+          <h3>做法一：點 <code>↗</code> 另開多份報告並排對照</h3>
+          <p>有時候你想把「上個月的報告」和「今天剛掃完的報告」放在螢幕左右兩邊一起看：</p>
+          <ol class="clean-list">
+            <li>在左側欄最底下的「<strong>歷史報告（最近 10 份）</strong>」（或進「歷史報告」頁面），找到舊的那份報告，點它右邊的 <strong><code>↗</code></strong> 圖示。</li>
+            <li>再找到今天最新這份報告，一樣點 <strong><code>↗</code></strong> 圖示。</li>
+            <li>把兩個瀏覽器視窗拉到螢幕左半邊跟右半邊，就能一邊看總數變化，一邊逐台對照主機燈號。</li>
+          </ol>
+        </div>
+
+        <div class="p-card p-card--aubergine">
+          <h3>做法二：直接看報告第 5 頁籤「與上次比較」</h3>
+          <p>如果只想知道「跟前一次掃描相比，到底消滅了幾個漏洞」，連開兩個視窗都省了：</p>
+          <ol class="clean-list">
+            <li>打開最新這份報告，點選上方最右邊的「<strong>與上次比較</strong>」頁籤。</li>
+            <li>畫面會直接列出這一次「新增了哪些 <code>CVE</code>（全球統一的軟體漏洞編號，例如 <code>CVE-2024-1234</code>）」、「消失了哪些（已修補）<code>CVE</code>」。</li>
+            <li>驗收修補成果時，只要確認原本要修的那幾個 CVE 都掉進「已修補／消失」清單裡，就可以安心結案。</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">實作小提醒</div>
+        「歷史報告」頁也支援「內嵌預覽」，可以直接在主控台裡面看報告。不過因為螢幕寬度限制，要看很多欄位或做左右對比時，點「另開新視窗 ↗」的閱讀體驗會舒服很多。
+      </div>
+    </section>
+
+    <!-- STEP 8 -->
+    <section class="step-page" data-step="8" data-title="日常管理：例外清單、安全清理與常見問答">
+      <div class="step-hero">
+        <span class="step-eyebrow">第 8 步 / 8 · 長期維護與 Q&amp;A</span>
+        <h2>日常管理：例外清單、安全清理與常見問答</h2>
+        <p class="step-lead">最後兩個選單幫你應付長期使用會碰到的兩件小事：已知暫時不能修的漏洞怎麼標記，以及硬碟快滿時怎麼安全清出空間。</p>
+      </div>
+
+      <div class="grid-2">
+        <div class="p-card p-card--aubergine">
+          <h3>例外清單：暫時不修，也要有紀錄和期限</h3>
+          <p>實務上常有這種情況：某個套件漏洞雖然存在，但那個功能根本沒啟用，或已經用防火牆擋住外網了，團隊決議「先不更新，接受風險」。</p>
+          <p>你可以在左側「<strong>例外清單</strong>」填進這個 CVE 編號、適用主機、套件名稱與接受理由（不用自己手打，直接從報告第 4 頁籤複製 CVE 編號與套件名貼上就好）。<strong>強烈建議填上「到期日」</strong>，這樣以後掃描產出報告時，系統會先把它歸類進「已接受例外」不一直亮紅燈，等到到期日快到了再提醒你回來複查一次。</p>
+        </div>
+
+        <div class="p-card p-card--highlight">
+          <h3>安全清理：只清暫存與快取，重要資產不動</h3>
+          <p>用久了硬碟空間會變大，切到「<strong>安全清理</strong>」可以看到三個資料夾目前佔用的容量，按對應按鈕即可清空：</p>
+          <ul class="clean-list">
+            <li><code>work/</code>：掃描過程產生的暫存工作檔，隨時可清。</li>
+            <li><code>reports/</code>：過去的歷史報告檔，確定有備份或太舊不需要再清。</li>
+            <li><code>cache/</code>：本機漏洞資料庫快取（最佔空間），清掉後下次掃描前再去「工具與更新」重抓即可。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="warn-box">
+        <strong>安全保護邊界：</strong>安全清理<strong>絕對不會</strong>動到或刪除四類核心資產：<strong>已登記的主機清單</strong> <span style="font-size:0.85em;color:#666666;">（<code>inventory/hosts.json</code>）</span>、<strong>例外紀錄</strong> <span style="font-size:0.85em;color:#666666;">（<code>exceptions/ignore.json</code>）</span>、<strong>抓回來的套件清單</strong> <span style="font-size:0.85em;color:#666666;">（<code>collected/</code>）</span>，以及<strong>容器檔</strong> <span style="font-size:0.85em;color:#666666;">（<code>images/</code>）</span>。可以放心清理，不用怕清單不見。
+      </div>
+
+      <div class="p-card">
+        <h3>新手最常問的 4 個問題</h3>
+
+        <div class="faq-item">
+          <div class="faq-q">Q1：跑掃描的時候，被掃描的線上伺服器會不會卡住或重開機？</div>
+          <div class="faq-a">不會。抓清單階段只會在對方機器執行一次性的唯讀列表查詢（大約 1 到 2 秒），抄完文字就斷線。真正花時間的漏洞比對全都在你自己的掃描機離線計算，不會吃掉線上伺服器的 CPU 或記憶體。</div>
+        </div>
+
+        <div class="faq-item">
+          <div class="faq-q">Q2：我們公司機房完全不能連外網，這樣能用嗎？</div>
+          <div class="faq-a">可以。先找一台有網路的電腦執行一次「工具與更新」把三套引擎跟漏洞資料庫（<code>bin/</code> 和 <code>cache/</code>）下載好，整包複製進離線機房；掃描時勾選畫面上的「<strong>純離線模式</strong>」勾選框，就能在完全斷網環境正常比對並產出報告。</div>
+        </div>
+
+        <div class="faq-item">
+          <div class="faq-q">Q3：開啟網頁時跳出視窗要我輸入 6 碼 Token，那串要去哪裡找？</div>
+          <div class="faq-a">自己啟動請看終端機啟動視窗印出的 <code>ACCESS_TOKEN</code>（6 碼小寫英數）；若是 IT 幫架的主控台，直接向 IT 索取即可。</div>
+        </div>
+
+        <div class="faq-item">
+          <div class="faq-q">Q4：報告上出現紫色標籤「已過支援（EOL）」是什麼意思？</div>
+          <div class="faq-a">EOL（End of Life）代表這台機器裝的 Linux 發行版已經過了官方標準維護期。即使之後發現新漏洞，官方通常也不會再發布免費更新檔，建議排程升級作業系統版本，或評估搭配延伸安全維護（如 Ubuntu Pro ESM）。</div>
+        </div>
+      </div>
+
+      <div class="tip-box">
+        <div class="tip-box-title">恭喜看完 8 個步驟</div>
+        現在你可以點右上角（或右下角）的「回主控台」，照著剛看過的順序，從「工具與更新」開始實際跑一次。忘記哪個按鈕做什麼時，隨時點上方「使用教學」就能回到這裡翻看。
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Fixed Bottom Footer -->
+  <footer class="guide-footer">
+    <div class="guide-footer-inner">
+      <button id="prevBtn" class="p-button" type="button">← 上一步</button>
+      <span class="footer-hint">小技巧：可用鍵盤 ← / → 方向鍵翻頁，點圖片可放大看細節</span>
+      <div style="display:flex;gap:0.5rem;align-items:center;">
+        <button id="nextBtn" class="p-button p-button--positive" type="button">下一步 →</button>
+        <a id="finishLink" class="p-button p-button--positive" href="/" style="display:none;">完成教學・回主控台</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div id="lightboxModal" class="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+    <div class="lightbox-dialog">
+      <div class="lightbox-head">
+        <span id="lightboxTitle" class="lightbox-title">圖片放大檢視</span>
+        <button id="lightboxCloseBtn" class="p-button" type="button" style="padding:0.28rem 0.75rem;font-size:0.84rem;">關閉 (Esc)</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightboxImg" src="" alt="">
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = 'ucss_guide_step';
+      const pages = Array.from(document.querySelectorAll('.step-page'));
+      const totalSteps = pages.length;
+      const navList = document.getElementById('stepNavList');
+      const progressFill = document.getElementById('progressFill');
+      const progressText = document.getElementById('progressText');
+      const prevBtn = document.getElementById('prevBtn');
+      const nextBtn = document.getElementById('nextBtn');
+      const finishLink = document.getElementById('finishLink');
+      const restartBtn = document.getElementById('restartBtn');
+
+      const lightbox = document.getElementById('lightboxModal');
+      const lightboxImg = document.getElementById('lightboxImg');
+      const lightboxTitle = document.getElementById('lightboxTitle');
+      const lightboxCloseBtn = document.getElementById('lightboxCloseBtn');
+
+      let currentStep = 1;
+      const shortLabels = [
+        '認識流程',
+        '裝工具與更新',
+        '登記機器',
+        '測試與採集',
+        '啟動掃描',
+        '看懂報告',
+        '前後比較',
+        '日常管理'
+      ];
+
+      function buildStepNav() {
+        navList.innerHTML = pages.map((page, idx) => {
+          const stepNum = idx + 1;
+          const label = shortLabels[idx] || page.dataset.title || ('步驟 ' + stepNum);
+          return '<button type="button" class="step-pill" data-goto="' + stepNum + '">' +
+            '<span class="step-num">' + stepNum + '</span>' +
+            '<span>' + label + '</span>' +
+          '</button>';
+        }).join('');
+
+        navList.querySelectorAll('.step-pill').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            goToStep(Number(btn.dataset.goto), true);
+          });
+        });
+      }
+
+      function goToStep(step, shouldScroll) {
+        const clamped = Math.max(1, Math.min(totalSteps, Number(step) || 1));
+        currentStep = clamped;
+        try {
+          localStorage.setItem(STORAGE_KEY, String(clamped));
+        } catch (_) {}
+
+        pages.forEach(function (page) {
+          page.classList.toggle('active', Number(page.dataset.step) === clamped);
+        });
+
+        navList.querySelectorAll('.step-pill').forEach(function (pill) {
+          const s = Number(pill.dataset.goto);
+          pill.classList.toggle('active', s === clamped);
+          pill.classList.toggle('visited', s < clamped);
+          if (s === clamped) {
+            pill.setAttribute('aria-current', 'step');
+          } else {
+            pill.removeAttribute('aria-current');
+          }
+        });
+
+        const pct = Math.round((clamped / totalSteps) * 100);
+        progressFill.style.width = pct + '%';
+        progressText.textContent = '步驟 ' + clamped + ' / ' + totalSteps + '（' + pct + '%）';
+
+        prevBtn.disabled = clamped === 1;
+        if (clamped === totalSteps) {
+          nextBtn.style.display = 'none';
+          finishLink.style.display = 'inline-flex';
+        } else {
+          nextBtn.style.display = 'inline-flex';
+          finishLink.style.display = 'none';
+        }
+
+        const activePill = navList.querySelector('.step-pill.active');
+        if (activePill && typeof activePill.scrollIntoView === 'function') {
+          activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+
+        if (shouldScroll) {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+
+      function openLightbox(src, altText) {
+        lightboxImg.src = src;
+        lightboxImg.alt = altText || '教學圖片';
+        lightboxTitle.textContent = altText || '圖片放大檢視';
+        lightbox.classList.add('open');
+      }
+
+      function closeLightbox() {
+        lightbox.classList.remove('open');
+        lightboxImg.src = '';
+      }
+
+      document.querySelectorAll('.shot-trigger').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          openLightbox(btn.dataset.zoomSrc, btn.dataset.zoomAlt);
+        });
+      });
+
+      lightboxCloseBtn.addEventListener('click', closeLightbox);
+      lightbox.addEventListener('click', function (ev) {
+        if (ev.target === lightbox) {
+          closeLightbox();
+        }
+      });
+
+      prevBtn.addEventListener('click', function () {
+        if (currentStep > 1) goToStep(currentStep - 1, true);
+      });
+
+      nextBtn.addEventListener('click', function () {
+        if (currentStep < totalSteps) goToStep(currentStep + 1, true);
+      });
+
+      restartBtn.addEventListener('click', function () {
+        goToStep(1, true);
+      });
+
+      document.addEventListener('keydown', function (ev) {
+        if (lightbox.classList.contains('open')) {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            closeLightbox();
+          }
+          return;
+        }
+        const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (ev.key === 'ArrowLeft' && currentStep > 1) {
+          ev.preventDefault();
+          goToStep(currentStep - 1, true);
+        } else if (ev.key === 'ArrowRight' && currentStep < totalSteps) {
+          ev.preventDefault();
+          goToStep(currentStep + 1, true);
+        }
+      });
+
+      window.copyText = function (btn) {
+        const card = btn.closest('.ask-card');
+        if (!card) return;
+        const txtEl = card.querySelector('.ask-text');
+        const text = txtEl ? txtEl.textContent.trim() : '';
+        if (!text) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            const orig = btn.textContent;
+            btn.textContent = '已複製';
+            setTimeout(function () { btn.textContent = orig; }, 1400);
+          }).catch(function () {});
+        }
+      };
+
+      function resolveInitialStep() {
+        const params = new URLSearchParams(window.location.search);
+        const qStep = Number(params.get('step'));
+        if (qStep >= 1 && qStep <= totalSteps) return qStep;
+        try {
+          const saved = Number(localStorage.getItem(STORAGE_KEY));
+          if (saved >= 1 && saved <= totalSteps) return saved;
+        } catch (_) {}
+        return 1;
+      }
+
+      buildStepNav();
+      goToStep(resolveInitialStep(), false);
+    })();
+  </script>
+</body>
+</html>

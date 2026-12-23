@@ -152,8 +152,9 @@
       font-size: 0.8125rem;
       font-weight: 500;
       cursor: pointer;
+      text-decoration: none;
     }
-    .log-toggle-btn:hover { background: rgba(255,255,255,0.18); }
+    .log-toggle-btn:hover { background: rgba(255,255,255,0.18); color: #FFFFFF; text-decoration: none; }
     .pulse-dot {
       width: 8px;
       height: 8px;
@@ -222,11 +223,13 @@
       cursor: pointer;
       text-align: left;
       white-space: nowrap;
+      text-decoration: none;
       transition: background 0.12s ease, color 0.12s ease;
     }
     .nav-item:hover {
       background: var(--canonical-bg-paper);
       color: var(--canonical-black);
+      text-decoration: none;
     }
     .nav-item.active {
       background: #FFF3EE;
@@ -743,6 +746,10 @@
     <div class="topbar-right">
       <span id="modeBadge" class="top-pill top-pill--online" title="目前網路與掃描模式（階段 3 離線包支援預留）">Online 模式</span>
       <span id="dbFreshBadge" class="top-pill top-pill--db-warn" title="本機漏洞資料庫快取狀態">DB：檢查中</span>
+      <a class="log-toggle-btn" href="/guide" target="_blank" rel="noopener" title="開啟新手使用教學（另開新視窗）">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>使用教學</span>
+      </a>
       <button id="logToggleTopBtn" class="log-toggle-btn" type="button" title="開啟或收合底部任務日誌">
         <span id="topPulseDot" class="pulse-dot"></span>
         <span id="topJobLabel">任務日誌</span>
@@ -808,6 +815,15 @@
         <div id="sidebarReportsList" class="sidebar-reports-list">
           <div class="small text-muted" style="padding:0.4rem 0.6rem;">載入中...</div>
         </div>
+      </div>
+
+      <div class="nav-group" style="border-top:1px solid var(--canonical-border-light);border-bottom:none;margin-top:auto;">
+        <a class="nav-item" href="/guide" target="_blank" rel="noopener" title="使用教學（另開新視窗）">
+          <span class="nav-icon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </span>
+          <span class="nav-label">使用教學 ↗</span>
+        </a>
       </div>
     </aside>
 
@@ -1334,13 +1350,16 @@
       <form onsubmit="submitLogin(event)">
         <div class="form-field">
           <label for="loginTokenInput">存取 Token</label>
-          <input id="loginTokenInput" type="password" required autocomplete="current-password" placeholder="貼上 Token">
+          <input id="loginTokenInput" type="text" required inputmode="latin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="請輸入 6 碼小寫英數 Token">
         </div>
         <div id="loginErrorMsg" class="small mt-1" style="color:var(--canonical-danger);display:none;"></div>
         <div class="btn-row mt-2" style="justify-content:flex-end;">
           <button class="p-button p-button--positive" type="submit">驗證並登入</button>
         </div>
       </form>
+      <div class="mt-2 small text-muted" style="border-top:1px solid var(--canonical-border-light);padding-top:0.75rem;text-align:center;">
+        不知道怎麼操作？<a href="/guide" target="_blank" rel="noopener">點此開啟新手使用教學（另開新視窗）</a>
+      </div>
     </div>
   </div>
 
@@ -1460,9 +1479,45 @@
       return true;
     }
 
+    function normalizeTokenValue(raw) {
+      return String(raw || '')
+        .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF0D\uFF3F]/g, ch =>
+          String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)
+        )
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+    }
+
+    function initTokenInputNormalization() {
+      const input = document.getElementById('loginTokenInput');
+      if (!input) return;
+      const applyNorm = () => {
+        const prev = input.value;
+        const next = normalizeTokenValue(prev);
+        if (prev !== next) {
+          const pos = input.selectionStart;
+          const beforeNormLen = pos == null ? next.length : normalizeTokenValue(prev.slice(0, pos)).length;
+          input.value = next;
+          if (pos != null && typeof input.setSelectionRange === 'function') {
+            input.setSelectionRange(beforeNormLen, beforeNormLen);
+          }
+        }
+      };
+      input.addEventListener('input', (ev) => {
+        if (ev && ev.isComposing) return;
+        applyNorm();
+      });
+      input.addEventListener('compositionend', () => applyNorm());
+      input.addEventListener('paste', () => {
+        setTimeout(applyNorm, 0);
+      });
+    }
+
     async function submitLogin(ev) {
       ev.preventDefault();
-      const tok = document.getElementById('loginTokenInput').value.trim();
+      const input = document.getElementById('loginTokenInput');
+      const tok = normalizeTokenValue(input.value);
+      input.value = tok;
       const errBox = document.getElementById('loginErrorMsg');
       errBox.style.display = 'none';
       try {
@@ -2187,6 +2242,7 @@
 
     (async function boot() {
       initSidebar();
+      initTokenInputNormalization();
       const ok = await checkAuthStatus();
       if (ok) {
         await refreshAll();

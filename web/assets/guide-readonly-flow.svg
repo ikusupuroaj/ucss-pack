@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 524" role="img" aria-labelledby="guide-readonly-flow-title guide-readonly-flow-desc">
+  <title id="guide-readonly-flow-title">ucss-pack 唯讀採集安全性原理圖</title>
+  <desc id="guide-readonly-flow-desc">說明掃描機如何透過 SSH 金鑰與指定 Port 或跳板機，以唯讀指令將遠端主機套件清單抄回本機，不在遠端安裝程式、不存密碼、不修改系統。</desc>
+
+  <defs>
+    <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#E95420"/>
+    </marker>
+    <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0066CC"/>
+    </marker>
+    <marker id="arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#666666"/>
+    </marker>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#F7F7F7"/>
+
+  <!-- Header -->
+  <text x="48" y="36" fill="#772953" font-size="12" font-weight="700" letter-spacing="0.08em" font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace">READ-ONLY SSH COLLECTION</text>
+  <text x="48" y="64" fill="#111111" font-size="20" font-weight="700" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">為什麼安全？唯讀採集原理：只抄清單、不動對方系統</text>
+
+  <!-- Trust Zones (drawn before connectors & nodes) -->
+  <rect x="48" y="88" width="312" height="368" rx="8" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+  <rect x="64" y="80" width="176" height="20" rx="2" fill="#F7F7F7"/>
+  <text x="152" y="94" fill="#772953" font-size="12" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">掃描機（你操作的這台）</text>
+
+  <rect x="720" y="88" width="352" height="368" rx="8" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+  <rect x="736" y="80" width="204" height="20" rx="2" fill="#F7F7F7"/>
+  <text x="838" y="94" fill="#772953" font-size="12" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">被掃描機（要檢查的伺服器）</text>
+
+  <!-- Connectors (drawn BEFORE boxes) -->
+  <!-- 1. SSH Key to Scanner (vertical) -->
+  <line x1="168" y1="312" x2="168" y2="284" stroke="#E95420" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+
+  <!-- 2. Scanner -> SSH Gate -> Target (horizontal) -->
+  <line x1="336" y1="236" x2="436" y2="236" stroke="#E95420" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+  <line x1="636" y1="236" x2="740" y2="236" stroke="#E95420" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+
+  <!-- 3. Optional ProxyJump route (dashed orthogonal top corridor) -->
+  <path d="M 284,192 V 144 Q 284,136 292,136 H 436" fill="none" stroke="#666666" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-muted)"/>
+  <path d="M 636,136 H 792 Q 800,136 800,144 V 184" fill="none" stroke="#666666" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-muted)"/>
+
+  <!-- 4. Read-only return path (Target -> Scanner, orthogonal bottom corridor) -->
+  <path d="M 808,280 V 312 Q 808,320 800,320 H 300 Q 292,320 292,312 V 284" fill="none" stroke="#0066CC" stroke-width="1.8" marker-end="url(#arrow-link)"/>
+
+  <!-- Connector Labels (with opaque masks & >=6px gap from stroke) -->
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">
+    <!-- Above Scanner -> Gate -->
+    <rect x="348" y="208" width="80" height="20" rx="2" fill="#F7F7F7"/>
+    <text x="388" y="222" fill="#E95420">拿金鑰進門</text>
+
+    <!-- Above Gate -> Target -->
+    <rect x="652" y="208" width="72" height="20" rx="2" fill="#F7F7F7"/>
+    <text x="688" y="222" fill="#E95420">唯讀連線</text>
+
+    <!-- Above Return path -->
+    <rect x="444" y="292" width="184" height="20" rx="2" fill="#F7F7F7"/>
+    <text x="536" y="306" fill="#0066CC">只抄寫套件清單回本機</text>
+
+    <!-- Beside Key vertical arrow -->
+    <rect x="176" y="288" width="76" height="20" rx="2" fill="#FFFFFF"/>
+    <text x="214" y="302" fill="#E95420">免填密碼</text>
+  </g>
+
+  <!-- Node: ucss-pack Console -->
+  <rect x="72" y="192" width="264" height="88" rx="6" fill="#F7F7F7"/>
+  <rect x="72" y="192" width="264" height="88" rx="6" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+  <rect x="84" y="202" width="84" height="20" rx="2" fill="#F7F7F7" stroke="#D9D9D9" stroke-width="1"/>
+  <text x="126" y="216" fill="#772953" font-size="12" font-weight="600" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">主控台採集</text>
+  <text x="204" y="246" fill="#111111" font-size="15" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">ucss-pack 掃描機</text>
+  <text x="204" y="266" fill="#666666" font-size="11.5" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">安全存回掃描機資料夾</text>
+
+  <!-- Node: SSH Key (Focal) -->
+  <rect x="72" y="312" width="192" height="80" rx="6" fill="#F7F7F7"/>
+  <rect x="72" y="312" width="192" height="80" rx="6" fill="#FFF3EE" stroke="#E95420" stroke-width="1.5"/>
+  <rect x="84" y="322" width="60" height="20" rx="2" fill="#FFFFFF" stroke="#E95420" stroke-width="1"/>
+  <text x="114" y="336" fill="#E95420" font-size="12" font-weight="600" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">門禁卡</text>
+  <text x="168" y="362" fill="#111111" font-size="14" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">SSH 金鑰驗證</text>
+  <text x="168" y="380" fill="#666666" font-size="10.5" text-anchor="middle" font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace">~/.ssh/id_ed25519</text>
+
+  <!-- Local storage note inside Left Zone -->
+  <rect x="72" y="404" width="264" height="36" rx="4" fill="#EBF4FD" stroke="#0066CC" stroke-width="1"/>
+  <text x="204" y="426" fill="#004E9E" font-size="12" font-weight="600" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">所有分析與掃描都在本機離線完成</text>
+
+  <!-- Node: Optional ProxyJump -->
+  <rect x="440" y="104" width="196" height="64" rx="6" fill="#F7F7F7"/>
+  <rect x="440" y="104" width="196" height="64" rx="6" fill="#FFFFFF" stroke="#666666" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="538" y="128" fill="#111111" font-size="13" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">跳板機 ProxyJump（選填）</text>
+  <text x="538" y="150" fill="#666666" font-size="12" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">像警衛室，有內網隔離才需填</text>
+
+  <!-- Node: SSH Port Gate -->
+  <rect x="440" y="192" width="196" height="88" rx="6" fill="#F7F7F7"/>
+  <rect x="440" y="192" width="196" height="88" rx="6" fill="#FFF8F5" stroke="#E95420" stroke-width="1.5"/>
+  <rect x="452" y="202" width="76" height="20" rx="2" fill="#FFFFFF" stroke="#E95420" stroke-width="1"/>
+  <text x="490" y="216" fill="#E95420" font-size="12" font-weight="600" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">大門號碼</text>
+  <text x="538" y="246" fill="#111111" font-size="14" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">SSH 加密通道</text>
+  <text x="538" y="266" fill="#666666" font-size="11" text-anchor="middle" font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace">Port 22 / 自訂 (如 2222)</text>
+
+  <!-- Node: Target Read-Only Query -->
+  <rect x="748" y="192" width="296" height="88" rx="6" fill="#F7F7F7"/>
+  <rect x="748" y="192" width="296" height="88" rx="6" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+  <rect x="760" y="202" width="76" height="20" rx="2" fill="#F7F7F7" stroke="#D9D9D9" stroke-width="1"/>
+  <text x="798" y="216" fill="#772953" font-size="12" font-weight="600" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">唯讀查詢</text>
+  <text x="896" y="246" fill="#111111" font-size="15" font-weight="700" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">只抄寫系統現有套件清單</text>
+  <text x="896" y="266" fill="#666666" font-size="11.5" text-anchor="middle" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">僅執行系統內建的唯讀查詢清單指令</text>
+
+  <!-- Node: Three Guarantees -->
+  <rect x="748" y="340" width="296" height="104" rx="6" fill="#E7F7E9" stroke="#38B44A" stroke-width="1.5"/>
+  <text x="764" y="366" fill="#0E8420" font-size="14" font-weight="700" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">對被掃描機的 3 個安全保證</text>
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12.5" fill="#111111">
+    <text x="764" y="390">✓ 不在對方電腦安裝任何程式或 Agent</text>
+    <text x="764" y="410">✓ 不留下暫存檔，也不更改系統設定</text>
+    <text x="764" y="430">✓ 不更新套件、不重開機，抄完就斷線</text>
+  </g>
+
+  <!-- Legend Strip -->
+  <line x1="48" y1="476" x2="1072" y2="476" stroke="#D9D9D9" stroke-width="1"/>
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12">
+    <line x1="52" y1="502" x2="84" y2="502" stroke="#E95420" stroke-width="2"/>
+    <text x="92" y="506" fill="#333333">SSH 金鑰驗證與唯讀連線</text>
+
+    <line x1="284" y1="502" x2="316" y2="502" stroke="#666666" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="324" y="506" fill="#333333">選填跳板機（ProxyJump）</text>
+
+    <line x1="532" y1="502" x2="564" y2="502" stroke="#0066CC" stroke-width="2"/>
+    <text x="572" y="506" fill="#333333">抄回套件與核心清單（僅輸出文字）</text>
+
+    <text x="1072" y="506" fill="#666666" text-anchor="end">全程不儲存任何登入密碼</text>
+  </g>
+</svg>

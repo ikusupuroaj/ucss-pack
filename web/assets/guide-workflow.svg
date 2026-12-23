@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 432" role="img" aria-labelledby="guide-workflow-title guide-workflow-desc">
+  <title id="guide-workflow-title">ucss-pack 5 大階段流程圖（本教學拆成 8 個小步帶你做）</title>
+  <desc id="guide-workflow-desc">展示 ucss-pack 的 5 大階段流程（本教學拆成 8 個小步帶你做）：安裝工具與資料庫、登記被掃描機器、唯讀抓取套件清單、三引擎交叉掃描，以及查看報告與前後比對。</desc>
+
+  <rect width="100%" height="100%" fill="#F7F7F7"/>
+
+  <!-- Header -->
+  <text x="56" y="36" fill="#772953" font-size="12" font-weight="700" letter-spacing="0.08em" font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace">UCSS-PACK WORKFLOW</text>
+  <text x="56" y="64" fill="#111111" font-size="19" font-weight="700" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">5 大階段流程（本教學拆成 8 個小步帶你做）：從裝工具到看懂報告</text>
+
+  <!-- Step Numbers -->
+  <g font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="0.12em" text-anchor="middle">
+    <text x="160" y="108" fill="#666666">01</text>
+    <text x="360" y="108" fill="#666666">02</text>
+    <text x="560" y="108" fill="#666666">03</text>
+    <text x="760" y="108" fill="#E95420">04</text>
+    <text x="960" y="108" fill="#666666">05</text>
+  </g>
+
+  <!-- Vertical Guides -->
+  <g aria-hidden="true" stroke-width="1">
+    <line x1="160" y1="118" x2="160" y2="144" stroke="#D9D9D9"/>
+    <line x1="360" y1="118" x2="360" y2="144" stroke="#D9D9D9"/>
+    <line x1="560" y1="118" x2="560" y2="144" stroke="#D9D9D9"/>
+    <line x1="760" y1="118" x2="760" y2="144" stroke="#E95420"/>
+    <line x1="960" y1="118" x2="960" y2="144" stroke="#D9D9D9"/>
+  </g>
+
+  <!-- Contiguous Horizontal Rail -->
+  <g aria-hidden="true">
+    <rect x="60" y="156" width="200" height="48" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <rect x="260" y="156" width="200" height="48" fill="#EFEFEF" stroke="#D9D9D9" stroke-width="1"/>
+    <rect x="460" y="156" width="200" height="48" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <rect x="660" y="156" width="200" height="48" fill="#FFF3EE" stroke="#E95420" stroke-width="1.5"/>
+    <rect x="860" y="156" width="200" height="48" fill="#EFEFEF" stroke="#D9D9D9" stroke-width="1"/>
+  </g>
+
+  <!-- Medallions (Opaque paper mask + border + icon) -->
+  <g aria-hidden="true">
+    <!-- 01 -->
+    <circle cx="160" cy="180" r="36" fill="#F7F7F7"/>
+    <circle cx="160" cy="180" r="36" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+    <g transform="translate(148, 168)" fill="none" stroke="#2C001E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+    </g>
+
+    <!-- 02 -->
+    <circle cx="360" cy="180" r="36" fill="#F7F7F7"/>
+    <circle cx="360" cy="180" r="36" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+    <g transform="translate(348, 168)" fill="none" stroke="#2C001E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="7" rx="2"/>
+      <rect x="3" y="13" width="18" height="7" rx="2"/>
+      <line x1="7" y1="7.5" x2="7.01" y2="7.5"/>
+      <line x1="7" y1="16.5" x2="7.01" y2="16.5"/>
+    </g>
+
+    <!-- 03 -->
+    <circle cx="560" cy="180" r="36" fill="#F7F7F7"/>
+    <circle cx="560" cy="180" r="36" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+    <g transform="translate(548, 168)" fill="none" stroke="#2C001E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 3v4a1 1 0 0 0 1 1h4"/>
+      <path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/>
+      <line x1="9" y1="13" x2="15" y2="13"/>
+      <line x1="9" y1="17" x2="15" y2="17"/>
+    </g>
+
+    <!-- 04 (Focal) -->
+    <circle cx="760" cy="180" r="36" fill="#F7F7F7"/>
+    <circle cx="760" cy="180" r="36" fill="#FFF3EE" stroke="#E95420" stroke-width="2"/>
+    <g transform="translate(748, 168)" fill="none" stroke="#E95420" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/>
+      <line x1="20" y1="20" x2="16" y2="16"/>
+    </g>
+
+    <!-- 05 -->
+    <circle cx="960" cy="180" r="36" fill="#F7F7F7"/>
+    <circle cx="960" cy="180" r="36" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+    <g transform="translate(948, 168)" fill="none" stroke="#2C001E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="4" y1="19" x2="20" y2="19"/>
+      <polyline points="4 15 8 9 12 11 16 6 20 10"/>
+    </g>
+  </g>
+
+  <!-- Menu Tags -->
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">
+    <rect x="112" y="236" width="96" height="24" rx="4" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <text x="160" y="252" fill="#772953">工具與更新</text>
+
+    <rect x="312" y="236" width="96" height="24" rx="4" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <text x="360" y="252" fill="#772953">被掃描機器</text>
+
+    <rect x="512" y="236" width="96" height="24" rx="4" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <text x="560" y="252" fill="#772953">唯讀採集</text>
+
+    <rect x="712" y="236" width="96" height="24" rx="4" fill="#FFF3EE" stroke="#E95420" stroke-width="1"/>
+    <text x="760" y="252" fill="#E95420">啟動掃描</text>
+
+    <rect x="912" y="236" width="96" height="24" rx="4" fill="#FFFFFF" stroke="#D9D9D9" stroke-width="1"/>
+    <text x="960" y="252" fill="#772953">歷史報告</text>
+  </g>
+
+  <!-- Step Titles -->
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="16" font-weight="700" text-anchor="middle">
+    <text x="160" y="292" fill="#111111">裝工具與更新</text>
+    <text x="360" y="292" fill="#111111">登記要查的機器</text>
+    <text x="560" y="292" fill="#111111">抓套件清單</text>
+    <text x="760" y="292" fill="#E95420">跑弱點掃描</text>
+    <text x="960" y="292" fill="#111111">看報告與比較</text>
+  </g>
+
+  <!-- Step Descriptions -->
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12.5" fill="#555555" text-anchor="middle">
+    <text x="160" y="318">點一下載好三套引擎</text>
+    <text x="160" y="338">與最新漏洞資料庫</text>
+
+    <text x="360" y="318">填入 IP、Port 與門禁卡</text>
+    <text x="360" y="338">不用在對方機器裝軟體</text>
+
+    <text x="560" y="318">用 SSH 只讀清單抄回本機</text>
+    <text x="560" y="338">不改系統設定、不存密碼</text>
+
+    <text x="760" y="318">三套引擎同時交叉比對</text>
+    <text x="760" y="338">幫你挑出真正能修的項目</text>
+
+    <text x="960" y="318">先看紅綠燈與可修補數</text>
+    <text x="960" y="338">還能並排比較修補前後</text>
+  </g>
+
+  <!-- Legend Strip -->
+  <line x1="56" y1="376" x2="1064" y2="376" stroke="#D9D9D9" stroke-width="1"/>
+  <g font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="12">
+    <circle cx="68" cy="404" r="6" fill="#FFFFFF" stroke="#2C001E" stroke-width="1.5"/>
+    <text x="82" y="408" fill="#555555">依序操作步驟（由左到右對應左側選單）</text>
+
+    <circle cx="380" cy="404" r="6" fill="#FFF3EE" stroke="#E95420" stroke-width="2"/>
+    <text x="394" y="408" fill="#333333">核心比對步驟（三引擎交叉檢查）</text>
+
+    <text x="1064" y="408" fill="#666666" text-anchor="end">全程在網頁介面點擊完成，不需手動打指令</text>
+  </g>
+</svg>
