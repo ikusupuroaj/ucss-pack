@@ -1,0 +1,19 @@
+{
+  "SchemaVersion": 2,
+  "Results": [
+    {
+      "Target": "var/lib/dpkg/status",
+      "Type": "ubuntu",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-0010",
+          "PkgName": "bash",
+          "InstalledVersion": "5.2.21-2ubuntu4",
+          "FixedVersion": "",
+          "Severity": "LOW",
+          "Title": "Low severity without fix"
+        }
+      ]
+    }
+  ]
+}

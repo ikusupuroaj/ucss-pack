@@ -1,0 +1,6 @@
+{
+  "trivy": {"status": "ok", "exit_code": 0, "reason": ""},
+  "syft": {"status": "ok", "exit_code": 0, "reason": ""},
+  "grype": {"status": "ok", "exit_code": 0, "reason": ""},
+  "osv": {"status": "ok", "exit_code": 0, "reason": ""}
+}

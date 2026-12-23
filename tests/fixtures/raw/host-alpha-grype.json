@@ -1,0 +1,17 @@
+{
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "CVE-2026-0001",
+        "severity": "Medium",
+        "description": "Expired exception sample",
+        "fix": {"state": "fixed", "versions": ["8.5.0-2ubuntu10.1"]}
+      },
+      "artifact": {
+        "name": "curl",
+        "version": "8.5.0-2ubuntu10",
+        "type": "deb"
+      }
+    }
+  ]
+}

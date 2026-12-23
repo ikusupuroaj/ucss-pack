@@ -1,0 +1,11 @@
+{
+  "target_uid": "host-000000000001",
+  "os_pretty": "Ubuntu 24.04.1 LTS",
+  "kernel_running": "6.8.0-45-generic",
+  "reboot_required": false,
+  "reboot_pkgs": [],
+  "livepatch": "未提供（離線採集）",
+  "eol": false,
+  "eol_note": "",
+  "modules": ["ext4", "overlay"]
+}

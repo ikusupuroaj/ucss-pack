@@ -35,6 +35,10 @@ def now_tpe() -> str:
     return datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)")
 
 
+def today_tpe() -> str:
+    return datetime.now(TZ_TPE).strftime("%Y-%m-%d")
+
+
 def get_scan_mode() -> str:
     val = os.environ.get("UCSS_OFFLINE", "").strip().lower()
     return "offline" if val in ("1", "true", "yes", "offline") else "online"
@@ -302,16 +306,26 @@ def pick_best_fixed(a: str, b: str, installed: str = "") -> str:
 
 
 def load_json_safe(path: str):
-    if not path or not os.path.exists(path) or os.path.getsize(path) == 0:
+    if not path:
         return None
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        raw = f.read()
+    try:
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            return None
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    if not raw.strip():
+        return None
     try:
         return json.loads(raw)
-    except json.JSONDecodeError:
-        dec = json.JSONDecoder()
-        obj, _ = dec.raw_decode(raw)
-        return obj
+    except (json.JSONDecodeError, ValueError):
+        try:
+            dec = json.JSONDecoder()
+            obj, _ = dec.raw_decode(raw.lstrip())
+            return obj
+        except (json.JSONDecodeError, ValueError):
+            return None
 
 
 def load_exceptions(path: str) -> list:
@@ -325,23 +339,244 @@ def load_exceptions(path: str) -> list:
     return []
 
 
-def is_exception_match(exc_list: list, target: str, cve_id: str, pkg: str, pkg_key: str = ""):
-    pkg_low = (pkg or "").strip().lower()
-    pkey_low = (pkg_key or pkg_low).strip().lower()
-    for e in exc_list:
-        ecve = norm_id(str(e.get("id") or e.get("cve") or ""))
-        if not ecve or ecve != cve_id:
+ENGINE_STATUS_LABELS = {
+    "ok": "正常",
+    "failed": "失敗",
+    "skipped": "略過",
+    "not_selected": "未執行",
+    "no_record": "無執行紀錄",
+}
+ENGINE_DISPLAY_NAMES = {
+    "trivy": "Trivy",
+    "syft": "Syft",
+    "grype": "Grype",
+    "osv": "OSV-Scanner",
+}
+INCOMPLETE_ENGINE_STATUSES = {"failed", "skipped", "no_record"}
+
+
+def verify_target_engines(raw_dir: str, target_name: str) -> dict:
+    """Verify per-engine execution records against actual output files in raw_dir."""
+    eng_files = {
+        "trivy": os.path.join(raw_dir, f"{target_name}-trivy.json"),
+        "syft": os.path.join(raw_dir, f"{target_name}.cdx.json"),
+        "grype": os.path.join(raw_dir, f"{target_name}-grype.json"),
+        "osv": os.path.join(raw_dir, f"{target_name}-osv.json"),
+    }
+    meta_path = os.path.join(raw_dir, f"{target_name}-engines.json")
+    meta = load_json_safe(meta_path)
+    has_record = isinstance(meta, dict)
+    engines = {}
+    incomplete_engines = []
+
+    for eng in ("trivy", "syft", "grype", "osv"):
+        out_path = eng_files[eng]
+        rec = meta.get(eng) if (has_record and isinstance(meta.get(eng), dict)) else None
+        if rec is not None:
+            st = str(rec.get("status") or "").strip()
+            ec = rec.get("exit_code")
+            reason = str(rec.get("reason") or "").strip()
+            if st not in ("ok", "failed", "skipped", "not_selected"):
+                st = "failed"
+                reason = reason or "invalid_status"
+            if st == "ok":
+                parsed = load_json_safe(out_path)
+                if parsed is None:
+                    st = "failed"
+                    reason = "invalid_or_missing_output"
+            engines[eng] = {"status": st, "exit_code": ec, "reason": reason}
+        else:
+            if os.path.exists(out_path):
+                parsed = load_json_safe(out_path)
+                if parsed is not None:
+                    engines[eng] = {"status": "ok", "exit_code": 0, "reason": ""}
+                else:
+                    engines[eng] = {"status": "failed", "exit_code": None, "reason": "invalid_or_missing_output"}
+            else:
+                engines[eng] = {"status": "no_record", "exit_code": None, "reason": "no_engine_record"}
+
+        if engines[eng]["status"] in INCOMPLETE_ENGINE_STATUSES:
+            incomplete_engines.append(eng)
+
+    return {
+        "has_record": has_record,
+        "engines": engines,
+        "scan_incomplete": bool(incomplete_engines),
+        "incomplete_engines": incomplete_engines,
+    }
+
+
+def validate_expiry_date(expires_str, today_str: str = None) -> tuple:
+    """Validate YYYY-MM-DD expiry date against today_str (Asia/Taipei by default)."""
+    s = str(expires_str or "").strip()
+    if not s:
+        return ("valid", "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return ("invalid_date", "到期日格式錯誤")
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        return ("invalid_date", "到期日格式錯誤")
+    ref_today = (today_str or "").strip() or today_tpe()
+    if s < ref_today:
+        return ("expired", "例外已到期")
+    return ("valid", "")
+
+
+def _exc_pkg_matches(epkg: str, cand_pkg: str, cand_key: str = "") -> bool:
+    epkg_low = (epkg or "").strip().lower()
+    epkg_norm = epkg_low.replace("_", "-")
+    cand_low = (cand_pkg or "").strip().lower()
+    cand_norm = cand_low.replace("_", "-")
+    ckey_low = (cand_key or cand_low).strip().lower()
+    return (
+        epkg_low == cand_low
+        or epkg_norm == cand_norm
+        or epkg_low == ckey_low
+        or epkg_norm == ckey_low.replace("_", "-")
+    )
+
+
+def evaluate_exception(
+    exc_list: list,
+    target: str,
+    cve_id: str,
+    pkg: str,
+    pkg_key: str = "",
+    today_str: str = None,
+    source_package: str = "",
+    affected_packages=None,
+) -> dict:
+    """Evaluate matching exception rules with expiry, status (in_triage), and package coverage."""
+    ref_today = (today_str or "").strip() or today_tpe()
+    norm_cve = norm_id(cve_id or "")
+    aff_list = [str(p).strip() for p in (affected_packages or []) if str(p).strip()]
+    src_pkg = (source_package or "").strip()
+
+    expired_rules = []
+    invalid_date_rules = []
+    triage_rules = []
+    partial_rules = []
+    covered_pkgs = set()
+
+    for e in (exc_list or []):
+        if not isinstance(e, dict):
             continue
-        etgt = str(e.get("target") or "*")
-        epkg = str(e.get("package") or "*").strip()
+        ecve = norm_id(str(e.get("id") or e.get("cve") or ""))
+        if not ecve or ecve != norm_cve:
+            continue
+        etgt = str(e.get("target") or "*").strip() or "*"
         if etgt != "*" and etgt != target:
             continue
-        if epkg != "*":
-            epkg_low = epkg.lower()
-            if epkg_low != pkg_low and epkg_low != pkey_low and epkg_low.replace("_", "-") != pkey_low:
+
+        epkg = str(e.get("package") or "*").strip() or "*"
+        full_match = False
+        hits = []
+        if epkg == "*":
+            full_match = True
+        elif src_pkg and _exc_pkg_matches(epkg, src_pkg):
+            full_match = True
+        elif aff_list:
+            hits = [p for p in aff_list if _exc_pkg_matches(epkg, p)]
+            if not hits:
                 continue
-        return e
-    return None
+            if len(aff_list) <= 1:
+                full_match = True
+        else:
+            if not _exc_pkg_matches(epkg, pkg, pkg_key):
+                continue
+            full_match = True
+
+        exp_state, _ = validate_expiry_date(e.get("expires"), ref_today)
+        if exp_state == "invalid_date":
+            invalid_date_rules.append(e)
+            continue
+        if exp_state == "expired":
+            expired_rules.append(e)
+            continue
+
+        exc_status = str(e.get("status") or "risk_accepted").strip().lower()
+        if exc_status == "in_triage":
+            triage_rules.append(e)
+            continue
+
+        if full_match:
+            return {
+                "excepted": True,
+                "rule": e,
+                "expired_exception": False,
+                "invalid_exception_date": False,
+                "in_triage": False,
+                "partial_exception": "",
+                "partial_exception_pkgs": [],
+                "warnings": [],
+            }
+        partial_rules.append(e)
+        covered_pkgs.update(hits)
+
+    if aff_list and len(aff_list) > 1 and all(p in covered_pkgs for p in aff_list):
+        return {
+            "excepted": True,
+            "rule": partial_rules[0] if partial_rules else None,
+            "expired_exception": False,
+            "invalid_exception_date": False,
+            "in_triage": False,
+            "partial_exception": "",
+            "partial_exception_pkgs": [],
+            "warnings": [],
+        }
+
+    partial_pkgs = sorted(covered_pkgs)
+    partial_label = f"部分套用例外：{', '.join(partial_pkgs)}" if partial_pkgs else ""
+    rep_rule = (
+        triage_rules[0]
+        if triage_rules
+        else (
+            partial_rules[0]
+            if partial_rules
+            else (
+                expired_rules[0]
+                if expired_rules
+                else (invalid_date_rules[0] if invalid_date_rules else None)
+            )
+        )
+    )
+    warnings = []
+    if invalid_date_rules:
+        warnings.append(f"例外規則 {norm_cve} 到期日格式錯誤")
+    return {
+        "excepted": False,
+        "rule": rep_rule,
+        "expired_exception": bool(expired_rules),
+        "invalid_exception_date": bool(invalid_date_rules),
+        "in_triage": bool(triage_rules),
+        "partial_exception": partial_label,
+        "partial_exception_pkgs": partial_pkgs,
+        "warnings": warnings,
+    }
+
+
+def is_exception_match(
+    exc_list: list,
+    target: str,
+    cve_id: str,
+    pkg: str,
+    pkg_key: str = "",
+    today_str: str = None,
+    source_package: str = "",
+    affected_packages=None,
+):
+    res = evaluate_exception(
+        exc_list,
+        target,
+        cve_id,
+        pkg,
+        pkg_key=pkg_key,
+        today_str=today_str,
+        source_package=source_package,
+        affected_packages=affected_packages,
+    )
+    return res["rule"] if res["excepted"] else None
 
 
 def _load_host_info(rt_path: str, fallback_name: str, target_src: str = "") -> dict:
@@ -1066,25 +1301,44 @@ def update_reports_index(reports_root: str):
     _atomic_write(idx_path, lambda f: json.dump(entries, f, ensure_ascii=False, indent=2))
 
 
-def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
+def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", today_str: str = ""):
+    ref_today = (today_str or "").strip() or today_tpe()
     raw_dir = os.path.join(report_dir, "raw")
-    targets = load_json_safe(os.path.join(report_dir, "targets.json")) or []
+    targets = load_json_safe(os.path.join(report_dir, "targets.json"))
+    if not isinstance(targets, list):
+        targets = []
     exc_list = load_exceptions(exceptions_path)
     tool_versions = load_json_safe(os.path.join(report_dir, "tool_versions.json"))
     if not isinstance(tool_versions, dict):
         tool_versions = {}
+
+    invalid_exc_warnings = []
+    for idx, e in enumerate(exc_list):
+        if not isinstance(e, dict):
+            continue
+        exp_raw = str(e.get("expires") or "").strip()
+        if not exp_raw:
+            continue
+        st, _ = validate_expiry_date(exp_raw, ref_today)
+        if st == "invalid_date":
+            eid = str(e.get("id") or e.get("cve") or f"#{idx + 1}").strip()
+            etgt = str(e.get("target") or "*").strip() or "*"
+            epkg = str(e.get("package") or "*").strip() or "*"
+            invalid_exc_warnings.append(f"例外規則 {eid}（{etgt} / {epkg}）到期日格式錯誤：「{exp_raw}」（已視為失效）")
 
     findings = {}
     engine_counts = Counter()
     raw_totals = {}
     runtimes = {}
     packages_by_target = {}
+    target_engines = {}
 
     for t in targets:
         name = t["name"]
         kind = t.get("kind") or "host-collected"
         runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind, t.get("src") or "")
         runtimes[name]["kind"] = kind
+        target_engines[name] = verify_target_engines(raw_dir, name)
         packages_by_target[name] = extract_packages_from_sbom(os.path.join(raw_dir, f"{name}.cdx.json"))
         parse_trivy(os.path.join(raw_dir, f"{name}-trivy.json"), name, findings, engine_counts, raw_totals)
         parse_grype(os.path.join(raw_dir, f"{name}-grype.json"), name, findings, engine_counts, raw_totals)
@@ -1092,8 +1346,19 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
 
     rows = []
     exc_hit_count = 0
+    expired_exc_count = 0
     for rec in findings.values():
-        exc = is_exception_match(exc_list, rec["target"], rec["id"], rec["package"], rec.get("pkg_key", ""))
+        exc_eval = evaluate_exception(
+            exc_list,
+            rec["target"],
+            rec["id"],
+            rec["package"],
+            pkg_key=rec.get("pkg_key", ""),
+            today_str=ref_today,
+            source_package=rec.get("source_package", ""),
+            affected_packages=rec.get("affected_packages"),
+        )
+        exc = exc_eval["rule"] or {}
         eng_list = sorted(rec["engines"])
         item = {
             "target": rec["target"],
@@ -1111,15 +1376,21 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "engine_count": len(eng_list),
             "title": rec["title"],
             "source_path": ", ".join(rec.get("source_paths") or []),
-            "excepted": bool(exc),
-            "exception_reason": (exc or {}).get("reason") or "",
-            "exception_expires": (exc or {}).get("expires") or "",
-            "exception_approver": str((exc or {}).get("approver") or "").strip(),
-            "exception_ticket": str((exc or {}).get("ticket") or "").strip(),
-            "exception_status": str((exc or {}).get("status") or "").strip(),
+            "excepted": bool(exc_eval["excepted"]),
+            "expired_exception": bool(exc_eval["expired_exception"]),
+            "invalid_exception_date": bool(exc_eval["invalid_exception_date"]),
+            "in_triage": bool(exc_eval["in_triage"]),
+            "partial_exception": exc_eval["partial_exception"],
+            "exception_reason": exc.get("reason") or "",
+            "exception_expires": exc.get("expires") or "",
+            "exception_approver": str(exc.get("approver") or "").strip(),
+            "exception_ticket": str(exc.get("ticket") or "").strip(),
+            "exception_status": str(exc.get("status") or "").strip(),
         }
         if item["excepted"]:
             exc_hit_count += 1
+        if item["expired_exception"]:
+            expired_exc_count += 1
         rows.append(item)
 
     rows.sort(key=lambda r: (
@@ -1168,11 +1439,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     for eng in ("trivy", "grype", "osv"):
         er = [r for r in active_rows if eng in r["engines"]]
         efix = sum(1 for r in er if r["fixed"])
+        st_counts = Counter(target_engines[t["name"]]["engines"][eng]["status"] for t in targets)
         engine_breakdown[eng] = {
             "total": len(er),
             "fixable": efix,
             "unfixable": len(er) - efix,
             "raw_total": engine_counts.get(eng, 0),
+            "status_counts": dict(st_counts),
         }
 
     target_cards = []
@@ -1182,11 +1455,19 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     blindspots = []
     reboot_count = 0
     eol_count = 0
+    incomplete_targets_count = 0
     host_health = Counter()
 
     for t in targets:
         name = t["name"]
         rt = runtimes[name]
+        te = target_engines[name]
+        eng_st = te["engines"]
+        scan_incomplete = te["scan_incomplete"]
+        inc_eng_names = [ENGINE_DISPLAY_NAMES.get(e, e) for e in te["incomplete_engines"]]
+        if scan_incomplete:
+            incomplete_targets_count += 1
+
         t_rows = [r for r in active_rows if r["target"] == name]
         t_hi_fix = sum(1 for r in t_rows if r["fixed"] and r["severity"] in ("CRITICAL", "HIGH"))
         t_fix = sum(1 for r in t_rows if r["fixed"])
@@ -1197,25 +1478,37 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         for eng in ("trivy", "grype", "osv"):
             er = [r for r in t_rows if eng in r["engines"]]
             efix = sum(1 for r in er if r["fixed"])
+            st_info = eng_st.get(eng, {})
             hec[eng] = {
                 "total": len(er),
                 "fixable": efix,
                 "unfixable": len(er) - efix,
                 "raw_total": raw_totals.get((name, eng), 0),
+                "status": st_info.get("status", "no_record"),
+                "reason": st_info.get("reason", ""),
             }
         host_engine_counts[name] = hec
         if rt["reboot_required"]:
             reboot_count += 1
         if rt["eol"]:
             eol_count += 1
+
+        for eng in ("trivy", "syft", "grype", "osv"):
+            st = eng_st[eng]["status"]
+            if st in INCOMPLETE_ENGINE_STATUSES:
+                st_txt = ENGINE_STATUS_LABELS.get(st, st)
+                rsn = eng_st[eng].get("reason") or ""
+                rsn_txt = f"（{rsn}）" if rsn else ""
+                blindspots.append(f"{name}：{ENGINE_DISPLAY_NAMES[eng]} {st_txt}{rsn_txt}，此主機掃描不完整")
+
         other_max = max(t_grype, t_osv, t_trivy)
         if other_max > 0:
             zero_engines = []
-            if t_trivy == 0:
+            if t_trivy == 0 and eng_st["trivy"]["status"] == "ok":
                 zero_engines.append("Trivy")
-            if t_grype == 0:
+            if t_grype == 0 and eng_st["grype"]["status"] == "ok":
                 zero_engines.append("Grype")
-            if t_osv == 0:
+            if t_osv == 0 and eng_st["osv"]["status"] == "ok":
                 zero_engines.append("OSV-Scanner")
             if zero_engines:
                 reason = "（可能已過標準支援期，或資料庫尚未涵蓋此版本）" if rt["eol"] else "（建議搭配其他工具結果一起判讀）"
@@ -1223,12 +1516,23 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
 
         if t_hi_fix > 0:
             level = "crit"
-            label = "先處理（已過 EOL）" if rt["eol"] else "先處理"
+            if rt["eol"] and scan_incomplete:
+                label = "先處理（已過 EOL，掃描不完整）"
+            elif rt["eol"]:
+                label = "先處理（已過 EOL）"
+            elif scan_incomplete:
+                label = "先處理（掃描不完整）"
+            else:
+                label = "先處理"
             host_health["crit"] += 1
         elif rt["eol"]:
             level = "eol"
-            label = "已過 EOL，需汰換或納管 Pro ESM"
+            label = "已過 EOL，需汰換或納管 Pro ESM（掃描不完整）" if scan_incomplete else "已過 EOL，需汰換或納管 Pro ESM"
             host_health["eol"] += 1
+        elif scan_incomplete:
+            level = "incomplete"
+            label = f"掃描不完整（{', '.join(inc_eng_names)}）"
+            host_health["incomplete"] += 1
         elif rt["reboot_required"]:
             level = "warn"
             label = "排程處理"
@@ -1261,6 +1565,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "kind_label": KIND_LABEL.get(rt["kind"], rt["kind"]),
             "level": level,
             "label": label,
+            "scan_incomplete": scan_incomplete,
+            "incomplete_engines": te["incomplete_engines"],
+            "engine_statuses": eng_st,
             "os_pretty": rt["os_pretty"],
             "kernel_running": rt["kernel_running"],
             "reboot_required": rt["reboot_required"],
@@ -1387,7 +1694,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "high_fixable": len(high_fixable),
             "reboot_required": reboot_count,
             "eol_targets": eol_count,
+            "incomplete_targets": incomplete_targets_count,
             "excepted_count": exc_hit_count,
+            "expired_exceptions": expired_exc_count,
+            "invalid_exception_dates": len(invalid_exc_warnings),
             "consensus_3": consensus_3,
             "consensus_2": consensus_2,
             "single_1": single_1,
@@ -1395,6 +1705,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "engine_counts": dict(engine_counts),
         "engine_breakdown": engine_breakdown,
         "host_engine_counts": host_engine_counts,
+        "target_engines": target_engines,
         "active_keys": sorted(key_meta.keys()),
         "key_meta": key_meta,
     }
@@ -1419,11 +1730,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "report_dir": summary["report_dir"],
         "tool_versions": tool_versions,
         "kpis": summary["kpis"],
+        "exception_warnings": invalid_exc_warnings,
         "sev_counts": dict(sev_counts),
         "host_health": dict(host_health),
         "engine_counts": summary["engine_counts"],
         "engine_breakdown": engine_breakdown,
         "host_engine_counts": host_engine_counts,
+        "target_engines": target_engines,
         "target_cards": target_cards,
         "top_actions": top_actions,
         "blindspots": blindspots,
@@ -1481,6 +1794,7 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .host-acc.crit { border-left-color:var(--crit); }
 .host-acc.warn { border-left-color:var(--warn); }
 .host-acc.eol { border-left-color:var(--orange); }
+.host-acc.incomplete { border-left-color:#D46010; }
 .host-acc summary { list-style:none; padding:12px 16px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
 .host-acc summary::-webkit-details-marker { display:none; }
 .host-acc summary:hover { background:#FAFAFA; }
@@ -1488,7 +1802,7 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .kv b { color:var(--muted); font-weight:500; font-size:11.5px; display:block; }
 .pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; font-weight:600; white-space:nowrap; }
 .pill.crit { background:var(--crit); } .pill.warn { background:var(--warn); } .pill.ok { background:var(--ok); }
-.pill.eol { background:#5E2750; } .pill.eol-alert { background:var(--orange); } .pill.eng { background:var(--aub2); } .pill.exc { background:#666; }
+.pill.eol { background:#5E2750; } .pill.eol-alert { background:var(--orange); } .pill.incomplete { background:#D46010; } .pill.eng { background:var(--aub2); } .pill.exc { background:#666; }
 .diff-unmatched-card { border:1px solid #F2C4AE; border-left:4px solid var(--orange); background:#FFF7F3; border-radius:8px; padding:12px 16px; margin-bottom:14px; }
 .diff-unmatched-card h3 { margin:0 0 8px; font-size:14px; color:#9E330B; }
 .diff-unmatched-list { list-style:none; padding:0; margin:0; display:grid; gap:6px; font-size:12.5px; }
@@ -1567,6 +1881,7 @@ footer a { color:var(--aub2); }
     <div class="card">
       <h2>整體狀態</h2>
       <div class="kpis" id="kpiBox"></div>
+      <div id="overviewAlerts"></div>
       <div class="charts" id="chartsBox"></div>
     </div>
     <div class="card">
@@ -1588,6 +1903,7 @@ footer a { color:var(--aub2); }
         <select id="hLevel">
           <option value="">全部狀態</option>
           <option value="crit">先處理</option>
+          <option value="incomplete">掃描不完整</option>
           <option value="eol">已過 EOL 警示</option>
           <option value="warn">排程處理</option>
           <option value="ok">正常</option>
@@ -1629,6 +1945,10 @@ footer a { color:var(--aub2); }
           <div class="small">採用 Google OSV 開放漏洞庫，擅長 Python、Node.js、Go 等程式語言相依套件與開源生態系之精準比對。</div>
         </div>
       </div>
+    </div>
+    <div class="card">
+      <h2>各主機引擎執行狀態</h2>
+      <div id="hostEngStatusBox"></div>
     </div>
     <div class="card">
       <h2>可能漏報的主機</h2>
@@ -1797,17 +2117,32 @@ const k = DATA.kpis;
 document.getElementById('kpiBox').innerHTML = [
   ['受檢主機／映像', k.target_count, ''],
   ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
+  ['掃描不完整', k.incomplete_targets || 0, (k.incomplete_targets || 0) > 0 ? 'warn' : ''],
   ['待重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
   ['已過支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
   ['三套都報', k.consensus_3, ''],
   ['已接受例外', k.excepted_count, ''],
+  ['到期例外', k.expired_exceptions || 0, (k.expired_exceptions || 0) > 0 ? 'warn' : ''],
 ].map(([l,v,cls]) => `<div class="kpi ${cls}"><div class="val">${v}</div><div class="lbl">${esc(l)}</div></div>`).join('');
+
+const ovAlerts = [];
+if ((k.incomplete_targets || 0) > 0) {
+  ovAlerts.push(`目前有 ${k.incomplete_targets} 台主機掃描不完整（引擎失敗、略過或無執行紀錄），請見「主機清單」與「工具比較」。`);
+}
+if ((k.expired_exceptions || 0) > 0) {
+  ovAlerts.push(`目前有 ${k.expired_exceptions} 筆漏洞命中「已到期」的例外規則，已失效並重新列入待處理清單。`);
+}
+(DATA.exception_warnings || []).forEach(w => ovAlerts.push(w));
+document.getElementById('overviewAlerts').innerHTML = ovAlerts.length
+  ? `<div style="margin-bottom:12px;">${ovAlerts.map(m => `<div class="note-box">⚠ ${esc(m)}</div>`).join('')}</div>`
+  : '';
 
 const sc = DATA.sev_counts || {};
 const hh = DATA.host_health || {};
 document.getElementById('chartsBox').innerHTML = [
   donutCard('主機狀態', [
     { label: '先處理', value: hh.crit || 0, color: '#C7162B' },
+    { label: '掃描不完整', value: hh.incomplete || 0, color: '#D46010' },
     { label: '已過 EOL 警示', value: hh.eol || 0, color: '#E95420' },
     { label: '排程處理', value: hh.warn || 0, color: '#D49A00' },
     { label: '正常', value: hh.ok || 0, color: '#0E8420' },
@@ -1824,22 +2159,51 @@ document.getElementById('chartsBox').innerHTML = [
   ]),
 ].join('');
 
+const ENG_STATUS_TEXT = {
+  ok: '正常',
+  failed: '失敗',
+  skipped: '略過',
+  not_selected: '未執行',
+  no_record: '無執行紀錄',
+};
+
+function fmtEngAggregateLabel(stCounts) {
+  const counts = stCounts || {};
+  const okN = counts.ok || 0;
+  if (okN > 0) return null;
+  for (const st of ['failed', 'skipped', 'no_record', 'not_selected']) {
+    if ((counts[st] || 0) > 0) return ENG_STATUS_TEXT[st] || st;
+  }
+  return '無執行紀錄';
+}
+
 const eb = DATA.engine_breakdown || {};
 document.getElementById('engCompareBox').innerHTML = [
   ['trivy', 'Trivy'],
   ['grype', 'Grype'],
   ['osv', 'OSV-Scanner'],
 ].map(([key, label]) => {
-  const st = eb[key] || { total: 0, fixable: 0, unfixable: 0, raw_total: (DATA.engine_counts || {})[key] || 0 };
+  const st = eb[key] || { total: 0, fixable: 0, unfixable: 0, raw_total: (DATA.engine_counts || {})[key] || 0, status_counts: {} };
+  const scMap = st.status_counts || {};
   const ver = tv[key] ? `<span class="small mono">${esc(tv[key])}</span>` : '';
+  const nonOkTags = ['failed', 'skipped', 'not_selected', 'no_record']
+    .filter(s => (scMap[s] || 0) > 0)
+    .map(s => `${ENG_STATUS_TEXT[s]} ${scMap[s]} 台`)
+    .join('｜');
+  const aggFallback = DATA.target_cards.length ? fmtEngAggregateLabel(scMap) : null;
+  const statsHtml = aggFallback
+    ? `<div class="eng-stats">
+        <div class="eng-stat" style="grid-column:1/-1;"><div class="n" style="font-size:15px;">${esc(aggFallback)}</div><div class="t">無成功掃描紀錄</div></div>
+      </div>`
+    : `<div class="eng-stats">
+        <div class="eng-stat"><div class="n">${st.total || 0}</div><div class="t">總計</div></div>
+        <div class="eng-stat"><div class="n fix">${st.fixable || 0}</div><div class="t">可修補</div></div>
+        <div class="eng-stat"><div class="n unfix">${st.unfixable || 0}</div><div class="t">暫無修補</div></div>
+      </div>`;
   return `<div class="eng-card">
     <div class="eng-head"><span class="eng-title">${esc(label)}</span>${ver}</div>
-    <div class="eng-stats">
-      <div class="eng-stat"><div class="n">${st.total || 0}</div><div class="t">總計</div></div>
-      <div class="eng-stat"><div class="n fix">${st.fixable || 0}</div><div class="t">可修補</div></div>
-      <div class="eng-stat"><div class="n unfix">${st.unfixable || 0}</div><div class="t">暫無修補</div></div>
-    </div>
-    <div class="small" style="margin-top:6px;">原始掃描筆數：${st.raw_total || 0}</div>
+    ${statsHtml}
+    <div class="small" style="margin-top:6px;">原始掃描筆數：${aggFallback ? esc(aggFallback) : (st.raw_total || 0)}${nonOkTags ? `｜${esc(nonOkTags)}` : ''}</div>
   </div>`;
 }).join('');
 
@@ -1871,9 +2235,23 @@ function renderHosts() {
   document.getElementById('hCount').textContent = `顯示 ${list.length}／${DATA.target_cards.length} 台`;
   document.getElementById('hostList').innerHTML = list.map((t, idx) => {
     const hc = (DATA.host_engine_counts && DATA.host_engine_counts[t.name]) || {};
-    const hT = hc.trivy || { total: t.trivy || 0, fixable: 0, unfixable: 0 };
-    const hG = hc.grype || { total: t.grype || 0, fixable: 0, unfixable: 0 };
-    const hO = hc.osv || { total: t.osv || 0, fixable: 0, unfixable: 0 };
+    const est = t.engine_statuses || ((DATA.target_engines && DATA.target_engines[t.name] && DATA.target_engines[t.name].engines) || {});
+    const hT = hc.trivy || { total: t.trivy || 0, fixable: 0, unfixable: 0, status: (est.trivy && est.trivy.status) || 'ok', reason: (est.trivy && est.trivy.reason) || '' };
+    const hG = hc.grype || { total: t.grype || 0, fixable: 0, unfixable: 0, status: (est.grype && est.grype.status) || 'ok', reason: (est.grype && est.grype.reason) || '' };
+    const hO = hc.osv || { total: t.osv || 0, fixable: 0, unfixable: 0, status: (est.osv && est.osv.status) || 'ok', reason: (est.osv && est.osv.reason) || '' };
+    const hS = est.syft || { status: 'ok', reason: '' };
+    const fmtSum = engObj => {
+      const st = engObj.status || 'ok';
+      if (st === 'ok') return `<strong>${engObj.total}</strong>`;
+      const pillCls = st === 'not_selected' ? 'exc' : 'incomplete';
+      return `<span class="pill ${pillCls}">${esc(ENG_STATUS_TEXT[st] || st)}</span>`;
+    };
+    const fmtDetail = engObj => {
+      const st = engObj.status || 'ok';
+      if (st === 'ok') return `總計 ${engObj.total}（可修 ${engObj.fixable}／無修 ${engObj.unfixable}）`;
+      const txt = ENG_STATUS_TEXT[st] || st;
+      return `<strong>${esc(txt)}</strong>${engObj.reason ? `（${esc(engObj.reason)}）` : ''}`;
+    };
     const addrStr = t.host_addr ? (t.host_port ? `${t.host_addr}:${t.host_port}` : t.host_addr) : '';
     const hasMeta = Boolean(t.owner || addrStr || t.host_notes);
     const pillCls = t.level === 'eol' ? 'eol-alert' : t.level;
@@ -1887,9 +2265,10 @@ function renderHosts() {
           ${addrStr ? `<span class="mono small" style="margin-left:8px;color:var(--muted);">${esc(addrStr)}</span>` : ''}
           ${t.eol ? '<span class="pill eol" style="margin-left:6px;">已過支援 EOL</span>' : ''}
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
+          ${t.scan_incomplete && t.level !== 'incomplete' ? '<span class="pill incomplete" style="margin-left:6px;">掃描不完整</span>' : ''}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span class="small">Trivy <strong>${hT.total}</strong>｜Grype <strong>${hG.total}</strong>｜OSV <strong>${hO.total}</strong></span>
+          <span class="small">Trivy ${fmtSum(hT)}｜Grype ${fmtSum(hG)}｜OSV ${fmtSum(hO)}</span>
           <span class="small">高危可修 <strong>${t.high_fixable}</strong>／總數 ${t.active_total}</span>
           <span class="pill ${pillCls}">${esc(t.label)}</span>
         </div>
@@ -1904,9 +2283,10 @@ function renderHosts() {
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
         <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
-        <div class="kv"><b>Trivy</b>總計 ${hT.total}（可修 ${hT.fixable}／無修 ${hT.unfixable}）</div>
-        <div class="kv"><b>Grype</b>總計 ${hG.total}（可修 ${hG.fixable}／無修 ${hG.unfixable}）</div>
-        <div class="kv"><b>OSV-Scanner</b>總計 ${hO.total}（可修 ${hO.fixable}／無修 ${hO.unfixable}）</div>
+        <div class="kv"><b>Trivy</b>${fmtDetail(hT)}</div>
+        <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(hS.reason)}）` : ''}`}</div>
+        <div class="kv"><b>Grype</b>${fmtDetail(hG)}</div>
+        <div class="kv"><b>OSV-Scanner</b>${fmtDetail(hO)}</div>
         ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
@@ -1932,7 +2312,40 @@ document.getElementById('consensusBox').innerHTML = `
   </div>`;
 document.getElementById('blindspotBox').innerHTML = DATA.blindspots.length
   ? DATA.blindspots.map(b => `<div class="note-box">⚠ ${esc(b)}</div>`).join('')
-  : '<div class="small">目前沒有出現單一工具報 0 筆、其他工具卻找到漏洞的情況。</div>';
+  : '<div class="small">目前沒有出現引擎失敗或單一工具報 0 筆、其他工具卻找到漏洞的情況。</div>';
+
+function fmtHostEngCell(stObj, countVal) {
+  const st = (stObj && stObj.status) || 'no_record';
+  if (st === 'ok') {
+    return countVal === null
+      ? '<span class="pill ok">正常</span>'
+      : `<span class="pill ok">正常</span> <span class="small">${countVal} 筆</span>`;
+  }
+  const pillCls = st === 'not_selected' ? 'exc' : (st === 'failed' ? 'crit' : 'incomplete');
+  const txt = ENG_STATUS_TEXT[st] || st;
+  const rsn = stObj && stObj.reason ? ` <span class="small">(${esc(stObj.reason)})</span>` : '';
+  return `<span class="pill ${pillCls}">${esc(txt)}</span>${rsn}`;
+}
+
+document.getElementById('hostEngStatusBox').innerHTML = DATA.target_cards.length
+  ? `<div style="overflow-x:auto;"><table>
+      <thead><tr><th>主機</th><th>Trivy</th><th>Syft (SBOM)</th><th>Grype</th><th>OSV-Scanner</th></tr></thead>
+      <tbody>${DATA.target_cards.map(t => {
+        const te = (DATA.target_engines && DATA.target_engines[t.name] && DATA.target_engines[t.name].engines) || t.engine_statuses || {};
+        const hc = (DATA.host_engine_counts && DATA.host_engine_counts[t.name]) || {};
+        const tCnt = (hc.trivy && hc.trivy.total) ?? t.trivy ?? 0;
+        const gCnt = (hc.grype && hc.grype.total) ?? t.grype ?? 0;
+        const oCnt = (hc.osv && hc.osv.total) ?? t.osv ?? 0;
+        return `<tr>
+          <td><strong>${esc(t.name)}</strong></td>
+          <td>${fmtHostEngCell(te.trivy, tCnt)}</td>
+          <td>${fmtHostEngCell(te.syft, null)}</td>
+          <td>${fmtHostEngCell(te.grype, gCnt)}</td>
+          <td>${fmtHostEngCell(te.osv, oCnt)}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>`
+  : '<div class="small">尚無主機資料。</div>';
 
 function renderModSearch() {
   const q = document.getElementById('modSearch').value.trim().toLowerCase();
@@ -1986,10 +2399,18 @@ function renderTable() {
       r.exception_approver ? `核准人：${esc(r.exception_approver)}` : '',
       r.exception_ticket ? `工單：${esc(r.exception_ticket)}` : '',
     ].filter(Boolean).join('｜');
+    const excTags = [
+      r.excepted ? '<span class="pill exc">例外</span>' : '',
+      r.expired_exception ? '<span class="pill warn">例外已到期</span>' : '',
+      r.in_triage ? '<span class="pill eng">評估中</span>' : '',
+      r.partial_exception ? `<span class="pill warn">${esc(r.partial_exception)}</span>` : '',
+      r.invalid_exception_date ? '<span class="pill crit">到期日格式錯誤</span>' : '',
+    ].filter(Boolean).join(' ');
+    const hasExcInfo = Boolean(r.excepted || r.expired_exception || r.in_triage || r.partial_exception || r.invalid_exception_date);
     return `
     <tr class="data-row" data-idx="${start + i}">
       <td class="nowrap">${esc(r.target)}</td>
-      <td class="mono nowrap">${esc(r.id)} ${r.excepted ? '<span class="pill exc">例外</span>' : ''}</td>
+      <td class="mono nowrap">${esc(r.id)} ${excTags}</td>
       <td class="mono wrap-any">${esc(r.package)}<br><span class="small">${esc(r.version)}</span></td>
       <td class="mono wrap-any">${r.fixed ? esc(r.fixed_version || '有修補版') : '<span class="small">暫無</span>'}</td>
       <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
@@ -1999,7 +2420,7 @@ function renderTable() {
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
-      ${r.excepted ? `<div style="margin-top:4px;"><strong>例外理由：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
+      ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
       <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.package)}">加入例外</button>
         <span class="small exc-feedback" style="color:var(--ok);"></span>

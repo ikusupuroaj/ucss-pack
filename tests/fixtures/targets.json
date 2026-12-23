@@ -1,0 +1,12 @@
+[
+  {
+    "name": "host-alpha",
+    "kind": "host-collected",
+    "src": "/tmp/mock-collected/host-alpha"
+  },
+  {
+    "name": "host-beta",
+    "kind": "host-collected",
+    "src": "/tmp/mock-collected/host-beta"
+  }
+]

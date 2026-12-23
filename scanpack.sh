@@ -668,6 +668,58 @@ PY
 
 SCAN_USE_GAUGE=false
 SCAN_WARN_LOG=""
+LAST_ENGINE_STATUS=""
+
+_log_scan_warn() {
+  local msg="$1"
+  if [ -n "${SCAN_WARN_LOG:-}" ]; then
+    printf '%s\n' "$msg" >> "$SCAN_WARN_LOG"
+  fi
+  if [ "${SCAN_USE_GAUGE:-false}" != true ]; then
+    printf '%s\n' "$msg" >&2
+  fi
+}
+
+record_engine_status() {
+  local raw_dir="$1" target_name="$2" engine="$3" status="$4" exit_code="${5:-}" reason="${6:-}"
+  python3 - "$raw_dir" "$target_name" "$engine" "$status" "$exit_code" "$reason" <<'PY'
+import json, os, sys, tempfile
+raw_dir, target_name, engine, status, exit_code_raw, reason = sys.argv[1:7]
+os.makedirs(raw_dir, exist_ok=True)
+out_path = os.path.join(raw_dir, f"{target_name}-engines.json")
+data = {}
+if os.path.exists(out_path):
+    try:
+        with open(out_path, "r", encoding="utf-8", errors="replace") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        data = {}
+ec = None
+if exit_code_raw not in ("", "null", "None"):
+    try:
+        ec = int(exit_code_raw)
+    except ValueError:
+        ec = exit_code_raw
+data[engine] = {
+    "status": status,
+    "exit_code": ec,
+    "reason": reason,
+}
+fd, tmp_path = tempfile.mkstemp(prefix=".eng-", suffix=".tmp", dir=raw_dir)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, out_path)
+except Exception:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
+PY
+}
 
 run_engine_cmd() {
   local target_name="$1" eng="$2" raw_dir="$3"
@@ -675,22 +727,43 @@ run_engine_cmd() {
   local err_log="${raw_dir}/${target_name}-${eng}.err.log"
   local rc=0
   "$@" >/dev/null 2>"$err_log" || rc=$?
-  # osv-scanner returns exit 1 when vulnerabilities are found (normal completion; exit >= 2 is an error)
-  if [ "$eng" = "osv" ] && [ "$rc" -eq 1 ]; then
-    rc=0
-  fi
-  if [ "$rc" -ne 0 ]; then
-    local msg="[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}，詳見 raw/${target_name}-${eng}.err.log）"
-    if [ -n "${SCAN_WARN_LOG:-}" ]; then
-      printf '%s\n' "$msg" >> "$SCAN_WARN_LOG"
+  local status="ok" reason=""
+  if [ "$eng" = "osv" ]; then
+    # osv-scanner exit codes per official docs: 0=no vulns, 1=vulns found, 127=general error, 128=no packages found
+    if [ "$rc" -eq 0 ]; then
+      status="ok"
+      reason=""
+      rm -f "$err_log"
+    elif [ "$rc" -eq 1 ]; then
+      status="ok"
+      reason="vulnerabilities_found"
+      rm -f "$err_log"
+    elif [ "$rc" -eq 127 ]; then
+      status="failed"
+      reason="general_error"
+    elif [ "$rc" -eq 128 ]; then
+      status="failed"
+      reason="no_packages_found"
+    else
+      status="failed"
+      reason="exit_${rc}"
     fi
-    if [ "${SCAN_USE_GAUGE:-false}" != true ]; then
-      printf '%s\n' "$msg" >&2
+  else
+    if [ "$rc" -eq 0 ]; then
+      status="ok"
+      reason=""
+      if [ ! -s "$err_log" ]; then
+        rm -f "$err_log"
+      fi
+    else
+      status="failed"
+      reason="exit_${rc}"
     fi
-    return 0
   fi
-  if [ ! -s "$err_log" ]; then
-    rm -f "$err_log"
+  LAST_ENGINE_STATUS="$status"
+  record_engine_status "$raw_dir" "$target_name" "$eng" "$status" "$rc" "$reason"
+  if [ "$status" = "failed" ]; then
+    _log_scan_warn "[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}${reason:+，${reason}}，詳見 raw/${target_name}-${eng}.err.log）"
   fi
   return 0
 }
@@ -703,19 +776,53 @@ scan_rootfs_target() {
   elif [ -f "${src_dir}/host_info.json" ]; then
     cp -f "${src_dir}/host_info.json" "${raw_dir}/${name}-host_info.json" || true
   fi
-  if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
+
+  if [[ "$engines" != *"trivy"* ]]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/trivy" ]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" trivy "$raw_dir" \
       "${BIN_DIR}/trivy" fs "$src_dir" --scanners vuln --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
-  if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
+
+  local syft_ok=false
+  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/syft" ]; then
+    record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/syft 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" syft "$raw_dir" \
       "${BIN_DIR}/syft" scan "dir:${src_dir}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
+    if [ "$LAST_ENGINE_STATUS" = "ok" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+      syft_ok=true
+    fi
   fi
-  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+
+  if [[ "$engines" != *"grype"* ]]; then
+    record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/grype" ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/grype 執行檔不存在，已略過"
+  elif [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "syft_failed"
+    _log_scan_warn "[WARN] ${name}/grype 因 Syft 未產生有效 SBOM，已略過"
+  else
     run_engine_cmd "$name" grype "$raw_dir" \
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
-  if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+
+  if [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/osv 執行檔不存在，已略過"
+  elif [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "syft_failed"
+    _log_scan_warn "[WARN] ${name}/osv 因 Syft 未產生有效 SBOM，已略過"
+  else
     run_engine_cmd "$name" osv "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
@@ -724,10 +831,17 @@ scan_rootfs_target() {
 scan_local_target() {
   local name="$1" raw_dir="$2" engines="$3"
   collect_local_runtime "${raw_dir}/${name}-runtime.json"
-  if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
+
+  if [[ "$engines" != *"trivy"* ]]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/trivy" ]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" trivy "$raw_dir" \
       "${BIN_DIR}/trivy" fs / --scanners vuln --skip-dirs /proc,/sys,/dev,/run,/tmp --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
+
   local syft_src=""
   if [ -e /var/lib/dpkg/status ] || [ -d /var/lib/dpkg ]; then
     syft_src="dir:/var/lib/dpkg"
@@ -736,21 +850,46 @@ scan_local_target() {
   elif [ -e /lib/apk/db/installed ]; then
     syft_src="dir:/lib/apk/db"
   fi
-  if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
-    if [ -n "$syft_src" ]; then
-      run_engine_cmd "$name" syft "$raw_dir" \
-        "${BIN_DIR}/syft" scan "$syft_src" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
-    else
-      local warn_msg="[WARN] ${name}/syft 未偵測到 /var/lib/dpkg、/var/lib/rpm 或 /lib/apk/db/installed，已略過 SBOM 產生"
-      [ -n "${SCAN_WARN_LOG:-}" ] && printf '%s\n' "$warn_msg" >> "$SCAN_WARN_LOG"
-      [ "${SCAN_USE_GAUGE:-false}" != true ] && printf '%s\n' "$warn_msg" >&2
+
+  local syft_ok=false
+  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/syft" ]; then
+    record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/syft 執行檔不存在，已略過"
+  elif [ -z "$syft_src" ]; then
+    record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "no_package_db"
+    _log_scan_warn "[WARN] ${name}/syft 未偵測到 /var/lib/dpkg、/var/lib/rpm 或 /lib/apk/db/installed，已略過 SBOM 產生"
+  else
+    run_engine_cmd "$name" syft "$raw_dir" \
+      "${BIN_DIR}/syft" scan "$syft_src" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
+    if [ "$LAST_ENGINE_STATUS" = "ok" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+      syft_ok=true
     fi
   fi
-  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+
+  if [[ "$engines" != *"grype"* ]]; then
+    record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/grype" ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/grype 執行檔不存在，已略過"
+  elif [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "syft_failed"
+    _log_scan_warn "[WARN] ${name}/grype 因 Syft 未產生有效 SBOM，已略過"
+  else
     run_engine_cmd "$name" grype "$raw_dir" \
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
-  if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+
+  if [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/osv 執行檔不存在，已略過"
+  elif [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "syft_failed"
+    _log_scan_warn "[WARN] ${name}/osv 因 Syft 未產生有效 SBOM，已略過"
+  else
     run_engine_cmd "$name" osv "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
@@ -777,19 +916,50 @@ json.dump({
     "modules": [],
 }, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
-  if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
+
+  if [[ "$engines" != *"trivy"* ]]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/trivy" ]; then
+    record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" trivy "$raw_dir" \
       "${BIN_DIR}/trivy" image --input "$tar_path" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
-  if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
+
+  local syft_ok=false
+  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/syft" ]; then
+    record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/syft 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" syft "$raw_dir" \
       "${BIN_DIR}/syft" scan "docker-archive:${tar_path}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
+    if [ "$LAST_ENGINE_STATUS" = "ok" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+      syft_ok=true
+    fi
   fi
-  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+
+  if [[ "$engines" != *"grype"* ]]; then
+    record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/grype" ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/grype 執行檔不存在，已略過"
+  elif [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "syft_failed"
+    _log_scan_warn "[WARN] ${name}/grype 因 Syft 未產生有效 SBOM，已略過"
+  else
     run_engine_cmd "$name" grype "$raw_dir" \
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
-  if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ]; then
+
+  if [[ "$engines" != *"osv"* ]]; then
+    record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
+  elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
+    _log_scan_warn "[WARN] ${name}/osv 執行檔不存在，已略過"
+  else
     run_engine_cmd "$name" osv "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan image --archive "$tar_path" --verbosity error --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
@@ -1674,13 +1844,45 @@ menu_exceptions() {
       xtgt="$(tui_input "新增例外（2/5）" "適用主機或映像（* 代表全部）：" "*")" || return 0
       xpkg="$(tui_input "新增例外（3/5）" "適用套件（* 代表全部）：" "*")" || return 0
       xrsn="$(tui_input "新增例外（4/5）" "理由：" "")" || return 0
-      xexp="$(tui_input "新增例外（5/5）" "到期日 YYYY-MM-DD（選填）：" "")" || return 0
+      while true; do
+        xexp="$(tui_input "新增例外（5/5）" "到期日 YYYY-MM-DD（選填，留空代表永不到期）：" "")" || return 0
+        if python3 - "$xexp" <<'PY'
+import re, sys
+from datetime import datetime
+s = (sys.argv[1] or "").strip()
+if not s:
+    sys.exit(0)
+if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+    sys.exit(1)
+try:
+    datetime.strptime(s, "%Y-%m-%d")
+    sys.exit(0)
+except ValueError:
+    sys.exit(1)
+PY
+        then
+          xexp="$(python3 -c 'import sys; print(sys.argv[1].strip())' "$xexp")"
+          break
+        fi
+        tui_msg "到期日格式錯誤" "到期日「${xexp}」不是有效的 YYYY-MM-DD 日期（例如 2026-12-31），請重新輸入或取消。"
+      done
       python3 - "$EXC_FILE" "$xid" "$xtgt" "$xpkg" "$xrsn" "$xexp" <<'PY'
-import json, sys
+import json, os, sys, tempfile
 fp, xid, xtgt, xpkg, xrsn, xexp = sys.argv[1:7]
-d = json.load(open(fp))
+with open(fp, "r", encoding="utf-8") as f:
+    d = json.load(f)
 d.setdefault("exceptions", []).append({"id": xid, "target": xtgt, "package": xpkg, "reason": xrsn, "expires": xexp})
-json.dump(d, open(fp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+fd, tmp_path = tempfile.mkstemp(prefix=".exc-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(fp)))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, fp)
+except Exception:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
 PY
       tui_msg "已完成" "已新增例外：${xid}"
       ;;
@@ -1965,6 +2167,7 @@ PY
 }
 
 # Non-interactive hooks & top-level CLI options
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]] && [ "${SCANPACK_LIB_ONLY:-0}" != "1" ]; then
 case "${1:-}" in
   --help|-h|help)
     usage
@@ -2252,3 +2455,4 @@ PY
     exit 2
     ;;
 esac
+fi

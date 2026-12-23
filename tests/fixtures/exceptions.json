@@ -1,0 +1,52 @@
+{
+  "exceptions": [
+    {
+      "id": "CVE-2026-0001",
+      "target": "host-alpha",
+      "package": "curl",
+      "reason": "expired yesterday",
+      "expires": "2026-12-22",
+      "status": "risk_accepted"
+    },
+    {
+      "id": "CVE-2026-0002",
+      "target": "host-alpha",
+      "package": "openssl",
+      "reason": "expires today still valid",
+      "expires": "2026-12-23",
+      "status": "risk_accepted"
+    },
+    {
+      "id": "CVE-2026-0003",
+      "target": "*",
+      "package": "zlib1g",
+      "reason": "no expiry",
+      "expires": "",
+      "status": "risk_accepted"
+    },
+    {
+      "id": "CVE-2026-0004",
+      "target": "host-alpha",
+      "package": "libssl3",
+      "reason": "invalid calendar day",
+      "expires": "2026-02-30",
+      "status": "risk_accepted"
+    },
+    {
+      "id": "CVE-2026-0005",
+      "target": "host-alpha",
+      "package": "ca-certificates",
+      "reason": "under triage",
+      "expires": "2026-12-31",
+      "status": "in_triage"
+    },
+    {
+      "id": "CVE-2026-0099",
+      "target": "*",
+      "package": "*",
+      "reason": "malformed date string",
+      "expires": "bad-date",
+      "status": "risk_accepted"
+    }
+  ]
+}

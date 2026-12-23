@@ -1,0 +1,18 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "components": [
+    {
+      "type": "library",
+      "name": "curl",
+      "version": "8.5.0-2ubuntu10",
+      "purl": "pkg:deb/ubuntu/curl@8.5.0-2ubuntu10?arch=amd64"
+    },
+    {
+      "type": "library",
+      "name": "requests",
+      "version": "2.31.0",
+      "purl": "pkg:pypi/requests@2.31.0"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "results": [
+    {
+      "source": {"path": "requirements.txt", "type": "lockfile"},
+      "packages": [
+        {
+          "package": {"name": "requests", "version": "2.31.0", "ecosystem": "PyPI"},
+          "vulnerabilities": [
+            {
+              "id": "GHSA-0000-0000-0001",
+              "summary": "Synthetic PyPI sample",
+              "affected": [
+                {
+                  "package": {"ecosystem": "PyPI", "name": "requests"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2.32.0"}]}]
+                }
+              ]
+            }
+          ],
+          "groups": [
+            {
+              "ids": ["GHSA-0000-0000-0001"],
+              "aliases": ["CVE-2026-0007"],
+              "max_severity": "5.3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
