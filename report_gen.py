@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.0 — report_gen.py
+ucss-pack v0.3.1 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -15,11 +15,13 @@ import hashlib
 import html
 import json
 import os
+import re
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-REPORT_VERSION = "v0.3.0"
+REPORT_VERSION = "v0.3.1"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
 KIND_LABEL = {
@@ -146,16 +148,135 @@ def norm_sev(s: str) -> str:
     return u if u in SEV_ORDER else "UNKNOWN"
 
 
-def pick_best_fixed(a: str, b: str) -> str:
+_SEMVER_PRE_RE = re.compile(
+    r"-(?=(?:alpha|beta|rc|dev|pre|canary|nightly|snapshot)(?:[.\-\d]|$))",
+    re.IGNORECASE,
+)
+_LEADING_V_RE = re.compile(r"^[vV](?=\d)")
+
+
+def csv_safe(val) -> str:
+    """Neutralize CSV formula injection by prefixing risky leading characters with a single quote."""
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def _atomic_write(path: str, writer_fn, encoding: str = "utf-8", newline=None):
+    """Write atomically via a same-directory temp file and os.replace()."""
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".tmp_",
+        suffix=os.path.splitext(abs_path)[1],
+        dir=parent,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as f:
+            writer_fn(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, abs_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _split_ver(ver: str):
+    """Split version into (epoch: int, upstream: str, revision: str)."""
+    s = (ver or "").strip()
+    s = _LEADING_V_RE.sub("", s)
+    epoch = 0
+    if ":" in s:
+        ep_str, rest = s.split(":", 1)
+        if ep_str.isdigit():
+            epoch = int(ep_str)
+            s = rest
+    s = _SEMVER_PRE_RE.sub("~", s)
+    if "-" in s:
+        upstream, revision = s.rsplit("-", 1)
+    else:
+        upstream, revision = s, ""
+    return epoch, upstream, revision
+
+
+def _dpkg_char_order(c: str) -> int:
+    if c == "~":
+        return -1
+    if c.isalpha() and c.isascii():
+        return ord(c)
+    return ord(c) + 256
+
+
+def _cmp_ver_part(a: str, b: str) -> int:
+    ia, ib = 0, 0
+    la, lb = len(a), len(b)
+    while ia < la or ib < lb:
+        while (ia < la and not a[ia].isdigit()) or (ib < lb and not b[ib].isdigit()):
+            ca = _dpkg_char_order(a[ia]) if (ia < la and not a[ia].isdigit()) else 0
+            cb = _dpkg_char_order(b[ib]) if (ib < lb and not b[ib].isdigit()) else 0
+            if ca != cb:
+                return -1 if ca < cb else 1
+            if ia < la and not a[ia].isdigit():
+                ia += 1
+            if ib < lb and not b[ib].isdigit():
+                ib += 1
+        ja = ia
+        while ja < la and a[ja].isdigit():
+            ja += 1
+        jb = ib
+        while jb < lb and b[jb].isdigit():
+            jb += 1
+        na = int(a[ia:ja]) if ja > ia else 0
+        nb = int(b[ib:jb]) if jb > ib else 0
+        if na != nb:
+            return -1 if na < nb else 1
+        ia, ib = ja, jb
+    return 0
+
+
+def ver_cmp(a: str, b: str) -> int:
+    """Compare two package versions (Debian/Ubuntu/RPM/APK/SemVer). Returns -1, 0, or 1."""
+    ea, ua, ra = _split_ver(a)
+    eb, ub, rb = _split_ver(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    c = _cmp_ver_part(ua, ub)
+    if c != 0:
+        return c
+    return _cmp_ver_part(ra, rb)
+
+
+def is_valid_fixed(fixed_ver: str, installed_ver: str = "") -> bool:
+    """Return True iff fixed_ver is non-empty and strictly greater than installed_ver."""
+    fv = (fixed_ver or "").strip()
+    if not fv:
+        return False
+    iv = (installed_ver or "").strip()
+    if iv and ver_cmp(fv, iv) <= 0:
+        return False
+    return True
+
+
+def pick_best_fixed(a: str, b: str, installed: str = "") -> str:
+    """Select the higher valid fixed version using semantic ver_cmp()."""
+    a = (a or "").strip()
+    b = (b or "").strip()
+    if installed:
+        if a and not is_valid_fixed(a, installed):
+            a = ""
+        if b and not is_valid_fixed(b, installed):
+            b = ""
     if not a:
         return b
     if not b:
         return a
-    if "~" in a and "~" not in b:
-        return b
-    if "~" in b and "~" not in a:
-        return a
-    return a if a >= b else b
+    return a if ver_cmp(a, b) >= 0 else b
 
 
 def load_json_safe(path: str):
@@ -277,35 +398,108 @@ def extract_packages_from_sbom(sbom_path: str) -> dict:
     return pkgs
 
 
+def _merge_finding(
+    findings: dict,
+    *,
+    target: str,
+    cid: str,
+    pkg: str,
+    ver: str,
+    fixed_ver: str,
+    is_fixed: bool,
+    sev: str,
+    eco: str,
+    engine: str,
+    title: str,
+    source_path: str = "",
+    epss: float = 0.0,
+    risk: float = 0.0,
+):
+    """Merge a scanner finding into findings keyed by (target, cid, pkg, ver)."""
+    fv = (fixed_ver or "").strip()
+    if fv and not is_valid_fixed(fv, ver):
+        fv = ""
+        is_fixed = False
+    elif not fv and not is_fixed:
+        is_fixed = False
+
+    key = (target, cid, pkg, ver)
+    rec = findings.get(key)
+    if rec is None:
+        rec = {
+            "target": target,
+            "id": cid,
+            "package": pkg,
+            "version": ver,
+            "fixed_version": fv,
+            "fixed": bool(is_fixed),
+            "severity": sev,
+            "epss": epss,
+            "risk": risk,
+            "ecos": set(),
+            "engines": set(),
+            "title": title,
+            "source_paths": [],
+        }
+        findings[key] = rec
+    else:
+        if not rec["title"] and title:
+            rec["title"] = title
+        if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
+            rec["severity"] = sev
+        rec["epss"] = max(rec["epss"], epss)
+        rec["risk"] = max(rec["risk"], risk)
+        if is_fixed:
+            rec["fixed"] = True
+            if fv:
+                rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv, ver)
+        if rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver):
+            rec["fixed_version"] = ""
+            rec["fixed"] = False
+
+    rec["engines"].add(engine)
+    if eco:
+        rec["ecos"].add(eco)
+    sp = (source_path or "").strip()
+    if sp and sp not in rec["source_paths"]:
+        rec["source_paths"].append(sp)
+
+
 def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
     d = load_json_safe(path)
     if not d:
         return
     total = 0
     for res in d.get("Results") or []:
+        res_target = str(res.get("Target") or "").strip()
+        res_type = res.get("Type") or "os"
         for v in res.get("Vulnerabilities") or []:
             total += 1
             cid = norm_id(v.get("VulnerabilityID") or "")
             pkg = v.get("PkgName") or ""
             ver = v.get("InstalledVersion") or ""
-            fixed_ver = (v.get("FixedVersion") or "").split(",")[0].strip()
+            raw_fixed = str(v.get("FixedVersion") or "")
+            fixed_ver = ""
+            for cand in raw_fixed.split(","):
+                c = cand.strip()
+                if is_valid_fixed(c, ver):
+                    fixed_ver = pick_best_fixed(fixed_ver, c, ver)
             sev = norm_sev(v.get("Severity") or "")
             title = (v.get("Title") or v.get("Description") or "").strip()[:260]
-            key = (target, cid, pkg)
-            rec = findings.setdefault(key, {
-                "target": target, "id": cid, "package": pkg, "version": ver,
-                "fixed_version": fixed_ver, "fixed": bool(fixed_ver), "severity": sev,
-                "epss": 0.0, "risk": 0.0, "ecos": set(), "engines": set(), "title": title,
-            })
-            rec["engines"].add("trivy")
-            rec["ecos"].add(res.get("Type") or "os")
-            if fixed_ver:
-                rec["fixed"] = True
-                rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fixed_ver)
-            if not rec["title"] and title:
-                rec["title"] = title
-            if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
-                rec["severity"] = sev
+            _merge_finding(
+                findings,
+                target=target,
+                cid=cid,
+                pkg=pkg,
+                ver=ver,
+                fixed_ver=fixed_ver,
+                is_fixed=bool(fixed_ver),
+                sev=sev,
+                eco=res_type,
+                engine="trivy",
+                title=title,
+                source_path=res_target,
+            )
     raw_totals[(target, "trivy")] = total
     engine_counts["trivy"] += total
 
@@ -328,10 +522,17 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
                 break
         pkg = a.get("name") or ""
         ver = a.get("version") or ""
+        locs = a.get("locations") or []
+        src_path = str(locs[0].get("path") or "").strip() if (locs and isinstance(locs[0], dict)) else ""
         fix_obj = v.get("fix") or {}
         is_fixed = fix_obj.get("state") == "fixed"
-        versions = [str(x) for x in (fix_obj.get("versions") or []) if x]
-        fixed_ver = versions[0] if (is_fixed and versions) else ""
+        versions = [str(x).strip() for x in (fix_obj.get("versions") or []) if x]
+        valid_versions = [x for x in versions if is_valid_fixed(x, ver)]
+        fixed_ver = ""
+        for x in valid_versions:
+            fixed_ver = pick_best_fixed(fixed_ver, x, ver)
+        if versions and not valid_versions:
+            is_fixed = False
         sev = norm_sev(v.get("severity") or "")
         epss_val = 0.0
         for e in v.get("epss") or []:
@@ -344,24 +545,22 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
         except (TypeError, ValueError):
             risk_val = 0.0
         title = (v.get("description") or "").strip()[:260]
-        key = (target, cid, pkg)
-        rec = findings.setdefault(key, {
-            "target": target, "id": cid, "package": pkg, "version": ver,
-            "fixed_version": fixed_ver, "fixed": is_fixed, "severity": sev,
-            "epss": epss_val, "risk": risk_val, "ecos": set(), "engines": set(), "title": title,
-        })
-        rec["engines"].add("grype")
-        rec["ecos"].add(a.get("type") or "pkg")
-        rec["epss"] = max(rec["epss"], epss_val)
-        rec["risk"] = max(rec["risk"], risk_val)
-        if not rec["title"] and title:
-            rec["title"] = title
-        if is_fixed:
-            rec["fixed"] = True
-            if fixed_ver:
-                rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fixed_ver)
-        if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
-            rec["severity"] = sev
+        _merge_finding(
+            findings,
+            target=target,
+            cid=cid,
+            pkg=pkg,
+            ver=ver,
+            fixed_ver=fixed_ver,
+            is_fixed=is_fixed,
+            sev=sev,
+            eco=a.get("type") or "pkg",
+            engine="grype",
+            title=title,
+            source_path=src_path,
+            epss=epss_val,
+            risk=risk_val,
+        )
 
 
 def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
@@ -370,11 +569,14 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
         return
     total_groups = 0
     for res in d.get("results") or []:
+        src_obj = res.get("source") or {}
+        src_path = str(src_obj.get("path") or "").strip() if isinstance(src_obj, dict) else ""
         for p in res.get("packages") or []:
             pm = p.get("package") or {}
-            pkg = pm.get("name") or ""
-            ver = pm.get("version") or ""
-            eco = pm.get("ecosystem") or "osv"
+            pkg = str(pm.get("name") or "").strip()
+            ver = str(pm.get("version") or "").strip()
+            pkg_eco = str(pm.get("ecosystem") or "").strip()
+            eco = pkg_eco or "osv"
             vulns_by_id = {v.get("id"): v for v in (p.get("vulnerabilities") or []) if v.get("id")}
             for g in p.get("groups") or []:
                 total_groups += 1
@@ -402,51 +604,54 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                         sev = "LOW"
                 except ValueError:
                     sev = norm_sev(max_sev_raw)
-                fixed_vers = []
+                fixed_ver = ""
                 title = ""
                 for gid in gids:
                     v = vulns_by_id.get(gid) or {}
                     if not title and v.get("summary"):
                         title = str(v.get("summary")).strip()[:260]
                     for aff in v.get("affected") or []:
+                        aff_pkg = aff.get("package") or {}
+                        aff_eco = str(aff_pkg.get("ecosystem") or "").strip()
+                        aff_name = str(aff_pkg.get("name") or "").strip()
+                        if aff_eco and (not pkg_eco or aff_eco.lower() != pkg_eco.lower()):
+                            continue
+                        if aff_name and (not pkg or aff_name.lower() != pkg.lower()):
+                            continue
                         for rng in aff.get("ranges") or []:
                             for ev in rng.get("events") or []:
-                                if "fixed" in ev and ev["fixed"]:
-                                    fixed_vers.append(str(ev["fixed"]))
-                is_fixed = len(fixed_vers) > 0
-                fixed_ver = sorted(set(fixed_vers))[0] if is_fixed else ""
-                key = (target, cid, pkg)
-                rec = findings.setdefault(key, {
-                    "target": target, "id": cid, "package": pkg, "version": ver,
-                    "fixed_version": fixed_ver, "fixed": is_fixed, "severity": sev,
-                    "epss": 0.0, "risk": 0.0, "ecos": set(), "engines": set(), "title": title,
-                })
-                rec["engines"].add("osv")
-                rec["ecos"].add(eco)
-                if not rec["title"] and title:
-                    rec["title"] = title
-                if is_fixed:
-                    rec["fixed"] = True
-                    if fixed_ver:
-                        rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fixed_ver)
-                if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
-                    rec["severity"] = sev
+                                fv = str(ev.get("fixed") or "").strip()
+                                if is_valid_fixed(fv, ver):
+                                    fixed_ver = pick_best_fixed(fixed_ver, fv, ver)
+                _merge_finding(
+                    findings,
+                    target=target,
+                    cid=cid,
+                    pkg=pkg,
+                    ver=ver,
+                    fixed_ver=fixed_ver,
+                    is_fixed=bool(fixed_ver),
+                    sev=sev,
+                    eco=eco,
+                    engine="osv",
+                    title=title,
+                    source_path=src_path,
+                )
     raw_totals[(target, "osv")] = total_groups
     engine_counts["osv"] += total_groups
 
 
-def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
-    fixable = [r for r in rows if r["fixed"]]
-    unfixable = [r for r in rows if not r["fixed"]]
-    if len(fixable) >= max_rows:
-        return fixable[:max_rows]
-    selected = list(fixable)
-    rem = max_rows - len(selected)
+def _round_robin_by_target(items: list, limit: int) -> list:
+    """Pick up to `limit` items evenly across targets in round-robin order."""
+    if limit <= 0 or not items:
+        return []
     by_tgt = defaultdict(list)
-    for r in unfixable:
+    for r in items:
         by_tgt[r["target"]].append(r)
     tgts = sorted(by_tgt.keys())
+    selected = []
     idx = 0
+    rem = limit
     while rem > 0 and tgts:
         next_tgts = []
         for t in tgts:
@@ -457,6 +662,18 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
                     next_tgts.append(t)
         tgts = next_tgts
         idx += 1
+    return selected
+
+
+def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
+    fixable = [r for r in rows if r["fixed"]]
+    unfixable = [r for r in rows if not r["fixed"]]
+    if len(fixable) > max_rows:
+        selected = _round_robin_by_target(fixable, max_rows)
+    else:
+        selected = list(fixable)
+        rem = max_rows - len(selected)
+        selected.extend(_round_robin_by_target(unfixable, rem))
     selected.sort(key=lambda r: (
         1 if r["excepted"] else 0,
         -(1 if r["fixed"] else 0),
@@ -620,8 +837,7 @@ def update_reports_index(reports_root: str):
         })
     entries.sort(key=lambda e: (e["generated_at"], e["dir"]), reverse=True)
     idx_path = os.path.join(reports_root, "index.json")
-    with open(idx_path, "w", encoding="utf-8") as f:
-        json.dump(entries, f, ensure_ascii=False, indent=2)
+    _atomic_write(idx_path, lambda f: json.dump(entries, f, ensure_ascii=False, indent=2))
 
 
 def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
@@ -667,9 +883,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "engines": eng_list,
             "engine_count": len(eng_list),
             "title": rec["title"],
+            "source_path": ", ".join(rec.get("source_paths") or []),
             "excepted": bool(exc),
             "exception_reason": (exc or {}).get("reason") or "",
             "exception_expires": (exc or {}).get("expires") or "",
+            "exception_approver": str((exc or {}).get("approver") or "").strip(),
+            "exception_ticket": str((exc or {}).get("ticket") or "").strip(),
+            "exception_status": str((exc or {}).get("status") or "").strip(),
         }
         if item["excepted"]:
             exc_hit_count += 1
@@ -687,16 +907,26 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     ))
 
     csv_path = os.path.join(report_dir, "findings.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+
+    def _write_findings_csv(f):
         w = csv.writer(f)
-        w.writerow(["Target", "CVE/ID", "Package", "Installed", "Fixed", "FixedVersion", "Severity", "EngineCount", "Engines", "EPSS", "Risk", "Excepted", "ExceptionReason"])
+        w.writerow([
+            "Target", "CVE/ID", "Package", "Installed", "Fixed", "FixedVersion",
+            "Severity", "EngineCount", "Engines", "EPSS", "Risk",
+            "SourcePath", "Title", "Excepted", "ExceptionReason",
+            "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
+        ])
         for r in rows:
             w.writerow([
-                r["target"], r["id"], r["package"], r["version"],
-                "yes" if r["fixed"] else "no", r["fixed_version"], r["severity"],
-                r["engine_count"], ",".join(r["engines"]), f"{r['epss']:.4f}", f"{r['risk']:.2f}",
-                "yes" if r["excepted"] else "no", r["exception_reason"],
+                csv_safe(r["target"]), csv_safe(r["id"]), csv_safe(r["package"]), csv_safe(r["version"]),
+                "yes" if r["fixed"] else "no", csv_safe(r["fixed_version"]), csv_safe(r["severity"]),
+                r["engine_count"], csv_safe(",".join(r["engines"])), f"{r['epss']:.4f}", f"{r['risk']:.2f}",
+                csv_safe(r["source_path"]), csv_safe(r["title"]),
+                "yes" if r["excepted"] else "no", csv_safe(r["exception_reason"]),
+                csv_safe(r["exception_status"]), csv_safe(r["exception_approver"]), csv_safe(r["exception_ticket"]),
             ])
+
+    _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
 
     active_rows = [r for r in rows if not r["excepted"]]
     sev_counts = Counter(r["severity"] for r in active_rows)
@@ -866,6 +1096,29 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     db_metadata = collect_db_metadata()
     scan_mode = get_scan_mode()
 
+    key_meta = {}
+    for r in active_rows:
+        km_key = f"{r['target']}|{r['id']}|{r['package']}"
+        existing = key_meta.get(km_key)
+        if existing is None:
+            key_meta[km_key] = {
+                "target": r["target"],
+                "id": r["id"],
+                "package": r["package"],
+                "severity": r["severity"],
+                "fixed": r["fixed"],
+                "fixed_version": r["fixed_version"],
+                "engines": list(r["engines"]),
+            }
+        else:
+            if SEV_ORDER.get(r["severity"], 0) > SEV_ORDER.get(existing["severity"], 0):
+                existing["severity"] = r["severity"]
+            if r["fixed"]:
+                existing["fixed"] = True
+                if r["fixed_version"]:
+                    existing["fixed_version"] = pick_best_fixed(existing["fixed_version"], r["fixed_version"])
+            existing["engines"] = sorted(set(existing["engines"]) | set(r["engines"]))
+
     summary = {
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
@@ -892,18 +1145,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "engine_counts": dict(engine_counts),
         "engine_breakdown": engine_breakdown,
         "host_engine_counts": host_engine_counts,
-        "active_keys": sorted({f"{r['target']}|{r['id']}|{r['package']}" for r in active_rows}),
-        "key_meta": {
-            f"{r['target']}|{r['id']}|{r['package']}": {
-                "target": r["target"], "id": r["id"], "package": r["package"],
-                "severity": r["severity"], "fixed": r["fixed"], "fixed_version": r["fixed_version"],
-                "engines": r["engines"],
-            }
-            for r in active_rows
-        },
+        "active_keys": sorted(key_meta.keys()),
+        "key_meta": key_meta,
     }
-    with open(os.path.join(report_dir, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
+    _atomic_write(
+        os.path.join(report_dir, "summary.json"),
+        lambda f: json.dump(summary, f, ensure_ascii=False, indent=2),
+    )
 
     index_dir = prev_source if (prev_source and os.path.isdir(prev_source)) else os.path.dirname(os.path.abspath(report_dir))
     update_reports_index(index_dir)
@@ -1101,6 +1349,23 @@ footer a { color:var(--aub2); }
         不同工具查的漏洞庫和判定標準不完全一樣。把結果放在一起比對，主要用來確認兩件事：<strong>① 三套都報的漏洞（可信度最高，先修）</strong>，以及 <strong>② 哪台主機出現「單一工具報 0 筆」，避免誤以為沒事</strong>。
       </div>
       <div id="consensusBox"></div>
+    </div>
+    <div class="card">
+      <h2>各引擎資料庫差異說明</h2>
+      <div class="eng-grid">
+        <div class="eng-card">
+          <div class="eng-head"><span class="eng-title">Trivy</span></div>
+          <div class="small">以發行版官方標準期公告（如 USN）與語言相依為主，不含未授權之 ESM 延伸修補與 NVD CPE 猜測，誤報最少。</div>
+        </div>
+        <div class="eng-card">
+          <div class="eng-head"><span class="eng-title">Grype</span></div>
+          <div class="small">涵蓋上游未修補漏洞與 NVD CPE 比對，檢出筆數通常較多，但會包含較多尚無發行版修補的 unfixable 雜訊。</div>
+        </div>
+        <div class="eng-card">
+          <div class="eng-head"><span class="eng-title">OSV-Scanner</span></div>
+          <div class="small">採用 Google OSV 開放漏洞庫，擅長 Python、Node.js、Go 等程式語言相依套件與開源生態系之精準比對。</div>
+        </div>
+      </div>
     </div>
     <div class="card">
       <h2>可能漏報的主機</h2>
@@ -1435,7 +1700,20 @@ function renderTable() {
   document.getElementById('prevPage').disabled = page <= 1;
   document.getElementById('nextPage').disabled = page >= totalPages;
   const tb = document.getElementById('tbody');
-  tb.innerHTML = slice.map((r, i) => `
+  tb.innerHTML = slice.map((r, i) => {
+    const rid = String(r.id || '');
+    const intelLink = /^CVE-/i.test(rid)
+      ? `<a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(rid.toUpperCase())}" target="_blank" rel="noopener noreferrer">NVD (${esc(rid.toUpperCase())})</a>`
+      : (rid.startsWith('GHSA-')
+        ? `<a href="https://github.com/advisories/${encodeURIComponent(rid)}" target="_blank" rel="noopener noreferrer">GitHub Advisory (${esc(rid)})</a>`
+        : '<span class="small">無對應 NVD 連結</span>');
+    const excMeta = [
+      r.exception_expires ? `到期：${esc(r.exception_expires)}` : '',
+      r.exception_status ? `狀態：${esc(r.exception_status)}` : '',
+      r.exception_approver ? `核准人：${esc(r.exception_approver)}` : '',
+      r.exception_ticket ? `工單：${esc(r.exception_ticket)}` : '',
+    ].filter(Boolean).join('｜');
+    return `
     <tr class="data-row" data-idx="${start + i}">
       <td class="nowrap">${esc(r.target)}</td>
       <td class="mono nowrap">${esc(r.id)} ${r.excepted ? '<span class="pill exc">例外</span>' : ''}</td>
@@ -1447,12 +1725,14 @@ function renderTable() {
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
-      ${r.excepted ? `<div style="margin-top:4px;"><strong>例外理由：</strong>${esc(r.exception_reason)} ${r.exception_expires ? `（到期：${esc(r.exception_expires)}）` : ''}</div>` : ''}
+      <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
+      ${r.excepted ? `<div style="margin-top:4px;"><strong>例外理由：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
       <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.package)}">加入例外</button>
         <span class="small exc-feedback" style="color:var(--ok);"></span>
       </div>
-    </td></tr>`).join('');
+    </td></tr>`;
+  }).join('');
   tb.querySelectorAll('tr.data-row').forEach(tr => {
     tr.addEventListener('click', () => {
       const det = document.getElementById('det-' + tr.dataset.idx);
@@ -1902,8 +2182,7 @@ diffReset.addEventListener('click', () => {
 </html>"""
     html_doc = html_template.replace("__REPORT_VERSION__", REPORT_VERSION).replace("__PAYLOAD__", payload)
     html_path = os.path.join(report_dir, "report.html")
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_doc)
+    _atomic_write(html_path, lambda f: f.write(html_doc))
     print(f"REPORT_OK: {html_path}")
     print(f"CSV_OK: {csv_path}")
     print(f"SUMMARY_OK: active={len(active_rows)} high_fixable={len(high_fixable)} consensus3={consensus_3} excepted={exc_hit_count} matched_hosts={len(host_diffs)}")
@@ -1923,14 +2202,21 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
     persisted = sorted(bs & ns)
 
     csv_path = os.path.join(out_dir, "diff.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+
+    def _write_diff_csv(f):
         w = csv.writer(f)
         w.writerow(["Status", "Target", "CVE/ID", "Package", "Severity", "Fixed"])
         for status, keys, src in (("ADDED", added, n), ("RESOLVED", resolved, b), ("PERSISTED", persisted, n)):
             meta = src.get("key_meta") or {}
             for k in keys:
                 m = meta.get(k) or {}
-                w.writerow([status, m.get("target", ""), m.get("id", ""), m.get("package", ""), m.get("severity", ""), "yes" if m.get("fixed") else "no"])
+                w.writerow([
+                    csv_safe(status), csv_safe(m.get("target", "")), csv_safe(m.get("id", "")),
+                    csv_safe(m.get("package", "")), csv_safe(m.get("severity", "")),
+                    "yes" if m.get("fixed") else "no",
+                ])
+
+    _atomic_write(csv_path, _write_diff_csv, encoding="utf-8-sig", newline="")
 
     def rows_html(keys, src, label, color):
         meta = src.get("key_meta") or {}
@@ -1947,8 +2233,7 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
         body_rows = "<tr><td colspan='5'>兩次掃描沒有新增或已解決項目。</td></tr>"
 
     html_path = os.path.join(out_dir, "diff.html")
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>掃描差異報告</title>
+    diff_html_doc = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>掃描差異報告</title>
 <style>body{{font-family:'Ubuntu','Noto Sans TC',system-ui,sans-serif;background:#F5F5F5;margin:0;color:#1A1A1A}}
 header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px;margin:20px auto;padding:0 16px}}
 .card{{background:#fff;border:1px solid #DEDEDE;border-radius:8px;padding:16px;margin-bottom:16px}}
@@ -1963,7 +2248,8 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 </div></div>
 <div class="card"><h2 style="margin-top:0;font-size:16px">差異明細（各顯示前 300 筆，完整內容請開 diff.csv）</h2>
 <table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead>
-<tbody>{body_rows}</tbody></table></div></main></body></html>""")
+<tbody>{body_rows}</tbody></table></div></main></body></html>"""
+    _atomic_write(html_path, lambda f: f.write(diff_html_doc))
     print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} html={html_path} csv={csv_path}")
 
 

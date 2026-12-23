@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.0 — collector.py
+ucss-pack v0.3.1 — collector.py
 Pure Python standard-library SSH host inventory & read-only evidence collector.
 - Zero external dependencies, SSH Key authentication only (no plaintext passwords).
 - Safe atomic JSON writes (0600) and strict alias/path-traversal validation.
@@ -36,6 +36,10 @@ DEFAULT_SSH_KEY = "~/.ssh/id_ed25519"
 SSH_CONNECT_TIMEOUT = 8
 TEST_CMD_TIMEOUT = 15
 COLLECT_CMD_TIMEOUT = 120
+
+MAX_TAR_FILE_BYTES = 256 * 1024 * 1024
+MAX_TAR_TOTAL_BYTES = 512 * 1024 * 1024
+MAX_TAR_MEMBERS = 20000
 
 
 class ValidationError(ValueError):
@@ -127,9 +131,13 @@ def normalize_app_paths(raw) -> list[str]:
         if not p.startswith("/"):
             raise ValidationError(f"app_paths 必須為絕對路徑（以 '/' 開頭）：{p}")
         parts = [seg for seg in p.split("/") if seg]
+        if not parts:
+            raise ValidationError(f"app_paths 不可為根目錄 '/'：{p}")
         if ".." in parts or "." in parts:
             raise ValidationError(f"app_paths 不可包含 '..' 或 '.'：{p}")
         norm = posixpath.normpath(p)
+        if norm in ("/", "//"):
+            raise ValidationError(f"app_paths 不可為根目錄 '/'：{p}")
         if norm not in seen:
             seen.add(norm)
             cleaned.append(norm)
@@ -186,6 +194,8 @@ def validate_host_entry(
         raw_key = "" if ssh_config_host else DEFAULT_SSH_KEY
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
         raise ValidationError("ssh_key_path 不可包含控制字元。")
+    if raw_key.startswith("-"):
+        raise ValidationError("ssh_key_path 不可用 '-' 開頭（避免 SSH 參數注入）。")
 
     os_family = str(entry.get("os_family") or "auto").strip().lower()
     if os_family not in VALID_OS_FAMILIES:
@@ -372,6 +382,8 @@ def build_ssh_cmd(host_entry: dict) -> list[str]:
     ]
 
     raw_key = str(host_entry.get("ssh_key_path") or "").strip()
+    if raw_key.startswith("-"):
+        raise ValidationError("ssh_key_path 不可用 '-' 開頭（避免 SSH 參數注入）。")
     ssh_cfg = str(host_entry.get("ssh_config_host") or "").strip()
 
     if raw_key:
@@ -707,45 +719,49 @@ printf '===UCSS_TAR_BEGIN_{nonce}===\\n'
 
 set --
 for p in /etc/os-release /etc/machine-id /var/run/reboot-required /var/run/reboot-required.pkgs; do
-  if [ -r "$p" ] && [ -f "$p" ]; then
+  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
 
-if [ -r /var/lib/dpkg/status ] && [ -f /var/lib/dpkg/status ]; then
+if [ ! -L /var/lib/dpkg/status ] && [ -r /var/lib/dpkg/status ] && [ -f /var/lib/dpkg/status ]; then
   set -- "$@" "var/lib/dpkg/status"
 fi
 
 for p in /var/lib/rpm/rpmdb.sqlite /var/lib/rpm/rpmdb.sqlite-shm /var/lib/rpm/rpmdb.sqlite-wal; do
-  if [ -r "$p" ] && [ -f "$p" ]; then
+  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
 if [ ! -f /var/lib/rpm/rpmdb.sqlite ]; then
   for p in /var/lib/rpm/Packages /var/lib/rpm/Packages.db; do
-    if [ -r "$p" ] && [ -f "$p" ]; then
+    if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
       set -- "$@" "${{p#/}}"
     fi
   done
 fi
 
-if [ -r /lib/apk/db/installed ] && [ -f /lib/apk/db/installed ]; then
+if [ ! -L /lib/apk/db/installed ] && [ -r /lib/apk/db/installed ] && [ -f /lib/apk/db/installed ]; then
   set -- "$@" "lib/apk/db/installed"
 fi
 
 for p in {quoted_apps}; do
-  if [ -r "$p" ] && [ -f "$p" ]; then
+  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
     set -- "$@" "${{p#/}}"
-  elif [ -r "$p" ] && [ -d "$p" ]; then
+  elif [ ! -L "$p" ] && [ -r "$p" ] && [ -d "$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
 
 if [ "$#" -gt 0 ]; then
   if command -v tar >/dev/null 2>&1; then
-    tar -C / -chzf - "$@" 2>/dev/null || tar -C / -czf - "$@"
+    tar -C / -czf - "$@"
   elif command -v python3 >/dev/null 2>&1; then
-    (cd / && python3 -c '{_REMOTE_PY_TAR_SCRIPT}' "$@")
+    (
+      cd / && python3 - "$@" <<'UCSS_PY_TAR_EOF'
+{_REMOTE_PY_TAR_SCRIPT}
+UCSS_PY_TAR_EOF
+    )
   else
     printf '%s\n' '遠端主機同時缺少 tar 與 python3，無法打包串流採集' >&2
     exit 1
@@ -772,44 +788,107 @@ def _safe_extract_tar_bytes(tar_bytes: bytes, dest_dir: str) -> int:
         return 0
     real_base = os.path.realpath(dest_dir)
     extracted_files = 0
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
-        for member in tf.getmembers():
-            raw_name = member.name
-            if not raw_name or raw_name in (".", "./"):
-                continue
-            if raw_name.startswith("/") or os.path.isabs(raw_name):
-                raise ValidationError(f"拒絕解壓絕對路徑成員：{raw_name}")
-            norm_name = raw_name[2:] if raw_name.startswith("./") else raw_name
-            if not norm_name or norm_name == ".":
-                continue
-            parts = norm_name.split("/")
-            if any(p in ("", "..", ".") for p in parts):
-                raise ValidationError(f"拒絕解壓不安全路徑成員：{raw_name}")
-            if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo() or member.isdev():
-                raise ValidationError(f"拒絕解壓非一般檔案／危險連結或裝置節點：{raw_name}")
-            if not (member.isreg() or member.isdir()):
-                raise ValidationError(f"拒絕解壓未知類型成員：{raw_name}")
+    member_count = 0
+    total_bytes = 0
+    created_files: list[str] = []
+    created_dirs: list[str] = []
 
-            target_path = os.path.join(real_base, *parts)
-            real_target = os.path.realpath(target_path)
-            if os.path.commonpath([real_base, real_target]) != real_base:
-                raise ValidationError(f"偵測到路徑穿越企圖：{raw_name}")
+    def _ensure_dir(dir_path: str) -> None:
+        if os.path.isdir(dir_path):
+            return
+        missing: list[str] = []
+        cur = dir_path
+        while cur and not os.path.exists(cur):
+            missing.append(cur)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        os.makedirs(dir_path, mode=0o755, exist_ok=True)
+        for d in reversed(missing):
+            if d not in created_dirs:
+                created_dirs.append(d)
 
-            if member.isdir():
-                os.makedirs(target_path, mode=0o755, exist_ok=True)
-            else:
-                os.makedirs(os.path.dirname(target_path), mode=0o755, exist_ok=True)
-                src_f = tf.extractfile(member)
-                if src_f is None:
+    def _cleanup_partial() -> None:
+        for fpath in reversed(created_files):
+            try:
+                if os.path.lexists(fpath):
+                    os.unlink(fpath)
+            except OSError:
+                pass
+        for dpath in reversed(created_dirs):
+            try:
+                if os.path.isdir(dpath):
+                    os.rmdir(dpath)
+            except OSError:
+                pass
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+            for member in tf:
+                member_count += 1
+                if member_count > MAX_TAR_MEMBERS:
+                    raise ValidationError(f"封存檔成員數量超過上限（最多 {MAX_TAR_MEMBERS} 個）。")
+
+                raw_name = member.name
+                if not raw_name or raw_name in (".", "./"):
                     continue
-                with src_f, open(target_path, "wb") as out_f:
-                    while True:
-                        chunk = src_f.read(65536)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                os.chmod(target_path, 0o644)
-                extracted_files += 1
+                if raw_name.startswith("/") or os.path.isabs(raw_name):
+                    raise ValidationError(f"拒絕解壓絕對路徑成員：{raw_name}")
+                norm_name = raw_name[2:] if raw_name.startswith("./") else raw_name
+                if not norm_name or norm_name == ".":
+                    continue
+                parts = norm_name.split("/")
+                if any(p in ("", "..", ".") for p in parts):
+                    raise ValidationError(f"拒絕解壓不安全路徑成員：{raw_name}")
+                if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo() or member.isdev():
+                    raise ValidationError(f"拒絕解壓非一般檔案／危險連結或裝置節點：{raw_name}")
+                if not (member.isreg() or member.isdir()):
+                    raise ValidationError(f"拒絕解壓未知類型成員：{raw_name}")
+
+                target_path = os.path.join(real_base, *parts)
+                real_target = os.path.realpath(target_path)
+                if os.path.commonpath([real_base, real_target]) != real_base:
+                    raise ValidationError(f"偵測到路徑穿越企圖：{raw_name}")
+
+                if member.isdir():
+                    _ensure_dir(target_path)
+                else:
+                    if member.size < 0 or member.size > MAX_TAR_FILE_BYTES:
+                        raise ValidationError(
+                            f"封存檔單檔大小超過上限（{raw_name}: {member.size} bytes，上限 {MAX_TAR_FILE_BYTES} bytes）。"
+                        )
+                    if total_bytes + member.size > MAX_TAR_TOTAL_BYTES:
+                        raise ValidationError(
+                            f"封存檔解壓總量超過上限（上限 {MAX_TAR_TOTAL_BYTES} bytes）。"
+                        )
+                    _ensure_dir(os.path.dirname(target_path))
+                    src_f = tf.extractfile(member)
+                    if src_f is None:
+                        continue
+                    file_bytes = 0
+                    created_files.append(target_path)
+                    with src_f, open(target_path, "wb") as out_f:
+                        while True:
+                            chunk = src_f.read(65536)
+                            if not chunk:
+                                break
+                            file_bytes += len(chunk)
+                            total_bytes += len(chunk)
+                            if file_bytes > MAX_TAR_FILE_BYTES:
+                                raise ValidationError(
+                                    f"封存檔單檔大小超過上限（{raw_name}，上限 {MAX_TAR_FILE_BYTES} bytes）。"
+                                )
+                            if total_bytes > MAX_TAR_TOTAL_BYTES:
+                                raise ValidationError(
+                                    f"封存檔解壓總量超過上限（上限 {MAX_TAR_TOTAL_BYTES} bytes）。"
+                                )
+                            out_f.write(chunk)
+                    os.chmod(target_path, 0o644)
+                    extracted_files += 1
+    except Exception:
+        _cleanup_partial()
+        raise
     return extracted_files
 
 
@@ -1085,6 +1164,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_col = sub.add_parser("collect", help="執行唯讀 SSH 採集")
     p_col.add_argument("--hosts", default="", help="逗號分隔的主機別名清單")
     p_col.add_argument("--out", default="", help="輸出目錄（預設 collected/<timestamp>/）")
+    p_col.add_argument("--allow-partial", action="store_true", help="允許部分主機失敗（只要至少 1 台成功即回傳 exit 0）")
     p_col.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -1188,6 +1268,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
                     detail = f"os={r['os_detected']} files={r['files_count']} ({r['duration_ms']}ms)" if r["ok"] else r["error"]
                     print(f"[{status}] {r['alias']}: {detail}")
                 print(f"完成：成功 {res['success_count']} 台，失敗 {res['failed_count']} 台")
+            if args.allow_partial:
+                return 0 if res["success_count"] > 0 else 1
             return 0 if res["failed_count"] == 0 and res["success_count"] > 0 else 1
 
     except ValidationError as exc:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.0 — web_console.py
+ucss-pack v0.3.1 — web_console.py
 Zero-dependency Python standard-library Web Console & REST API server.
 - Binds 127.0.0.1:18473 by default (no auth required for loopback unless --token is set).
 - Non-loopback bindings enforce Bearer/Cookie token authentication (auto-generated if omitted).
@@ -14,6 +14,7 @@ import glob
 import hmac
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -39,15 +40,82 @@ if str(SCRIPT_DIR) not in sys.path:
 import collector  # noqa: E402
 import report_gen  # noqa: E402
 
+CONSOLE_VERSION = "0.3.1"
 TZ_TPE = timezone(timedelta(hours=8))
 VALID_ENGINES = ("trivy", "grype", "osv")
 VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache")
+VALID_EXCEPTION_STATUSES = ("risk_accepted", "not_affected", "false_positive", "in_triage")
 SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
 COOKIE_NAME = "ucss_token"
 SAFE_TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 MAX_LOG_LINES = 500
 MAX_JOB_HISTORY = 30
+AUTH_MAX_FAILURES = 5
+AUTH_WINDOW_SECONDS = 60.0
+AUTH_LOCKOUT_SECONDS = 60.0
+
+
+class UnsupportedMediaTypeError(Exception):
+    """Raised when a JSON endpoint receives a request body with non-JSON Content-Type."""
+
+
+class AuthRateLimiter:
+    """Thread-safe per-IP sliding-window rate limiter for token authentication."""
+
+    def __init__(
+        self,
+        max_failures: int = AUTH_MAX_FAILURES,
+        window_seconds: float = AUTH_WINDOW_SECONDS,
+        lockout_seconds: float = AUTH_LOCKOUT_SECONDS,
+    ) -> None:
+        self._max_failures = max_failures
+        self._window_seconds = window_seconds
+        self._lockout_seconds = lockout_seconds
+        self._lock = threading.Lock()
+        self._failures: dict[str, deque[float]] = {}
+        self._locked_until: dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired_locks = [ip for ip, ts in self._locked_until.items() if now >= ts]
+        for ip in expired_locks:
+            self._locked_until.pop(ip, None)
+        if len(self._failures) > 1024:
+            cutoff = now - self._window_seconds
+            stale_ips = [
+                ip for ip, dq in self._failures.items()
+                if not dq or dq[-1] < cutoff
+            ]
+            for ip in stale_ips:
+                self._failures.pop(ip, None)
+
+    def check_locked(self, ip: str) -> int:
+        now = time.monotonic()
+        with self._lock:
+            until = self._locked_until.get(ip, 0.0)
+            if now < until:
+                return max(1, math.ceil(until - now))
+            if ip in self._locked_until:
+                self._locked_until.pop(ip, None)
+            return 0
+
+    def record_failure(self, ip: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        with self._lock:
+            self._prune_locked(now)
+            dq = self._failures.setdefault(ip, deque())
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            dq.append(now)
+            if len(dq) >= self._max_failures:
+                self._locked_until[ip] = now + self._lockout_seconds
+                dq.clear()
+
+    def reset(self, ip: str) -> None:
+        with self._lock:
+            self._failures.pop(ip, None)
+            self._locked_until.pop(ip, None)
 
 
 def now_tpe_str() -> str:
@@ -313,6 +381,8 @@ class ConsoleContext:
         self.jobs = JobManager()
         self.exc_lock = threading.Lock()
         self.inv_lock = threading.Lock()
+        self.reports_lock = threading.Lock()
+        self.auth_limiter = AuthRateLimiter()
 
         # Ensure standard subdirectories exist under root_dir
         for sub in ("collected", "images", "reports", "exceptions", "work", "cache", "inventory"):
@@ -424,6 +494,17 @@ class ConsoleContext:
                     pass
             raise
 
+    @staticmethod
+    def _normalize_exception_record(raw_item: dict) -> dict:
+        item = dict(raw_item)
+        if item.get("approver") is None:
+            item["approver"] = ""
+        if item.get("ticket") is None:
+            item["ticket"] = ""
+        if not item.get("status"):
+            item["status"] = "risk_accepted"
+        return item
+
     def load_exceptions_data(self) -> list[dict]:
         with self.exc_lock:
             if not self.exceptions_file.exists():
@@ -433,10 +514,13 @@ class ConsoleContext:
                 if not raw:
                     return []
                 data = json.loads(raw)
+                items = None
                 if isinstance(data, list):
-                    return data
-                if isinstance(data, dict) and isinstance(data.get("exceptions"), list):
-                    return list(data["exceptions"])
+                    items = data
+                elif isinstance(data, dict) and isinstance(data.get("exceptions"), list):
+                    items = data["exceptions"]
+                if items is not None:
+                    return [self._normalize_exception_record(x) for x in items if isinstance(x, dict)]
             except Exception:
                 return []
         return []
@@ -457,18 +541,55 @@ class ConsoleContext:
         if not _validate_iso_date(expires):
             raise ValueError("到期日格式必須為 YYYY-MM-DD（或留空）。")
 
+        raw_approver = entry.get("approver")
+        if raw_approver is None:
+            approver = ""
+        elif not isinstance(raw_approver, str):
+            raise ValueError("approver 必須為字串。")
+        else:
+            approver = raw_approver.strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in approver):
+            raise ValueError("approver 不可包含控制字元。")
+        if len(approver) > 80:
+            raise ValueError("approver 長度不可超過 80 字元。")
+
+        raw_ticket = entry.get("ticket")
+        if raw_ticket is None:
+            ticket = ""
+        elif not isinstance(raw_ticket, str):
+            raise ValueError("ticket 必須為字串。")
+        else:
+            ticket = raw_ticket.strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in ticket):
+            raise ValueError("ticket 不可包含控制字元。")
+        if len(ticket) > 80:
+            raise ValueError("ticket 長度不可超過 80 字元。")
+
+        raw_status = entry.get("status")
+        if raw_status is None or (isinstance(raw_status, str) and not raw_status.strip()):
+            status = "risk_accepted"
+        elif not isinstance(raw_status, str):
+            raise ValueError(f"status 僅允許：{', '.join(VALID_EXCEPTION_STATUSES)}。")
+        else:
+            status = raw_status.strip().lower()
+        if status not in VALID_EXCEPTION_STATUSES:
+            raise ValueError(f"status 僅允許：{', '.join(VALID_EXCEPTION_STATUSES)}。")
+
         item = {
             "id": eid,
             "target": target,
             "package": pkg,
             "reason": reason,
             "expires": expires,
+            "approver": approver,
+            "ticket": ticket,
+            "status": status,
         }
         with self.exc_lock:
             cur = self._load_exceptions_unlocked()
             cur.append(item)
             self._atomic_write_json(self.exceptions_file, {"exceptions": cur})
-            return item, list(cur)
+            return item, [self._normalize_exception_record(x) for x in cur if isinstance(x, dict)]
 
     def _load_exceptions_unlocked(self) -> list[dict]:
         if not self.exceptions_file.exists():
@@ -490,7 +611,7 @@ class ConsoleContext:
                 raise IndexError(f"找不到索引為 {idx} 的例外紀錄。")
             removed = cur.pop(idx)
             self._atomic_write_json(self.exceptions_file, {"exceptions": cur})
-            return removed, list(cur)
+            return removed, [self._normalize_exception_record(x) for x in cur if isinstance(x, dict)]
 
     def resolve_safe_subpath(self, base: Path, raw_rel: str, allow_base: bool = False) -> Path:
         cleaned = (raw_rel or "").strip().lstrip("/")
@@ -565,65 +686,73 @@ class ConsoleContext:
         return {"collected": collected_items, "images": image_items}
 
     def list_reports(self) -> list[dict]:
-        entries: list[dict] = []
-        idx_file = self.reports_dir / "index.json"
-        if idx_file.is_file():
-            try:
-                loaded = json.loads(idx_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, list):
-                    entries = loaded
-            except Exception:
-                entries = []
+        with self.reports_lock:
+            entries: list[dict] = []
+            idx_file = self.reports_dir / "index.json"
+            if idx_file.is_file():
+                try:
+                    loaded = json.loads(idx_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, list):
+                        entries = loaded
+                except Exception:
+                    entries = []
 
-        if not entries:
-            for spath in glob.glob(str(self.reports_dir / "*" / "summary.json")):
-                p = Path(spath)
-                dname = p.parent.name
-                doc = report_gen.load_json_safe(str(p))
-                if not isinstance(doc, dict):
-                    continue
-                kpis = doc.get("kpis") or {}
-                entries.append({
-                    "dir": dname,
-                    "generated_at": doc.get("generated_at") or "",
-                    "scan_mode": doc.get("scan_mode") or "online",
-                    "db_metadata": report_gen.compact_db_metadata(doc.get("db_metadata") or {}),
-                    "hosts": doc.get("targets") or [],
-                    "active_count": kpis.get("active_findings", 0),
-                    "high_fixable": kpis.get("high_fixable", 0),
-                    "fixable_total": kpis.get("fixable_total", 0),
-                    "report_url": f"{dname}/report.html",
-                })
-
-        # Enrich with summary KPIs (e.g. fixable_total) while keeping newest-first order
-        enriched = []
-        for item in entries:
-            if not isinstance(item, dict) or not item.get("dir"):
-                continue
-            dname = str(item["dir"])
-            sum_path = self.reports_dir / dname / "summary.json"
-            rep_html = self.reports_dir / dname / "report.html"
-            if not sum_path.is_file() and not rep_html.is_file():
-                continue
-            copy_item = dict(item)
-            if "fixable_total" not in copy_item and sum_path.is_file():
-                doc = report_gen.load_json_safe(str(sum_path))
-                if isinstance(doc, dict):
+            if not entries:
+                for spath in glob.glob(str(self.reports_dir / "*" / "summary.json")):
+                    p = Path(spath)
+                    dname = p.parent.name
+                    doc = report_gen.load_json_safe(str(p))
+                    if not isinstance(doc, dict):
+                        continue
                     kpis = doc.get("kpis") or {}
-                    copy_item["fixable_total"] = kpis.get("fixable_total", 0)
-                    copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
-                    copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
-                    copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
-            copy_item.setdefault("report_url", f"{dname}/report.html")
-            copy_item["has_report_html"] = rep_html.is_file()
-            enriched.append(copy_item)
+                    entries.append({
+                        "dir": dname,
+                        "generated_at": doc.get("generated_at") or "",
+                        "scan_mode": doc.get("scan_mode") or "online",
+                        "db_metadata": report_gen.compact_db_metadata(doc.get("db_metadata") or {}),
+                        "hosts": doc.get("targets") or [],
+                        "active_count": kpis.get("active_findings", 0),
+                        "high_fixable": kpis.get("high_fixable", 0),
+                        "fixable_total": kpis.get("fixable_total", 0),
+                        "report_url": f"{dname}/report.html",
+                    })
 
-        enriched.sort(key=lambda e: (str(e.get("generated_at") or ""), str(e.get("dir") or "")), reverse=True)
-        return enriched
+            # Enrich with summary KPIs (e.g. fixable_total) while keeping newest-first order
+            enriched = []
+            for item in entries:
+                if not isinstance(item, dict) or not item.get("dir"):
+                    continue
+                dname = str(item["dir"])
+                sum_path = self.reports_dir / dname / "summary.json"
+                rep_html = self.reports_dir / dname / "report.html"
+                if not sum_path.is_file() and not rep_html.is_file():
+                    continue
+                copy_item = dict(item)
+                if "fixable_total" not in copy_item and sum_path.is_file():
+                    doc = report_gen.load_json_safe(str(sum_path))
+                    if isinstance(doc, dict):
+                        kpis = doc.get("kpis") or {}
+                        copy_item["fixable_total"] = kpis.get("fixable_total", 0)
+                        copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
+                        copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
+                        copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
+                copy_item.setdefault("report_url", f"{dname}/report.html")
+                copy_item["has_report_html"] = rep_html.is_file()
+                enriched.append(copy_item)
+
+            enriched.sort(key=lambda e: (str(e.get("generated_at") or ""), str(e.get("dir") or "")), reverse=True)
+            return enriched
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
-    server_version = "ucss-pack-console/0.3.0"
+    server_version = f"ucss-pack-console/{CONSOLE_VERSION}"
+
+    def setup(self) -> None:
+        try:
+            self.request.settimeout(30)
+        except OSError:
+            pass
+        super().setup()
 
     @property
     def ctx(self) -> ConsoleContext:
@@ -632,6 +761,99 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         # Quiet default stderr request spam; critical startup info goes to stdout.
         return
+
+    def _client_ip(self) -> str:
+        if self.client_address and len(self.client_address) >= 1:
+            return str(self.client_address[0])
+        return "unknown"
+
+    @staticmethod
+    def _parse_host_header(raw_host: str) -> tuple[str | None, int | None]:
+        val = (raw_host or "").strip()
+        if not val or "/" in val or "@" in val:
+            return None, None
+        try:
+            parsed = urlparse(f"http://{val}")
+        except ValueError:
+            return None, None
+        if not parsed.hostname:
+            return None, None
+        try:
+            port = parsed.port
+        except ValueError:
+            return None, None
+        return parsed.hostname.lower(), port
+
+    @staticmethod
+    def _parse_origin_url(raw_url: str) -> tuple[str | None, int | None, str | None]:
+        val = (raw_url or "").strip()
+        if not val or val.lower() == "null":
+            return None, None, None
+        try:
+            parsed = urlparse(val)
+        except ValueError:
+            return None, None, None
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https") or not parsed.hostname:
+            return None, None, None
+        try:
+            port = parsed.port
+        except ValueError:
+            return None, None, None
+        return parsed.hostname.lower(), port, scheme
+
+    def _check_same_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        referer = self.headers.get("Referer")
+        if origin is None and referer is None:
+            return True
+
+        host_name, host_port = self._parse_host_header(self.headers.get("Host") or "")
+        if not host_name:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "同源驗證失敗：缺少有效的 Host 標頭。"})
+            return False
+
+        source_val = origin if origin is not None else referer
+        req_host, req_port, req_scheme = self._parse_origin_url(source_val or "")
+        if not req_host or not req_scheme:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "同源驗證失敗：來源標頭無效。"})
+            return False
+
+        if is_loopback_bind(req_host) and is_loopback_bind(host_name):
+            host_ok = True
+        else:
+            host_ok = (req_host == host_name)
+
+        if not host_ok:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "同源驗證失敗（禁止跨站狀態變更請求）。"})
+            return False
+
+        req_eff_port = req_port if req_port is not None else (443 if req_scheme == "https" else 80)
+        if host_port is not None:
+            port_ok = (req_eff_port == host_port)
+        else:
+            port_ok = (req_port is None) or (req_eff_port in (80, 443))
+
+        if not port_ok:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "同源驗證失敗（來源埠號不符）。"})
+            return False
+        return True
+
+    def _send_rate_limited(self, retry_after: int, text_plain: bool = False) -> None:
+        msg = f"Token 嘗試失敗次數過多，已暫時鎖定，請於 {retry_after} 秒後再試。"
+        if text_plain:
+            self._send_bytes(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                msg.encode("utf-8"),
+                "text/plain; charset=utf-8",
+                extra_headers={"Retry-After": str(retry_after)},
+            )
+        else:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": msg, "retry_after": retry_after},
+                extra_headers={"Retry-After": str(retry_after)},
+            )
 
     def _extract_token(self) -> str:
         auth = self.headers.get("Authorization", "")
@@ -688,6 +910,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             raise ValueError("無效的 Content-Length。") from exc
         if length <= 0:
             return {}
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        media_type = ctype.split(";", 1)[0].strip()
+        if media_type != "application/json":
+            raise UnsupportedMediaTypeError("Content-Type 必須為 application/json。")
         if length > 2 * 1024 * 1024:
             raise ValueError("請求內容過大（上限 2 MiB）。")
         raw = self.rfile.read(length)
@@ -700,8 +926,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return data
 
     def _require_auth_api(self) -> bool:
-        if self._is_authenticated():
+        if not self.ctx.auth_required:
             return True
+        ip = self._client_ip()
+        retry_after = self.ctx.auth_limiter.check_locked(ip)
+        if retry_after > 0:
+            self._send_rate_limited(retry_after)
+            return False
+        tok = self._extract_token()
+        if self.ctx.verify_token(tok):
+            self.ctx.auth_limiter.reset(ip)
+            return True
+        if tok:
+            self.ctx.auth_limiter.record_failure(ip)
         self._send_json(
             HTTPStatus.UNAUTHORIZED,
             {"ok": False, "error": "需要 Token 驗證才能存取此功能。", "auth_required": True},
@@ -759,13 +996,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/reports/"):
-            if not self._is_authenticated():
-                self._send_bytes(
-                    HTTPStatus.UNAUTHORIZED,
-                    "需要 Token 驗證：請先於主控制台登入。".encode("utf-8"),
-                    "text/plain; charset=utf-8",
-                )
-                return
+            if self.ctx.auth_required:
+                ip = self._client_ip()
+                retry_after = self.ctx.auth_limiter.check_locked(ip)
+                if retry_after > 0:
+                    self._send_rate_limited(retry_after, text_plain=True)
+                    return
+                tok = self._extract_token()
+                if not self.ctx.verify_token(tok):
+                    if tok:
+                        self.ctx.auth_limiter.record_failure(ip)
+                    self._send_bytes(
+                        HTTPStatus.UNAUTHORIZED,
+                        "需要 Token 驗證：請先於主控制台登入。".encode("utf-8"),
+                        "text/plain; charset=utf-8",
+                    )
+                    return
+                self.ctx.auth_limiter.reset(ip)
             self._serve_report_file(path[len("/reports/"):])
             return
 
@@ -778,22 +1025,34 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定路徑。"})
 
     def do_POST(self) -> None:
+        if not self._check_same_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
 
         if path == "/api/auth/login":
             try:
                 body = self._read_json_body()
+            except UnsupportedMediaTypeError as exc:
+                self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": str(exc)})
+                return
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
             if not self.ctx.auth_required:
                 self._send_json(HTTPStatus.OK, {"ok": True, "auth_required": False, "authenticated": True})
                 return
+            ip = self._client_ip()
+            retry_after = self.ctx.auth_limiter.check_locked(ip)
+            if retry_after > 0:
+                self._send_rate_limited(retry_after)
+                return
             tok = str(body.get("token") or "").strip()
             if not self.ctx.verify_token(tok):
+                self.ctx.auth_limiter.record_failure(ip)
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Token 驗證失敗，請確認輸入是否正確。"})
                 return
+            self.ctx.auth_limiter.reset(ip)
             cookie_val = f"{COOKIE_NAME}={self.ctx.token}; Path=/; HttpOnly; SameSite=Strict"
             self._send_json(
                 HTTPStatus.OK,
@@ -820,6 +1079,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
+        except UnsupportedMediaTypeError as exc:
+            self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": str(exc)})
+            return
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
@@ -827,6 +1089,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self._handle_api_post(path, body)
 
     def do_PUT(self) -> None:
+        if not self._check_same_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if not path.startswith("/api/hosts/"):
@@ -836,6 +1100,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json_body()
+        except UnsupportedMediaTypeError as exc:
+            self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": str(exc)})
+            return
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
@@ -852,6 +1119,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
 
     def do_DELETE(self) -> None:
+        if not self._check_same_origin():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if not path.startswith("/api/"):
@@ -902,30 +1171,38 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 return
             reports_base = self.ctx.reports_dir.resolve()
             candidate = reports_base / raw_ts
-            if candidate.is_symlink():
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "拒絕刪除符號連結報告目錄。"})
-                return
-            target_dir = candidate.resolve()
-            if target_dir.parent != reports_base:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "報告路徑超出允許範圍。"})
-                return
-            if not target_dir.exists() or not target_dir.is_dir():
-                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"找不到報告目錄：{raw_ts}"})
-                return
-            active = self.ctx.jobs.active_write_job()
-            if active:
-                self._send_json(
-                    HTTPStatus.CONFLICT,
-                    {
-                        "ok": False,
-                        "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
-                        "job_id": active["id"],
-                        "active_job_id": active["id"],
-                    },
-                )
-                return
-            shutil.rmtree(target_dir)
-            report_gen.update_reports_index(str(self.ctx.reports_dir))
+            with self.ctx.reports_lock:
+                if candidate.is_symlink():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "拒絕刪除符號連結報告目錄。"})
+                    return
+                target_dir = candidate.resolve()
+                if target_dir.parent != reports_base:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "報告路徑超出允許範圍。"})
+                    return
+                if not target_dir.exists() or not target_dir.is_dir():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"找不到報告目錄：{raw_ts}"})
+                    return
+                active = self.ctx.jobs.active_write_job()
+                if active:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "ok": False,
+                            "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
+                            "job_id": active["id"],
+                            "active_job_id": active["id"],
+                        },
+                    )
+                    return
+                try:
+                    shutil.rmtree(target_dir)
+                    report_gen.update_reports_index(str(self.ctx.reports_dir))
+                except OSError as exc:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"ok": False, "error": f"刪除報告目錄失敗：{exc}"},
+                    )
+                    return
             self._send_json(HTTPStatus.OK, {"ok": True, "deleted": raw_ts})
             return
 
@@ -1293,46 +1570,54 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if keep < 1 or keep > 100:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "keep 必須介於 1 至 100 之間。"})
                     return
-                active = self.ctx.jobs.active_write_job()
-                if active:
-                    self._send_json(
-                        HTTPStatus.CONFLICT,
-                        {
-                            "ok": False,
-                            "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
-                            "job_id": active["id"],
-                            "active_job_id": active["id"],
-                        },
-                    )
-                    return
                 reports_base = self.ctx.reports_dir.resolve()
-                report_entries: list[tuple[str, str, Path]] = []
-                if reports_base.is_dir():
-                    for entry in reports_base.iterdir():
-                        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
-                            continue
-                        if not (
-                            (entry / "summary.json").is_file()
-                            or (entry / "report.html").is_file()
-                            or (entry / "diff.html").is_file()
-                        ):
-                            continue
-                        gen_at = ""
-                        if (entry / "summary.json").is_file():
-                            doc = report_gen.load_json_safe(str(entry / "summary.json"))
-                            if isinstance(doc, dict):
-                                gen_at = str(doc.get("generated_at") or "")
-                        report_entries.append((gen_at, entry.name, entry))
-                report_entries.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                kept_entries = report_entries[:keep]
-                to_delete = report_entries[keep:]
-                deleted_names: list[str] = []
-                for _gen, dname, dpath in to_delete:
-                    resolved_d = dpath.resolve()
-                    if resolved_d.parent == reports_base:
-                        shutil.rmtree(resolved_d)
-                        deleted_names.append(dname)
-                report_gen.update_reports_index(str(self.ctx.reports_dir))
+                with self.ctx.reports_lock:
+                    active = self.ctx.jobs.active_write_job()
+                    if active:
+                        self._send_json(
+                            HTTPStatus.CONFLICT,
+                            {
+                                "ok": False,
+                                "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
+                                "job_id": active["id"],
+                                "active_job_id": active["id"],
+                            },
+                        )
+                        return
+                    report_entries: list[tuple[str, str, Path]] = []
+                    try:
+                        if reports_base.is_dir():
+                            for entry in reports_base.iterdir():
+                                if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
+                                    continue
+                                if not (
+                                    (entry / "summary.json").is_file()
+                                    or (entry / "report.html").is_file()
+                                    or (entry / "diff.html").is_file()
+                                ):
+                                    continue
+                                gen_at = ""
+                                if (entry / "summary.json").is_file():
+                                    doc = report_gen.load_json_safe(str(entry / "summary.json"))
+                                    if isinstance(doc, dict):
+                                        gen_at = str(doc.get("generated_at") or "")
+                                report_entries.append((gen_at, entry.name, entry))
+                        report_entries.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                        kept_entries = report_entries[:keep]
+                        to_delete = report_entries[keep:]
+                        deleted_names: list[str] = []
+                        for _gen, dname, dpath in to_delete:
+                            resolved_d = dpath.resolve()
+                            if resolved_d.parent == reports_base:
+                                shutil.rmtree(resolved_d)
+                                deleted_names.append(dname)
+                        report_gen.update_reports_index(str(self.ctx.reports_dir))
+                    except OSError as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error": f"清理舊報告失敗：{exc}"},
+                        )
+                        return
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1373,6 +1658,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif raw_mode == "collected":
             if raw_target.startswith("collected/"):
                 raw_target = raw_target[len("collected/"):]
+            if (
+                not raw_target
+                or "/" in raw_target
+                or "\\" in raw_target
+                or "\x00" in raw_target
+                or raw_target in (".", "..")
+                or ".." in raw_target
+            ):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "掃描目標無效：collected 模式僅允許單層批次目錄名稱（不可含 '/' 或 '\\'）。"},
+                )
+                return
             try:
                 resolved = self.ctx.resolve_safe_subpath(self.ctx.collected_dir, raw_target, allow_base=False)
             except ValueError as exc:
@@ -1477,7 +1775,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="ucss-pack v0.3.0 Web Console")
+    parser = argparse.ArgumentParser(description=f"ucss-pack v{CONSOLE_VERSION} Web Console")
     parser.add_argument("--bind", default="127.0.0.1", help="監聽位址（預設 127.0.0.1）")
     parser.add_argument("--port", type=int, default=18473, help="監聽埠號（1024–65535，預設 18473）")
     parser.add_argument("--token", default=None, help="選填存取 Token；非 loopback 綁定未指定時自動生成")
@@ -1501,7 +1799,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     host_show = args.bind if ":" not in args.bind else f"[{args.bind}]"
-    print(f"ucss-pack Web Console v0.3.0 已啟動：http://{host_show}:{args.port}/", flush=True)
+    print(f"ucss-pack Web Console v{CONSOLE_VERSION} 已啟動：http://{host_show}:{args.port}/", flush=True)
     print(f"工作根目錄：{ctx.root_dir}", flush=True)
     if ctx.auth_required:
         print(f"存取驗證：已啟用 Token 驗證", flush=True)

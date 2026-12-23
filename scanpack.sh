@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# ucss-pack v0.3.0
+# ucss-pack v0.3.1
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.3.1"
+SKIP_WELCOME=0
+_TEMP_PATHS=()
+cleanup_temps() {
+  local p
+  for p in "${_TEMP_PATHS[@]:-}"; do
+    [ -n "$p" ] && rm -rf "$p" 2>/dev/null || true
+  done
+}
+trap cleanup_temps EXIT INT TERM
 PACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${SCANPACK_BIN_DIR:-${PACK_DIR}/bin}"
 CACHE_DIR="${SCANPACK_CACHE_DIR:-${PACK_DIR}/cache}"
@@ -95,12 +104,18 @@ tui_msg() {
 }
 
 tui_yesno() {
+  local default_no=false
+  if [ "${1:-}" = "--defaultno" ]; then
+    default_no=true
+    shift
+  fi
   local title="$1" text="$2" yes_btn="${3:-}" no_btn="${4:-}"
   if [ -n "$TUI" ]; then
     local rendered vis_lines h w=76
     printf -v rendered '%b' "$text"
     read -r vis_lines h < <(tui_calc_height "$rendered" "$w" 10 22)
     local -a opts=(--title "$title")
+    [ "$default_no" = true ] && opts+=(--defaultno)
     if [ "$TUI" = "dialog" ]; then
       [ -n "$yes_btn" ] && opts+=(--yes-label "$yes_btn")
       [ -n "$no_btn" ] && opts+=(--no-label "$no_btn")
@@ -115,7 +130,7 @@ tui_yesno() {
   else
     local ans=""
     printf "%b" "${text} [y/N]: "
-    read -r ans
+    read -r ans || return 1
     [[ "$ans" == "y" || "$ans" == "Y" ]]
   fi
 }
@@ -123,10 +138,13 @@ tui_yesno() {
 tui_input() {
   local title="$1" prompt="$2" default_val="${3:-}"
   if [ -n "$TUI" ]; then
-    "$TUI" --title "$title" --inputbox -- "$prompt" 11 72 "$default_val" 3>&1 1>&2 2>&3 || true
+    local val="" rc=0
+    val="$("$TUI" --title "$title" --inputbox -- "$prompt" 11 72 "$default_val" 3>&1 1>&2 2>&3)" || rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    printf '%s' "$val"
   else
     local val=""
-    read -r -p "${prompt} [${default_val}]: " val
+    read -r -p "${prompt} [${default_val}]: " val || return 1
     printf '%s' "${val:-$default_val}"
   fi
 }
@@ -203,7 +221,8 @@ browse_path() {
   local cur="$start_dir"
   [ -d "$cur" ] || cur="$HOME"
   if [ -z "$TUI" ]; then
-    read -r -p "請輸入路徑 [${cur}]: " p
+    local p=""
+    read -r -p "請輸入路徑 [${cur}]: " p || true
     printf '%s' "${p:-$cur}"
     return 0
   fi
@@ -248,8 +267,13 @@ PY
     while IFS= read -r entry; do
       [ -n "$entry" ] || continue
       base="$(basename "$entry")"
-      keys+=("DIR:${base}")
-      menu_args+=("${idx}" "[資料夾] ${base}/")
+      if [ "$mode" = "dir" ] && { [ -f "${entry}/meta/uname_r" ] || [ -f "${entry}/etc/os-release" ]; }; then
+        keys+=("HOSTDIR:${base}")
+        menu_args+=("${idx}" "[主機資料] ${base}/")
+      else
+        keys+=("DIR:${base}")
+        menu_args+=("${idx}" "[資料夾] ${base}/")
+      fi
       if [ -n "$newest_dir" ] && [ "$base" = "$newest_dir" ]; then
         default_tag="$idx"
       fi
@@ -276,7 +300,10 @@ PY
       local off=0
       [ "$cur" != "/" ] && off=1
       local mapped="${keys[$((choice + off))]}"
-      if [[ "$mapped" == DIR:* ]]; then
+      if [[ "$mapped" == HOSTDIR:* ]]; then
+        local hname="${mapped#HOSTDIR:}"
+        tui_msg "單台主機採集目錄" "「${hname}/」是單台主機的採集資料（偵測到 meta/uname_r 或 etc/os-release），\n無法再往下進入以免把 etc/、var/ 誤當成主機。\n\n請停留在目前批次目錄（${cur}）並選取「0 ✓ 選取目前資料夾」。"
+      elif [[ "$mapped" == DIR:* ]]; then
         cur="${cur%/}/${mapped#DIR:}"
       elif [[ "$mapped" == FILE:* ]]; then
         printf '%s' "${cur%/}/${mapped#FILE:}"
@@ -288,7 +315,7 @@ PY
 
 gh_latest_tag() {
   local repo="$1"
-  curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" \
+  curl --connect-timeout 15 --max-time 300 -fsSL "https://api.github.com/repos/${repo}/releases/latest" \
     | python3 -c "import sys, json; print(json.load(sys.stdin)['tag_name'])"
 }
 
@@ -309,38 +336,40 @@ install_or_update_binary() {
   else
     echo "[更新] ${tool}：${cur} → ${latest_ver}"
   fi
-  local tmp
+  local tmp dl_rc=0
   tmp="$(mktemp -d)"
+  _TEMP_PATHS+=("$tmp")
   base="https://github.com/${repo}/releases/download/${latest}"
   case "$tool" in
     trivy)
-      (cd "$tmp" && curl -fsSLO "${base}/trivy_${latest_ver}_Linux-64bit.tar.gz" \
-        && curl -fsSLO "${base}/trivy_${latest_ver}_checksums.txt" \
+      (cd "$tmp" && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/trivy_${latest_ver}_Linux-64bit.tar.gz" \
+        && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/trivy_${latest_ver}_checksums.txt" \
         && sha256sum --check --ignore-missing "trivy_${latest_ver}_checksums.txt" >/dev/null \
-        && tar -xzf "trivy_${latest_ver}_Linux-64bit.tar.gz" -C "$BIN_DIR" trivy)
+        && tar -xzf "trivy_${latest_ver}_Linux-64bit.tar.gz" -C "$BIN_DIR" trivy) || dl_rc=$?
       ;;
     syft)
-      (cd "$tmp" && curl -fsSLO "${base}/syft_${latest_ver}_linux_amd64.tar.gz" \
-        && curl -fsSLO "${base}/syft_${latest_ver}_checksums.txt" \
+      (cd "$tmp" && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/syft_${latest_ver}_linux_amd64.tar.gz" \
+        && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/syft_${latest_ver}_checksums.txt" \
         && sha256sum --check --ignore-missing "syft_${latest_ver}_checksums.txt" >/dev/null \
-        && tar -xzf "syft_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" syft)
+        && tar -xzf "syft_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" syft) || dl_rc=$?
       ;;
     grype)
-      (cd "$tmp" && curl -fsSLO "${base}/grype_${latest_ver}_linux_amd64.tar.gz" \
-        && curl -fsSLO "${base}/grype_${latest_ver}_checksums.txt" \
+      (cd "$tmp" && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/grype_${latest_ver}_linux_amd64.tar.gz" \
+        && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/grype_${latest_ver}_checksums.txt" \
         && sha256sum --check --ignore-missing "grype_${latest_ver}_checksums.txt" >/dev/null \
-        && tar -xzf "grype_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" grype)
+        && tar -xzf "grype_${latest_ver}_linux_amd64.tar.gz" -C "$BIN_DIR" grype) || dl_rc=$?
       ;;
     osv-scanner)
-      (cd "$tmp" && curl -fsSLO "${base}/osv-scanner_linux_amd64" \
-        && curl -fsSLO "${base}/osv-scanner_SHA256SUMS" \
-        && grep "osv-scanner_linux_amd64" osv-scanner_SHA256SUMS | sha256sum -c - >/dev/null \
+      (cd "$tmp" && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/osv-scanner_linux_amd64" \
+        && curl --connect-timeout 15 --max-time 300 -fsSLO "${base}/osv-scanner_SHA256SUMS" \
+        && awk '$2=="osv-scanner_linux_amd64"{print; found=1} END{exit !found}' osv-scanner_SHA256SUMS | sha256sum -c - >/dev/null \
         && mv -f osv-scanner_linux_amd64 "${BIN_DIR}/osv-scanner" \
-        && chmod +x "${BIN_DIR}/osv-scanner")
+        && chmod +x "${BIN_DIR}/osv-scanner") || dl_rc=$?
       ;;
   esac
-  chmod +x "${BIN_DIR}/${tool}"
   rm -rf "$tmp"
+  [ "$dl_rc" -eq 0 ] || return "$dl_rc"
+  chmod +x "${BIN_DIR}/${tool}"
   echo "[完成] ${tool} ${latest_ver}（SHA256 驗證通過）"
 }
 
@@ -467,7 +496,7 @@ self_update_run() {
       return 1
     fi
   fi
-  chmod +x "${PACK_DIR}/scanpack.sh" "${PACK_DIR}/collector.py" "${PACK_DIR}/report_gen.py" 2>/dev/null || true
+  chmod +x "${PACK_DIR}/scanpack.sh" "${PACK_DIR}/collector.py" "${PACK_DIR}/report_gen.py" "${PACK_DIR}/web_console.py" 2>/dev/null || true
   if [ "$interactive" = true ]; then
     tui_msg "自我更新完成" "ucss-pack 已更新至最新版，即將重新載入主程式。\n\n${pull_out}"
     exec "$0"
@@ -493,6 +522,7 @@ menu_update_tools() {
     [ -n "$selected" ] || return 0
     local logf
     logf="$(mktemp)"
+    _TEMP_PATHS+=("$logf")
     ( run_update_selected "$selected" "$logf" ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0
     tui_msg "安裝／更新結果" "$(tail -n 25 "$logf")" 20 78
     rm -f "$logf"
@@ -501,7 +531,7 @@ menu_update_tools() {
     echo "  trivy : Trivy（${tv}）— OS／容器／lockfile 快掃主力（DB 約 1.9G）"
     echo "  grype : Syft ${sv}+Grype ${gv} — 標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
     echo "  osv   : OSV-Scanner（${ov}）— Python/Node 相依強項（約 253M）"
-    read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected
+    read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected || return 0
     [ -n "$selected" ] || return 0
     run_update_selected "$selected"
   fi
@@ -516,7 +546,7 @@ menu_update() {
       3>&1 1>&2 2>&3 || true)"
   else
     echo "1) 安裝／更新掃描工具  2) 檢查並更新 ucss-pack 本身"
-    read -r -p "選擇 [1-2]: " usel
+    read -r -p "選擇 [1-2]: " usel || return 0
   fi
   case "$usel" in
     1) menu_update_tools ;;
@@ -636,6 +666,31 @@ json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
 }
 
+SCAN_USE_GAUGE=false
+SCAN_WARN_LOG=""
+
+run_engine_cmd() {
+  local target_name="$1" eng="$2" raw_dir="$3"
+  shift 3
+  local err_log="${raw_dir}/${target_name}-${eng}.err.log"
+  local rc=0
+  "$@" >/dev/null 2>"$err_log" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    local msg="[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}，詳見 raw/${target_name}-${eng}.err.log）"
+    if [ -n "${SCAN_WARN_LOG:-}" ]; then
+      printf '%s\n' "$msg" >> "$SCAN_WARN_LOG"
+    fi
+    if [ "${SCAN_USE_GAUGE:-false}" != true ]; then
+      printf '%s\n' "$msg" >&2
+    fi
+    return 0
+  fi
+  if [ ! -s "$err_log" ]; then
+    rm -f "$err_log"
+  fi
+  return 0
+}
+
 scan_rootfs_target() {
   local name="$1" src_dir="$2" raw_dir="$3" engines="$4"
   collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json"
@@ -645,16 +700,55 @@ scan_rootfs_target() {
     cp -f "${src_dir}/host_info.json" "${raw_dir}/${name}-host_info.json" || true
   fi
   if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
-    "${BIN_DIR}/trivy" rootfs "$src_dir" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q || true
+    run_engine_cmd "$name" trivy "$raw_dir" \
+      "${BIN_DIR}/trivy" fs "$src_dir" --scanners vuln --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
   if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
-    "${BIN_DIR}/syft" scan "dir:${src_dir}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q || true
+    run_engine_cmd "$name" syft "$raw_dir" \
+      "${BIN_DIR}/syft" scan "dir:${src_dir}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
   fi
   if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
-    "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q || true
+    run_engine_cmd "$name" grype "$raw_dir" \
+      "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
   if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
-    "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json" || true
+    run_engine_cmd "$name" osv "$raw_dir" \
+      "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
+  fi
+}
+
+scan_local_target() {
+  local name="$1" raw_dir="$2" engines="$3"
+  collect_local_runtime "${raw_dir}/${name}-runtime.json"
+  if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
+    run_engine_cmd "$name" trivy "$raw_dir" \
+      "${BIN_DIR}/trivy" fs / --scanners vuln --skip-dirs /proc,/sys,/dev,/run,/tmp --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
+  fi
+  local syft_src=""
+  if [ -e /var/lib/dpkg/status ] || [ -d /var/lib/dpkg ]; then
+    syft_src="dir:/var/lib/dpkg"
+  elif [ -d /var/lib/rpm ]; then
+    syft_src="dir:/var/lib/rpm"
+  elif [ -e /lib/apk/db/installed ]; then
+    syft_src="dir:/lib/apk/db"
+  fi
+  if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
+    if [ -n "$syft_src" ]; then
+      run_engine_cmd "$name" syft "$raw_dir" \
+        "${BIN_DIR}/syft" scan "$syft_src" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
+    else
+      local warn_msg="[WARN] ${name}/syft 未偵測到 /var/lib/dpkg、/var/lib/rpm 或 /lib/apk/db/installed，已略過 SBOM 產生"
+      [ -n "${SCAN_WARN_LOG:-}" ] && printf '%s\n' "$warn_msg" >> "$SCAN_WARN_LOG"
+      [ "${SCAN_USE_GAUGE:-false}" != true ] && printf '%s\n' "$warn_msg" >&2
+    fi
+  fi
+  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+    run_engine_cmd "$name" grype "$raw_dir" \
+      "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
+  fi
+  if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+    run_engine_cmd "$name" osv "$raw_dir" \
+      "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
 }
 
@@ -680,19 +774,42 @@ json.dump({
 }, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
   if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
-    "${BIN_DIR}/trivy" image --input "$tar_path" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q || true
+    run_engine_cmd "$name" trivy "$raw_dir" \
+      "${BIN_DIR}/trivy" image --input "$tar_path" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
-  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/syft" ] && [ -x "${BIN_DIR}/grype" ]; then
-    "${BIN_DIR}/syft" scan "docker-archive:${tar_path}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q || true
-    [ -s "${raw_dir}/${name}.cdx.json" ] && "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q || true
+  if ([[ "$engines" == *"grype"* ]] || [[ "$engines" == *"osv"* ]]) && [ -x "${BIN_DIR}/syft" ]; then
+    run_engine_cmd "$name" syft "$raw_dir" \
+      "${BIN_DIR}/syft" scan "docker-archive:${tar_path}" -o "cyclonedx-json=${raw_dir}/${name}.cdx.json" -q
+  fi
+  if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/grype" ] && [ -s "${raw_dir}/${name}.cdx.json" ]; then
+    run_engine_cmd "$name" grype "$raw_dir" \
+      "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
   if [[ "$engines" == *"osv"* ]] && [ -x "${BIN_DIR}/osv-scanner" ]; then
-    "${BIN_DIR}/osv-scanner" scan image --archive "$tar_path" --verbosity error --format json --output-file "${raw_dir}/${name}-osv.json" || true
+    run_engine_cmd "$name" osv "$raw_dir" \
+      "${BIN_DIR}/osv-scanner" scan image --archive "$tar_path" --verbosity error --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
 }
 
 run_scan_job() {
   local mode="$1" path_arg="$2" engines="$3" use_gauge="${4:-false}" summary_out="${5:-}"
+  case "$mode" in
+    local|collected|tar|image) ;;
+    *)
+      local mode_err="不支援的掃描模式 '${mode}'（僅支援 local、collected、image、tar）。"
+      [ -n "$summary_out" ] && printf '%s\n' "$mode_err" > "$summary_out"
+      printf 'ERROR: %s\n' "$mode_err" >&2
+      return 2
+      ;;
+  esac
+  if [ "$mode" != "local" ]; then
+    if [ -z "$path_arg" ] || [ ! -e "$path_arg" ]; then
+      local path_err="找不到掃描路徑：${path_arg:-<空>}"
+      [ -n "$summary_out" ] && printf '%s\n' "$path_err" > "$summary_out"
+      printf 'ERROR: %s\n' "$path_err" >&2
+      return 1
+    fi
+  fi
   engines="$(filter_installed_engines "$engines")"
   if [ -z "$engines" ]; then
     local err_msg="找不到任何已安裝的掃描工具（BIN_DIR=${BIN_DIR}），請先安裝工具後再掃描。"
@@ -706,6 +823,13 @@ run_scan_job() {
   report_dir="${REPORT_ROOT}/${ts}"
   raw_dir="${report_dir}/raw"
   mkdir -p "$raw_dir"
+
+  SCAN_USE_GAUGE="$use_gauge"
+  SCAN_WARN_LOG=""
+  if [ "$use_gauge" = true ]; then
+    SCAN_WARN_LOG="$(mktemp)"
+    _TEMP_PATHS+=("$SCAN_WARN_LOG")
+  fi
 
   emit_g() {
     local pct="$1" msg="$2"
@@ -723,24 +847,37 @@ targets = []
 if mode == "local":
     targets.append({"name": os.uname().nodename, "kind": "local-host", "src": "/"})
 elif mode == "collected":
-    for entry in sorted(os.listdir(arg)):
-        p = os.path.join(arg, entry)
-        if os.path.isdir(p):
-            targets.append({"name": entry, "kind": "host-collected", "src": p})
-elif mode == "tar":
+    if os.path.isdir(arg):
+        for entry in sorted(os.listdir(arg)):
+            p = os.path.join(arg, entry)
+            if os.path.isdir(p):
+                targets.append({"name": entry, "kind": "host-collected", "src": p})
+elif mode in ("tar", "image"):
     if os.path.isdir(arg):
         for entry in sorted(os.listdir(arg)):
             if entry.endswith(".tar"):
                 targets.append({"name": entry[:-4], "kind": "container-tar", "src": os.path.join(arg, entry)})
     elif os.path.isfile(arg):
         targets.append({"name": os.path.basename(arg).removesuffix(".tar"), "kind": "container-tar", "src": arg})
-json.dump(targets, open(os.path.join(rdir, "targets.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+with open(os.path.join(rdir, "targets.json"), "w", encoding="utf-8") as f:
+    json.dump(targets, f, ensure_ascii=False, indent=2)
 PY
 
+  local targets_json="${report_dir}/targets.json"
   local count
-  count="$(python3 -c "import json; print(len(json.load(open('${report_dir}/targets.json'))))")"
+  count="$(python3 - "$targets_json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(len(json.load(f)))
+PY
+)"
   if [ "$count" -eq 0 ]; then
-    [ -n "$summary_out" ] && echo "找不到可掃描的目標（${path_arg}）。" > "$summary_out"
+    local empty_msg="找不到可掃描的目標（mode=${mode}, path=${path_arg}，targets.json 為空）。"
+    [ -n "$summary_out" ] && printf '%s\n' "$empty_msg" > "$summary_out"
+    printf 'ERROR: %s\n' "$empty_msg" >&2
+    [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
+    SCAN_WARN_LOG=""
+    SCAN_USE_GAUGE=false
     rm -rf "$report_dir"
     return 1
   fi
@@ -748,34 +885,52 @@ PY
   local idx=0
   while [ "$idx" -lt "$count" ]; do
     local tname tkind tsrc pct
-    tname="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['name'])")"
-    tkind="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['kind'])")"
-    tsrc="$(python3 -c "import json; print(json.load(open('${report_dir}/targets.json'))[$idx]['src'])")"
+    tname="$(python3 - "$targets_json" "$idx" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f)[int(sys.argv[2])]["name"])
+PY
+)"
+    tkind="$(python3 - "$targets_json" "$idx" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f)[int(sys.argv[2])]["kind"])
+PY
+)"
+    tsrc="$(python3 - "$targets_json" "$idx" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f)[int(sys.argv[2])]["src"])
+PY
+)"
     pct=$(( (idx * 85) / count + 5 ))
     emit_g "$pct" "正在掃描（$((idx + 1))/${count}）：${tname}"
     if [ "$tkind" = "container-tar" ]; then
-      scan_archive_target "$tname" "$tsrc" "$raw_dir" "$engines" >/dev/null 2>&1
+      scan_archive_target "$tname" "$tsrc" "$raw_dir" "$engines"
     elif [ "$tkind" = "local-host" ]; then
-      collect_local_runtime "${raw_dir}/${tname}-runtime.json"
-      if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
-        "${BIN_DIR}/trivy" rootfs / --offline-scan --skip-db-update --format json --output "${raw_dir}/${tname}-trivy.json" -q >/dev/null 2>&1 || true
-      fi
-      if [[ "$engines" == *"grype"* ]] && [ -x "${BIN_DIR}/syft" ] && [ -x "${BIN_DIR}/grype" ]; then
-        "${BIN_DIR}/syft" scan dir:/var/lib/dpkg -o "cyclonedx-json=${raw_dir}/${tname}.cdx.json" -q >/dev/null 2>&1 || true
-        "${BIN_DIR}/grype" "sbom:${raw_dir}/${tname}.cdx.json" -o json --file "${raw_dir}/${tname}-grype.json" -q >/dev/null 2>&1 || true
-      fi
+      scan_local_target "$tname" "$raw_dir" "$engines"
     else
-      scan_rootfs_target "$tname" "$tsrc" "$raw_dir" "$engines" >/dev/null 2>&1
+      scan_rootfs_target "$tname" "$tsrc" "$raw_dir" "$engines"
     fi
     idx=$((idx + 1))
   done
 
   emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
   write_tool_versions_json "${report_dir}/tool_versions.json"
-  local rep_out
+  local rep_out warn_txt=""
   rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT")"
+  if [ -n "$SCAN_WARN_LOG" ] && [ -s "$SCAN_WARN_LOG" ]; then
+    warn_txt="$(cat "$SCAN_WARN_LOG")"
+  fi
+  [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
+  SCAN_WARN_LOG=""
+  SCAN_USE_GAUGE=false
+
   if [ -n "$summary_out" ]; then
-    printf "%s\nREPORT_DIR=%s\n" "$rep_out" "$report_dir" > "$summary_out"
+    {
+      [ -n "$warn_txt" ] && printf "%s\n" "$warn_txt"
+      printf "%s\nREPORT_DIR=%s\n" "$rep_out" "$report_dir"
+    } > "$summary_out"
   else
     printf "%s\nREPORT_DIR=%s\n" "$rep_out" "$report_dir"
   fi
@@ -784,7 +939,7 @@ PY
 
 menu_preview() {
   local new_port
-  new_port="$(tui_input "設定網頁預覽／管理介面 Port" "請輸入監聽埠號（1024–65535）：" "$PREVIEW_PORT")"
+  new_port="$(tui_input "設定網頁預覽／管理介面 Port" "請輸入監聽埠號（1024–65535）：" "$PREVIEW_PORT")" || return 0
   [ -n "$new_port" ] || return 0
   if ! [[ "$new_port" =~ ^[0-9]+$ ]] || [ "$new_port" -lt 1024 ] || [ "$new_port" -gt 65535 ]; then
     tui_msg "埠號格式錯誤" "請輸入 1024 至 65535 之間的數字埠號。"
@@ -810,7 +965,7 @@ menu_preview() {
       echo "監聽位址選項："
       echo "  1) 127.0.0.1（預設，本機／SSH 轉發，免登入 Token）"
       echo "  2) 0.0.0.0（區網直連／LXD VM 經宿主機 ssh -L 轉發請選此項）"
-      read -r -p "請選擇 [1-2，預設 1]: " bsel
+      read -r -p "請選擇 [1-2，預設 1]: " bsel || true
       bsel="${bsel:-1}"
     fi
     if [ "$bsel" = "2" ]; then
@@ -820,7 +975,7 @@ menu_preview() {
 
   local msg=""
   if [ "$has_console" = false ]; then
-    msg="狀態：網頁預覽伺服器運行中\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n若需直接從區網連線，請先確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）\n\n若從 Mac 透過 SSH 轉發，請在 Mac 執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
+    msg="狀態：靜態報告預覽運行中（僅限本機 127.0.0.1，找不到 web_console.py）\n目錄：${REPORT_ROOT}\n埠號：${PREVIEW_PORT}\n\n基於安全考量，無認證靜態預覽僅綁定 127.0.0.1。\n若需從本機電腦連線，請透過 SSH 轉發：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
   fi
 
   if [ -n "$TUI" ]; then
@@ -833,20 +988,20 @@ menu_preview() {
       [ -n "${console_log:-}" ] && rm -f "$console_log" 2>/dev/null || true
       srv_pid=""
       console_log=""
+      cleanup_temps
     }
     if [ "$has_console" = true ]; then
       console_log="$(mktemp)"
       chmod 600 "$console_log" 2>/dev/null || true
       python3 "${PACK_DIR}/web_console.py" --bind "$bind_addr" --port "$PREVIEW_PORT" >"$console_log" 2>&1 &
       srv_pid=$!
-      local i=0 ready=false
-      while [ "$i" -lt 20 ]; do
+      local i=0
+      while [ "$i" -lt 50 ]; do
         if ! kill -0 "$srv_pid" 2>/dev/null; then
           break
         fi
         if grep -q "已啟動" "$console_log" 2>/dev/null; then
           if [ "$bind_addr" = "127.0.0.1" ] || grep -q "^ACCESS_TOKEN=" "$console_log" 2>/dev/null; then
-            ready=true
             break
           fi
         fi
@@ -869,7 +1024,7 @@ menu_preview() {
         msg="狀態：Web Console 管理介面運行中（僅限本機 127.0.0.1）\n埠號：${PREVIEW_PORT}\n\n若從本機電腦透過 SSH 轉發，請執行：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
       fi
     else
-      python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" >/dev/null 2>&1 &
+      python3 -m http.server "$PREVIEW_PORT" --bind 127.0.0.1 -d "$REPORT_ROOT" >/dev/null 2>&1 &
       srv_pid=$!
       sleep 0.3
       if ! kill -0 "$srv_pid" 2>/dev/null; then
@@ -883,7 +1038,7 @@ menu_preview() {
     printf -v rendered '%b' "$msg"
     "$TUI" --title "網頁預覽／管理介面運行中" --ok-button "停止服務並返回" --msgbox -- "$rendered" 24 80 || true
     cleanup_preview
-    trap - EXIT INT TERM
+    trap cleanup_temps EXIT INT TERM
   else
     if [ "$has_console" = true ]; then
       if [ "$bind_addr" = "0.0.0.0" ]; then
@@ -897,8 +1052,8 @@ menu_preview() {
       fi
       python3 "${PACK_DIR}/web_console.py" --bind "$bind_addr" --port "$PREVIEW_PORT" || true
     else
-      printf "\n[網頁預覽／管理介面（按 Ctrl+C 停止）]\n%b\n" "$msg"
-      python3 -m http.server "$PREVIEW_PORT" --bind 0.0.0.0 -d "$REPORT_ROOT" || true
+      printf "\n[網頁預覽（僅限本機 127.0.0.1，按 Ctrl+C 停止）]\n%b\n" "$msg"
+      python3 -m http.server "$PREVIEW_PORT" --bind 127.0.0.1 -d "$REPORT_ROOT" || true
     fi
   fi
 }
@@ -970,24 +1125,267 @@ PY
   return 0
 }
 
+SELECTED_HOST_ALIAS=""
+select_single_host_menu() {
+  local title="$1" prompt="$2"
+  SELECTED_HOST_ALIAS=""
+  local list_json=""
+  list_json="$(python3 "${PACK_DIR}/collector.py" list --json 2>/dev/null || true)"
+  local items_tsv=""
+  items_tsv="$(python3 - "$list_json" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    data = {}
+for h in data.get("hosts") or []:
+    alias = str(h.get("alias") or "").strip()
+    if not alias:
+        continue
+    enabled = h.get("enabled", True)
+    port = h.get("port", 22)
+    if h.get("ssh_config_host"):
+        target = f"{h['ssh_config_host']}:{port}"
+    else:
+        user = h.get("user") or ""
+        host = h.get("host") or ""
+        target = f"{user}@{host}:{port}".lstrip("@")
+    owner = f" ({h['owner']})" if h.get("owner") else ""
+    st = "" if enabled else " [停用]"
+    print(f"{alias}\t{target}{owner}{st}")
+PY
+)"
+  if [ -z "$items_tsv" ]; then
+    tui_msg "尚未新增主機" "目前主機清單為空，請先選擇「2) 新增主機」。"
+    return 1
+  fi
+  if [ -n "$TUI" ]; then
+    local -a menu_args=()
+    local a d
+    while IFS=$'\t' read -r a d; do
+      [ -n "$a" ] || continue
+      menu_args+=("$a" "$d")
+    done <<< "$items_tsv"
+    local sel="" rc=0
+    sel="$("$TUI" --title "$title" --menu "$prompt" 20 80 10 "${menu_args[@]}" 3>&1 1>&2 2>&3)" || rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$sel" ] || return 1
+    SELECTED_HOST_ALIAS="$sel"
+    return 0
+  else
+    local -a aliases=()
+    local idx=1 a d
+    echo ""
+    echo "=== ${title} ==="
+    while IFS=$'\t' read -r a d; do
+      [ -n "$a" ] || continue
+      aliases+=("$a")
+      printf "  %d) %s — %s\n" "$idx" "$a" "$d"
+      idx=$((idx + 1))
+    done <<< "$items_tsv"
+    local pick=""
+    read -r -p "${prompt} [1-$((idx - 1))，空白取消]: " pick || return 1
+    [ -n "$pick" ] || return 1
+    if ! [[ "$pick" =~ ^[0-9]+$ ]] || [ "$pick" -lt 1 ] || [ "$pick" -ge "$idx" ]; then
+      echo "無效選項。"
+      return 1
+    fi
+    SELECTED_HOST_ALIAS="${aliases[$((pick - 1))]}"
+    return 0
+  fi
+}
+
+select_os_family() {
+  local title="$1" current="${2:-auto}"
+  if [ -n "$TUI" ]; then
+    local sel="" rc=0
+    sel="$("$TUI" --title "$title" --default-item "$current" --menu "請選擇作業系統類型：" 15 72 4 \
+      "auto"   "自動偵測（推薦）" \
+      "debian" "Ubuntu / Debian（dpkg）" \
+      "rhel"   "RHEL / Rocky / Alma（rpm）" \
+      "alpine" "Alpine Linux（apk）" \
+      3>&1 1>&2 2>&3)" || rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$sel" ] || return 1
+    printf '%s' "$sel"
+  else
+    local sel=""
+    echo "作業系統類型：1) auto  2) debian  3) rhel  4) alpine"
+    read -r -p "請選擇 [1-4 或直接輸入名稱，預設 ${current}]: " sel || return 1
+    case "${sel:-$current}" in
+      1|auto)   printf 'auto' ;;
+      2|debian) printf 'debian' ;;
+      3|rhel)   printf 'rhel' ;;
+      4|alpine) printf 'alpine' ;;
+      *)        printf '%s' "${sel:-$current}" ;;
+    esac
+  fi
+}
+
+edit_host_menu() {
+  select_single_host_menu "編輯主機" "請選擇要編輯的主機：" || return 0
+  local target_alias="$SELECTED_HOST_ALIAS"
+  while true; do
+    local list_json="" host_tsv=""
+    list_json="$(python3 "${PACK_DIR}/collector.py" list --json 2>/dev/null || true)"
+    host_tsv="$(python3 - "$list_json" "$target_alias" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    data = {}
+key = sys.argv[2]
+for h in data.get("hosts") or []:
+    if h.get("alias") == key or h.get("id") == key:
+        fields = [
+            str(h.get("alias") or ""),
+            str(h.get("host") or ""),
+            str(h.get("ssh_config_host") or ""),
+            str(h.get("port") or 22),
+            str(h.get("user") or ""),
+            str(h.get("owner") or ""),
+            str(h.get("ssh_key_path") or ""),
+            str(h.get("proxy_jump") or ""),
+            str(h.get("os_family") or "auto"),
+            ",".join(h.get("app_paths") or []) if isinstance(h.get("app_paths"), list) else str(h.get("app_paths") or ""),
+            str(h.get("notes") or ""),
+            "1" if h.get("enabled", True) else "0",
+        ]
+        print("\t".join(f.replace("\t", " ").replace("\n", " ") for f in fields))
+        break
+PY
+)"
+    if [ -z "$host_tsv" ]; then
+      tui_msg "找不到主機" "無法讀取主機「${target_alias}」的設定。"
+      return 0
+    fi
+    local c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en
+    IFS=$'\t' read -r c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en <<< "$host_tsv"
+    local c_en_lbl="啟用中"
+    [ "$c_en" = "0" ] && c_en_lbl="已停用"
+
+    local fsel=""
+    if [ -n "$TUI" ]; then
+      fsel="$("$TUI" --title "編輯主機：${c_alias}" --menu "請選擇要修改的欄位：" 22 78 13 \
+        "1"  "別名（alias）：${c_alias}" \
+        "2"  "IP / FQDN（host）：${c_host:-<空>}" \
+        "3"  "ssh_config_host：${c_cfg:-<空>}" \
+        "4"  "SSH Port：${c_port}" \
+        "5"  "SSH 帳號（user）：${c_user:-<空>}" \
+        "6"  "負責人（owner）：${c_owner:-<空>}" \
+        "7"  "SSH 私鑰路徑：${c_key:-<預設>}" \
+        "8"  "跳板機（proxy_jump）：${c_jump:-<無>}" \
+        "9"  "OS 類型（os_family）：${c_os}" \
+        "10" "額外相依檔路徑：${c_app:-<無>}" \
+        "11" "備註（notes）：${c_notes:-<無>}" \
+        "12" "啟用／停用狀態：${c_en_lbl}" \
+        "0"  "返回主機選單" \
+        3>&1 1>&2 2>&3 || echo "0")"
+    else
+      echo ""
+      echo "=== 編輯主機：${c_alias} ==="
+      echo "  1) alias=${c_alias}  2) host=${c_host}  3) ssh_config_host=${c_cfg}"
+      echo "  4) port=${c_port}    5) user=${c_user}  6) owner=${c_owner}"
+      echo "  7) ssh_key_path=${c_key}  8) proxy_jump=${c_jump}  9) os_family=${c_os}"
+      echo "  10) app_paths=${c_app}  11) notes=${c_notes}  12) 狀態=${c_en_lbl}  0) 返回"
+      read -r -p "選擇要修改的欄位 [0-12]: " fsel || return 0
+    fi
+
+    local -a upd_args=()
+    local new_val="" new_alias=""
+    case "$fsel" in
+      0|"") return 0 ;;
+      1)
+        new_val="$(tui_input "編輯別名（alias）" "主機別名（僅允許英數字 . _ -）：" "$c_alias")" || continue
+        [ -n "$new_val" ] || continue
+        upd_args=(--alias "$new_val")
+        new_alias="$new_val"
+        ;;
+      2)
+        new_val="$(tui_input "編輯 IP / FQDN" "IP 或 FQDN（改用 ssh_config_host 可留空）：" "$c_host")" || continue
+        upd_args=(--host "$new_val")
+        ;;
+      3)
+        new_val="$(tui_input "編輯 ssh_config_host" "對應 ~/.ssh/config Host（選填）：" "$c_cfg")" || continue
+        upd_args=(--ssh-config-host "$new_val")
+        ;;
+      4)
+        new_val="$(tui_input "編輯 SSH Port" "SSH Port（1–65535）：" "$c_port")" || continue
+        new_val="${new_val:-22}"
+        if ! [[ "$new_val" =~ ^[0-9]+$ ]] || [ "$new_val" -lt 1 ] || [ "$new_val" -gt 65535 ]; then
+          tui_msg "SSH Port 格式錯誤" "SSH Port 必須為 1 至 65535 之間的整數（收到：${new_val}）。"
+          continue
+        fi
+        upd_args=(--port "$new_val")
+        ;;
+      5)
+        new_val="$(tui_input "編輯 SSH 帳號" "SSH 使用者名稱：" "$c_user")" || continue
+        upd_args=(--user "$new_val")
+        ;;
+      6)
+        new_val="$(tui_input "編輯負責人（owner）" "負責人或維運團隊（選填）：" "$c_owner")" || continue
+        upd_args=(--owner "$new_val")
+        ;;
+      7)
+        new_val="$(tui_input "編輯 SSH 私鑰路徑" "SSH 私鑰路徑（留空則使用系統預設）：" "$c_key")" || continue
+        upd_args=(--ssh-key-path "$new_val")
+        ;;
+      8)
+        new_val="$(tui_input "編輯跳板機（proxy_jump）" "ProxyJump（例如 user@bastion，留空取消）：" "$c_jump")" || continue
+        upd_args=(--proxy-jump "$new_val")
+        ;;
+      9)
+        new_val="$(select_os_family "編輯 OS 類型" "$c_os")" || continue
+        upd_args=(--os-family "$new_val")
+        ;;
+      10)
+        new_val="$(tui_input "編輯額外相依檔路徑" "逗號分隔絕對路徑（選填）：" "$c_app")" || continue
+        upd_args=(--app-paths "$new_val")
+        ;;
+      11)
+        new_val="$(tui_input "編輯備註（notes）" "主機用途說明（選填）：" "$c_notes")" || continue
+        upd_args=(--notes "$new_val")
+        ;;
+      12)
+        if [ "$c_en" = "1" ]; then
+          tui_yesno "停用主機" "目前「${c_alias}」為啟用中，是否改為停用？" "改為停用" "取消" || continue
+          upd_args=(--disabled)
+        else
+          tui_yesno "啟用主機" "目前「${c_alias}」為已停用，是否改為啟用？" "改為啟用" "取消" || continue
+          upd_args=(--enabled)
+        fi
+        ;;
+      *) continue ;;
+    esac
+
+    local upd_out="" upd_rc=0
+    upd_out="$(python3 "${PACK_DIR}/collector.py" update "$target_alias" "${upd_args[@]}" 2>&1)" || upd_rc=$?
+    if [ "$upd_rc" -eq 0 ]; then
+      [ -n "$new_alias" ] && target_alias="$new_alias"
+      tui_msg "更新成功" "$upd_out"
+    else
+      tui_msg "更新失敗" "$upd_out"
+    fi
+  done
+}
+
 menu_inventory() {
   while true; do
     local isel=""
     if [ -n "$TUI" ]; then
-      isel="$("$TUI" --title "被掃描機器清單與 SSH 唯讀採集" --menu "清單檔案：${INVENTORY_FILE}\n（僅支援 SSH Key 驗證，遠端 100% 唯讀零寫入）" 17 78 6 \
+      isel="$("$TUI" --title "被掃描機器清單與 SSH 唯讀採集" --menu "清單檔案：${INVENTORY_FILE}\n（僅支援 SSH Key 驗證，遠端 100% 唯讀零寫入）" 18 78 7 \
         "1" "檢視主機清單" \
         "2" "新增主機（SSH Key / ProxyJump）" \
-        "3" "刪除主機" \
-        "4" "測試 SSH 連線" \
-        "5" "執行 SSH 唯讀採集（並可接續掃描）" \
+        "3" "編輯主機" \
+        "4" "刪除主機" \
+        "5" "測試 SSH 連線" \
+        "6" "執行 SSH 唯讀採集（並可接續掃描）" \
         "0" "返回主選單" \
         3>&1 1>&2 2>&3 || echo "0")"
     else
       echo ""
       echo "=== 被掃描機器清單與 SSH 採集（${INVENTORY_FILE}）==="
-      echo "  1) 檢視清單  2) 新增主機  3) 刪除主機"
-      echo "  4) 測試 SSH  5) 執行採集  0) 返回"
-      read -r -p "選擇 [0-5]: " isel
+      echo "  1) 檢視清單  2) 新增主機  3) 編輯主機  4) 刪除主機"
+      echo "  5) 測試 SSH  6) 執行採集  0) 返回"
+      read -r -p "選擇 [0-6]: " isel || return 0
     fi
     case "$isel" in
       0|"") return 0 ;;
@@ -997,23 +1395,24 @@ menu_inventory() {
         tui_msg "被掃描機器清單" "$list_out"
         ;;
       2)
-        local halias hhost hcfg hport huser hkey hjump hos happ hnotes add_out="" add_rc=0
-        halias="$(tui_input "新增主機（1/9）" "主機別名 alias（必填，僅允許英數字 . _ -）：" "")"
+        local halias hhost hcfg hport huser hkey hjump hos howner happ hnotes add_out="" add_rc=0
+        halias="$(tui_input "新增主機（1/11）" "主機別名 alias（必填，僅允許英數字 . _ -）：" "")" || continue
         [ -n "$halias" ] || continue
-        hhost="$(tui_input "新增主機（2/9）" "IP 或 FQDN（若改用 ssh_config_host 可留空）：" "")"
-        hcfg="$(tui_input "新增主機（3/9）" "ssh_config_host（選填，對應 ~/.ssh/config Host）：" "")"
-        hport="$(tui_input "新增主機（4/9）" "SSH Port（1–65535，預設 22）：" "22")"
+        hhost="$(tui_input "新增主機（2/11）" "IP 或 FQDN（若改用 ssh_config_host 可留空）：" "")" || continue
+        hcfg="$(tui_input "新增主機（3/11）" "ssh_config_host（選填，對應 ~/.ssh/config Host）：" "")" || continue
+        hport="$(tui_input "新增主機（4/11）" "SSH Port（1–65535，預設 22）：" "22")" || continue
         hport="${hport:-22}"
         if ! [[ "$hport" =~ ^[0-9]+$ ]] || [ "$hport" -lt 1 ] || [ "$hport" -gt 65535 ]; then
           tui_msg "SSH Port 格式錯誤" "SSH Port 必須為 1 至 65535 之間的整數（收到：${hport}）。"
           continue
         fi
-        huser="$(tui_input "新增主機（5/9）" "SSH 使用者名稱（例如 ubuntu / ucss / rocky）：" "ubuntu")"
-        hkey="$(tui_input "新增主機（6/9）" "SSH 私鑰路徑（預設 ~/.ssh/id_ed25519）：" "~/.ssh/id_ed25519")"
-        hjump="$(tui_input "新增主機（7/9）" "ProxyJump 跳板機（選填，例如 user@bastion）：" "")"
-        hos="$(tui_input "新增主機（8/9）" "OS 類型（auto / debian / rhel / alpine）：" "auto")"
-        happ="$(tui_input "新增主機（9/9）" "額外相依檔路徑（選填，逗號分隔絕對路徑）：" "")"
-        hnotes="$(tui_input "備註（選填）" "主機用途說明：" "")"
+        huser="$(tui_input "新增主機（5/11）" "SSH 使用者名稱（例如 ubuntu / ucss / rocky）：" "ubuntu")" || continue
+        hkey="$(tui_input "新增主機（6/11）" "SSH 私鑰路徑（預設 ~/.ssh/id_ed25519）：" "~/.ssh/id_ed25519")" || continue
+        hjump="$(tui_input "新增主機（7/11）" "ProxyJump 跳板機（選填，例如 user@bastion）：" "")" || continue
+        hos="$(select_os_family "新增主機（8/11）" "auto")" || continue
+        howner="$(tui_input "新增主機（9/11）" "負責人 owner（選填，例如 SRE-Team）：" "")" || continue
+        happ="$(tui_input "新增主機（10/11）" "額外相依檔路徑（選填，逗號分隔絕對路徑）：" "")" || continue
+        hnotes="$(tui_input "新增主機（11/11）" "主機用途說明（選填）：" "")" || continue
         add_out="$(python3 "${PACK_DIR}/collector.py" add \
           --alias "$halias" \
           --host "$hhost" \
@@ -1023,6 +1422,7 @@ menu_inventory() {
           --ssh-key-path "$hkey" \
           --proxy-jump "$hjump" \
           --os-family "${hos:-auto}" \
+          --owner "$howner" \
           --app-paths "$happ" \
           --notes "$hnotes" 2>&1)" || add_rc=$?
         if [ "$add_rc" -eq 0 ]; then
@@ -1032,10 +1432,12 @@ menu_inventory() {
         fi
         ;;
       3)
-        local del_alias del_out="" del_rc=0
-        del_alias="$(tui_input "刪除主機" "請輸入要刪除的主機 alias 或 id：" "")"
-        [ -n "$del_alias" ] || continue
-        if tui_yesno "確認刪除主機" "確定要從清單移除「${del_alias}」嗎？（不會刪除已採集的 collected 資料）"; then
+        edit_host_menu
+        ;;
+      4)
+        select_single_host_menu "刪除主機" "請選擇要刪除的主機：" || continue
+        local del_alias="$SELECTED_HOST_ALIAS" del_out="" del_rc=0
+        if tui_yesno --defaultno "確認刪除主機" "確定要從清單移除「${del_alias}」嗎？（不會刪除已採集的 collected 資料）"; then
           del_out="$(python3 "${PACK_DIR}/collector.py" delete "$del_alias" 2>&1)" || del_rc=$?
           if [ "$del_rc" -eq 0 ]; then
             tui_msg "刪除成功" "$del_out"
@@ -1044,27 +1446,27 @@ menu_inventory() {
           fi
         fi
         ;;
-      4)
+      5)
         local test_args=() test_out=""
         if [ -n "$TUI" ]; then
           select_hosts_checklist "測試 SSH 連線" || continue
           test_args+=(--hosts "$SELECTED_HOSTS_CSV")
         else
           local thosts=""
-          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" thosts
+          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" thosts || continue
           [ -n "$thosts" ] && test_args+=(--hosts "$thosts")
         fi
         test_out="$(python3 "${PACK_DIR}/collector.py" test "${test_args[@]}" 2>&1 || true)"
         tui_msg "SSH 連線測試結果" "$test_out"
         ;;
-      5)
+      6)
         local col_args=(--json) col_json="" col_rc=0
         if [ -n "$TUI" ]; then
           select_hosts_checklist "執行 SSH 唯讀採集" || continue
           col_args+=(--hosts "$SELECTED_HOSTS_CSV")
         else
           local chosts=""
-          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" chosts
+          read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" chosts || continue
           [ -n "$chosts" ] && col_args+=(--hosts "$chosts")
         fi
         col_json="$(python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}" 2>&1)" || col_rc=$?
@@ -1101,6 +1503,7 @@ PY
             if [ -n "$TUI" ]; then
               local sumf scan_ok=true
               sumf="$(mktemp)"
+              _TEMP_PATHS+=("$sumf")
               if ! ( run_scan_job "collected" "$out_dir" "$avail_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
                 scan_ok=false
               fi
@@ -1187,6 +1590,7 @@ menu_scan() {
     fi
     local sumf scan_ok=true
     sumf="$(mktemp)"
+    _TEMP_PATHS+=("$sumf")
     if ! ( run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
       scan_ok=false
     fi
@@ -1203,16 +1607,17 @@ menu_scan() {
   else
     echo "=== 開始掃描 ==="
     echo "  1) 離線採集資料夾  2) Podman .tar  3) 本機"
-    read -r -p "選擇 [1-3]: " tsel
+    local tsel=""
+    read -r -p "選擇 [1-3]: " tsel || return 0
     case "$tsel" in
-      1) mode="collected"; read -r -p "請輸入資料夾路徑 [${COLLECTED_DIR}]: " path_arg; path_arg="${path_arg:-$COLLECTED_DIR}" ;;
-      2) mode="tar"; read -r -p "請輸入 .tar 檔或資料夾路徑 [${IMAGES_DIR}]: " path_arg; path_arg="${path_arg:-$IMAGES_DIR}" ;;
+      1) mode="collected"; read -r -p "請輸入資料夾路徑 [${COLLECTED_DIR}]: " path_arg || return 0; path_arg="${path_arg:-$COLLECTED_DIR}" ;;
+      2) mode="tar"; read -r -p "請輸入 .tar 檔或資料夾路徑 [${IMAGES_DIR}]: " path_arg || return 0; path_arg="${path_arg:-$IMAGES_DIR}" ;;
       3) mode="local"; path_arg="/" ;;
       *) return 0 ;;
     esac
     echo "已安裝可用工具：${avail_default}"
     [ -x "${BIN_DIR}/osv-scanner" ] && [ ! -x "${BIN_DIR}/syft" ] && echo "  提示：osv 掃描離線資料夾時需搭配 Syft"
-    read -r -p "工具（預設 ${avail_default}）: " engines
+    read -r -p "工具（預設 ${avail_default}）: " engines || return 0
     engines="$(filter_installed_engines "${engines:-$avail_default}")"
     if [ -z "$engines" ]; then
       echo "錯誤：所選工具均尚未安裝。"
@@ -1252,18 +1657,18 @@ menu_exceptions() {
       3>&1 1>&2 2>&3 || true)"
   else
     echo "1) 檢視  2) 新增  3) 清空"
-    read -r -p "選擇 [1-3]: " xsel
+    read -r -p "選擇 [1-3]: " xsel || return 0
   fi
   case "$xsel" in
     1) tui_msg "目前例外清單" "$(cat "$EXC_FILE")" ;;
     2)
       local xid xtgt xpkg xrsn xexp
-      xid="$(tui_input "新增例外" "CVE／編號（必填）：" "")"
+      xid="$(tui_input "新增例外（1/5）" "CVE／編號（必填）：" "")" || return 0
       [ -n "$xid" ] || return 0
-      xtgt="$(tui_input "新增例外" "適用主機或映像（* 代表全部）：" "*")"
-      xpkg="$(tui_input "新增例外" "適用套件（* 代表全部）：" "*")"
-      xrsn="$(tui_input "新增例外" "理由：" "")"
-      xexp="$(tui_input "新增例外" "到期日 YYYY-MM-DD（選填）：" "")"
+      xtgt="$(tui_input "新增例外（2/5）" "適用主機或映像（* 代表全部）：" "*")" || return 0
+      xpkg="$(tui_input "新增例外（3/5）" "適用套件（* 代表全部）：" "*")" || return 0
+      xrsn="$(tui_input "新增例外（4/5）" "理由：" "")" || return 0
+      xexp="$(tui_input "新增例外（5/5）" "到期日 YYYY-MM-DD（選填）：" "")" || return 0
       python3 - "$EXC_FILE" "$xid" "$xtgt" "$xpkg" "$xrsn" "$xexp" <<'PY'
 import json, sys
 fp, xid, xtgt, xpkg, xrsn, xexp = sys.argv[1:7]
@@ -1274,7 +1679,7 @@ PY
       tui_msg "已完成" "已新增例外：${xid}"
       ;;
     3)
-      if tui_yesno "確認清空" "確定要清空所有例外紀錄？"; then
+      if tui_yesno --defaultno "確認清空" "確定要清空所有例外紀錄？"; then
         printf '{"exceptions": []}\n' > "$EXC_FILE"
         tui_msg "已完成" "例外清單已清空。"
       fi
@@ -1292,7 +1697,7 @@ menu_clean() {
       3>&1 1>&2 2>&3 || true)"
   else
     echo "1) 暫存 ${WORK_DIR}  2) 報告 ${REPORT_ROOT}  3) 快取 ${CACHE_DIR}"
-    read -r -p "選擇 [1-3]: " csel
+    read -r -p "選擇 [1-3]: " csel || return 0
   fi
   local target=""
   case "$csel" in
@@ -1303,8 +1708,11 @@ menu_clean() {
   esac
   local sz
   sz="$(du -sh "$target" 2>/dev/null | awk '{print $1}' || echo "0")"
-  if tui_yesno "確認刪除" "即將清空：${target}\n目前大小：${sz}\n\n確定刪除嗎？"; then
+  if tui_yesno --defaultno "確認刪除" "即將清空：${target}\n目前大小：${sz}\n\n確定刪除嗎？"; then
     rm -rf "${target:?}"/*
+    if [ "$target" = "$CACHE_DIR" ]; then
+      mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
+    fi
     tui_msg "已清除" "已清空 ${target}"
   fi
 }
@@ -1315,7 +1723,13 @@ show_welcome() {
 }
 
 main_menu() {
-  show_welcome
+  local ack_file="${WORK_DIR}/.welcome_ack"
+  local ack_ver=""
+  [ -f "$ack_file" ] && ack_ver="$(tr -d '[:space:]' < "$ack_file" 2>/dev/null || true)"
+  if [ "${SKIP_WELCOME:-0}" != "1" ] && [ "$ack_ver" != "$VERSION" ]; then
+    show_welcome
+    printf '%s\n' "$VERSION" > "$ack_file" 2>/dev/null || true
+  fi
   while true; do
     local choice="" ver_line=""
     ver_line="$(tool_versions_summary)"
@@ -1326,7 +1740,7 @@ main_menu() {
       else
         menu_opts+=(--cancel-button "離開")
       fi
-      choice="$("$TUI" "${menu_opts[@]}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 20 78 8 \
+      choice="$("$TUI" "${menu_opts[@]}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 21 78 9 \
         "1" "安裝／更新掃描工具與 ucss-pack" \
         "2" "被掃描機器清單與 SSH 唯讀採集" \
         "3" "開始掃描（瀏覽選取資料夾或 .tar）" \
@@ -1334,6 +1748,7 @@ main_menu() {
         "5" "啟動網頁預覽／管理介面（可自訂 Port）" \
         "6" "管理例外／風險接受清單" \
         "7" "清除暫存、報告或快取" \
+        "8" "工具說明／免責聲明" \
         "0" "離開" \
         3>&1 1>&2 2>&3)" || choice="0"
     else
@@ -1343,8 +1758,9 @@ main_menu() {
       echo "  1) 安裝／更新掃描工具與 ucss-pack  2) 被掃描機器清單與 SSH 採集"
       echo "  3) 開始掃描（資料夾 / .tar）       4) 查看最近報告清單"
       echo "  5) 啟動網頁預覽／管理介面          6) 管理例外清單"
-      echo "  7) 清除暫存、報告或快取            0) 離開"
-      read -r -p "請選擇 [0-7]: " choice
+      echo "  7) 清除暫存、報告或快取            8) 工具說明／免責聲明"
+      echo "  0) 離開"
+      read -r -p "請選擇 [0-8]: " choice || choice="0"
     fi
     case "$choice" in
       1) menu_update ;;
@@ -1354,6 +1770,7 @@ main_menu() {
       5) menu_preview ;;
       6) menu_exceptions ;;
       7) menu_clean ;;
+      8) show_welcome ;;
       0|"") echo "Bye!"; exit 0 ;;
       *) ;;
     esac
@@ -1464,66 +1881,330 @@ auto_clean_target() {
   echo "CLEAN_OK: ${what} (${target})"
 }
 
-# Non-interactive hooks for Cron / Systemd Timer / Web Console
-if [ "${1:-}" = "web" ]; then
-  if [ -f "${PACK_DIR}/web_console.py" ]; then
-    exec python3 "${PACK_DIR}/web_console.py" "${@:2}"
-  else
-    echo "ERROR: 找不到 ${PACK_DIR}/web_console.py（將於 Sprint 2B 提供）。請暫時使用互動選單「5) 啟動網頁預覽／管理介面」。" >&2
-    exit 1
-  fi
-fi
+usage() {
+  cat <<EOF
+ucss-pack v${VERSION} — Ubuntu 多引擎弱點盤點工具包
 
-if [ "${1:-}" = "auto" ]; then
-  case "${2:-}" in
-    status)
-      auto_status_json
-      ;;
-    self-update)
-      if [ "${3:-}" = "--check" ]; then
-        chk_rc=0
-        chk_msg="$(self_update_check 2>&1)" || chk_rc=$?
-        printf "%s\n" "$chk_msg"
-        [ "$chk_rc" -eq 0 ] || [ "$chk_rc" -eq 10 ]
-      else
-        self_update_run false
-      fi
-      ;;
-    update)
-      upd_sel="${3:-trivy grype osv}"
-      run_update_selected "${upd_sel//,/ }"
-      ;;
-    collect)
-      python3 "${PACK_DIR}/collector.py" collect "${@:3}"
-      ;;
-    scan)
-      s_mode="${3:-collected}"
-      s_path="${4:-}"
-      s_engines="trivy,grype,osv"
-      for arg in "${@:5}"; do
-        if [ "$arg" = "--offline" ]; then
-          export UCSS_OFFLINE=1
-        else
-          s_engines="$arg"
-        fi
-      done
-      run_scan_job "$s_mode" "$s_path" "$s_engines" false ""
-      ;;
-    diff)
-      d_base="${3:-}"
-      d_new="${4:-}"
-      d_out="${5:-${REPORT_ROOT}/diff-$(date +%Y%m%d-%H%M%S)}"
-      python3 "${PACK_DIR}/report_gen.py" diff "$d_base" "$d_new" "$d_out"
-      ;;
-    clean)
-      auto_clean_target "${3:-}"
-      ;;
-    *)
-      echo "Unknown auto action: ${2:-}" >&2
+用法：
+  ./scanpack.sh [--skip-welcome]
+      啟動藍白互動 TUI（無終端機或無 whiptail/dialog 時自動退回純文字選單）。
+
+  ./scanpack.sh --help | -h
+      顯示此說明並結束。
+
+  ./scanpack.sh --version
+      顯示版本編號（ucss-pack v${VERSION}）並結束。
+
+  ./scanpack.sh web [--bind 127.0.0.1|0.0.0.0] [--port 18473] [--token TOKEN]
+      直接啟動零依賴 Web Console 管理介面。
+
+  ./scanpack.sh auto <subcommand> [args...]
+      非互動自動化介面（執行 ./scanpack.sh auto --help 查看所有子命令）。
+EOF
+}
+
+auto_usage() {
+  cat <<EOF
+ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
+
+用法：
+  ./scanpack.sh auto status
+      以 JSON 輸出目前版本、Git commit、已安裝工具版本、DB 狀態、報告/主機數量與磁碟用量。
+
+  ./scanpack.sh auto self-update [--check]
+      檢查或執行 git pull --ff-only 自我更新。
+
+  ./scanpack.sh auto update [trivy,grype,osv]
+      安裝或更新指定掃描工具與離線資料庫（預設全部：trivy,grype,osv）。
+
+  ./scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]
+      主機清單管理與 SSH 測試／採集代理入口（完整轉傳給 collector.py）。
+
+  ./scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]
+      執行唯讀 SSH 採集；加入 --allow-partial 時，只要至少 1 台主機成功即回傳 exit 0。
+
+  ./scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]
+      執行掃描並產生 5 頁籤 HTML 報告。
+      • local 模式 path 可省略（預設 /）
+      • collected 模式支援 --latest 自動選取 ${COLLECTED_DIR} 下最新修改的採集批次目錄
+      • image 與 tar 模式皆可掃描 .tar 檔或包含 .tar 的資料夾
+      • engines 預設為 trivy,grype,osv；--offline 設定 UCSS_OFFLINE=1
+
+  ./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]
+      產生兩次掃描差異報告（diff.html、diff.csv）；若傳入報告目錄會自動補上 /summary.json。
+
+  ./scanpack.sh auto clean <work|reports|cache>
+      安全清理指定目錄（絕不動到 collected/ 與 images/）。
+EOF
+}
+
+find_latest_collected_dir() {
+  python3 - "$COLLECTED_DIR" <<'PY'
+import os, sys
+root = sys.argv[1]
+best_p, best_m = "", -1.0
+if os.path.isdir(root):
+    for entry in os.scandir(root):
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        try:
+            m = entry.stat().st_mtime
+            if m > best_m:
+                best_m = m
+                best_p = entry.path
+        except OSError:
+            pass
+print(best_p)
+PY
+}
+
+# Non-interactive hooks & top-level CLI options
+case "${1:-}" in
+  --help|-h|help)
+    usage
+    exit 0
+    ;;
+  --version|-V)
+    printf 'ucss-pack v%s\n' "$VERSION"
+    exit 0
+    ;;
+  --skip-welcome)
+    SKIP_WELCOME=1
+    shift
+    if [ "$#" -gt 0 ]; then
+      echo "ERROR: '--skip-welcome' 不支援搭配額外參數 '$1'。" >&2
+      usage >&2
+      exit 2
+    fi
+    main_menu
+    exit 0
+    ;;
+  web)
+    if [ -f "${PACK_DIR}/web_console.py" ]; then
+      exec python3 "${PACK_DIR}/web_console.py" "${@:2}"
+    else
+      echo "ERROR: 找不到 ${PACK_DIR}/web_console.py。請暫時使用互動選單「5) 啟動網頁預覽／管理介面」。" >&2
       exit 1
-      ;;
-  esac
-  exit 0
-fi
-
-main_menu
+    fi
+    ;;
+  auto)
+    case "${2:-}" in
+      ""|--help|-h|help)
+        auto_usage
+        [ -n "${2:-}" ] && exit 0 || exit 2
+        ;;
+      status)
+        auto_status_json
+        ;;
+      self-update)
+        if [ "${3:-}" = "--help" ] || [ "${3:-}" = "-h" ]; then
+          echo "用法：./scanpack.sh auto self-update [--check]"
+          exit 0
+        elif [ "${3:-}" = "--check" ]; then
+          chk_rc=0
+          chk_msg="$(self_update_check 2>&1)" || chk_rc=$?
+          printf "%s\n" "$chk_msg"
+          [ "$chk_rc" -eq 0 ] || [ "$chk_rc" -eq 10 ]
+        elif [ -n "${3:-}" ]; then
+          echo "ERROR: 未知參數 '${3}'（僅支援 --check）。" >&2
+          exit 2
+        else
+          self_update_run false
+        fi
+        ;;
+      update)
+        upd_tokens=()
+        if [ "$#" -lt 3 ]; then
+          upd_tokens=(trivy grype osv)
+        else
+          for arg in "${@:3}"; do
+            if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+              echo "用法：./scanpack.sh auto update [trivy,grype,osv]"
+              exit 0
+            fi
+            if [[ "$arg" == -* ]]; then
+              echo "ERROR: auto update 不支援的參數 '${arg}'。" >&2
+              exit 2
+            fi
+            IFS=',' read -r -a parts <<< "$arg"
+            for tok in "${parts[@]}"; do
+              [ -n "$tok" ] || continue
+              case "$tok" in
+                trivy|grype|osv) upd_tokens+=("$tok") ;;
+                *)
+                  echo "ERROR: 無效的掃描引擎 '${tok}'（僅支援 trivy、grype、osv）。" >&2
+                  exit 2
+                  ;;
+              esac
+            done
+          done
+        fi
+        if [ "${#upd_tokens[@]}" -eq 0 ]; then
+          echo "ERROR: 請指定至少一個有效引擎（trivy、grype、osv）。" >&2
+          exit 2
+        fi
+        run_update_selected "${upd_tokens[*]}"
+        ;;
+      hosts)
+        if [ "$#" -lt 3 ]; then
+          python3 "${PACK_DIR}/collector.py" --help
+        else
+          python3 "${PACK_DIR}/collector.py" "${@:3}"
+        fi
+        ;;
+      collect)
+        allow_partial=false
+        want_json=false
+        col_args=()
+        for arg in "${@:3}"; do
+          if [ "$arg" = "--allow-partial" ]; then
+            allow_partial=true
+          else
+            [ "$arg" = "--json" ] && want_json=true
+            col_args+=("$arg")
+          fi
+        done
+        if [ "$allow_partial" = true ]; then
+          col_tmp="$(mktemp)"
+          _TEMP_PATHS+=("$col_tmp")
+          col_rc=0
+          python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}" >"$col_tmp" || col_rc=$?
+          cat "$col_tmp"
+          if [ "$col_rc" -ne 0 ]; then
+            partial_ok="$(python3 - "$col_tmp" "$want_json" <<'PY'
+import json, re, sys
+txt = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+want_json = sys.argv[2] == "true"
+if want_json:
+    try:
+        d = json.loads(txt)
+        print("1" if int(d.get("success_count") or 0) > 0 else "0")
+        sys.exit(0)
+    except Exception:
+        print("0")
+        sys.exit(0)
+m = re.search(r"成功\s+(\d+)\s+台", txt)
+print("1" if m and int(m.group(1)) > 0 else "0")
+PY
+)"
+            rm -f "$col_tmp"
+            [ "$partial_ok" = "1" ] && exit 0
+            exit "$col_rc"
+          fi
+          rm -f "$col_tmp"
+        else
+          python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}"
+        fi
+        ;;
+      scan)
+        if [ "${3:-}" = "--help" ] || [ "${3:-}" = "-h" ] || [ -z "${3:-}" ]; then
+          echo "用法：./scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]"
+          [ -n "${3:-}" ] && exit 0 || exit 2
+        fi
+        s_mode="${3}"
+        case "$s_mode" in
+          local|collected|image|tar) ;;
+          *)
+            echo "ERROR: 不支援的掃描模式 '${s_mode}'（僅支援 local、collected、image、tar）。" >&2
+            exit 2
+            ;;
+        esac
+        s_path=""
+        s_engines="trivy,grype,osv"
+        use_latest=false
+        for arg in "${@:4}"; do
+          case "$arg" in
+            --help|-h)
+              echo "用法：./scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]"
+              exit 0
+              ;;
+            --offline)
+              export UCSS_OFFLINE=1
+              ;;
+            --latest)
+              use_latest=true
+              ;;
+            -*)
+              echo "ERROR: auto scan 不支援的參數 '${arg}'。" >&2
+              exit 2
+              ;;
+            *)
+              if [ -z "$s_path" ]; then
+                if [ "$s_mode" = "local" ] && [ "$arg" != "/" ] && [ ! -e "$arg" ]; then
+                  s_path="/"
+                  s_engines="$arg"
+                else
+                  s_path="$arg"
+                fi
+              else
+                s_engines="$arg"
+              fi
+              ;;
+          esac
+        done
+        if [ "$use_latest" = true ]; then
+          if [ "$s_mode" != "collected" ]; then
+            echo "ERROR: '--latest' 僅適用於 collected 模式。" >&2
+            exit 2
+          fi
+          s_path="$(find_latest_collected_dir)"
+          if [ -z "$s_path" ]; then
+            echo "ERROR: 在 ${COLLECTED_DIR} 下找不到任何採集批次目錄。" >&2
+            exit 1
+          fi
+        elif [ "$s_mode" = "local" ] && [ -z "$s_path" ]; then
+          s_path="/"
+        fi
+        if [ -z "$s_path" ]; then
+          echo "ERROR: 模式 '${s_mode}' 必須指定掃描路徑（或於 collected 模式使用 --latest）。" >&2
+          exit 2
+        fi
+        run_scan_job "$s_mode" "$s_path" "$s_engines" false ""
+        ;;
+      diff)
+        if [ "${3:-}" = "--help" ] || [ "${3:-}" = "-h" ]; then
+          echo "用法：./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]"
+          exit 0
+        fi
+        d_base="${3:-}"
+        d_new="${4:-}"
+        if [ -z "$d_base" ] || [ -z "$d_new" ]; then
+          echo "ERROR: 用法：./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]" >&2
+          exit 2
+        fi
+        [ -d "$d_base" ] && d_base="${d_base%/}/summary.json"
+        [ -d "$d_new" ] && d_new="${d_new%/}/summary.json"
+        if [ ! -f "$d_base" ]; then
+          echo "ERROR: 找不到基準報告檔案：${d_base}" >&2
+          exit 1
+        fi
+        if [ ! -f "$d_new" ]; then
+          echo "ERROR: 找不到最新報告檔案：${d_new}" >&2
+          exit 1
+        fi
+        d_out="${5:-${REPORT_ROOT}/diff-$(date +%Y%m%d-%H%M%S)}"
+        python3 "${PACK_DIR}/report_gen.py" diff "$d_base" "$d_new" "$d_out"
+        ;;
+      clean)
+        if [ "${3:-}" = "--help" ] || [ "${3:-}" = "-h" ]; then
+          echo "用法：./scanpack.sh auto clean <work|reports|cache>"
+          exit 0
+        fi
+        auto_clean_target "${3:-}"
+        ;;
+      *)
+        echo "ERROR: Unknown auto action '${2:-}'（請執行 ./scanpack.sh auto --help 查看用法）。" >&2
+        exit 2
+        ;;
+    esac
+    exit 0
+    ;;
+  "")
+    main_menu
+    ;;
+  *)
+    echo "ERROR: 未知參數 '${1}'（請執行 ./scanpack.sh --help 查看用法）。" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

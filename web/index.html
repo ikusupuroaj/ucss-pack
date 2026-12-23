@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ucss-pack v0.3.0 — Web Console</title>
+  <title>ucss-pack v0.3.1 — Web Console</title>
   <style>
     :root {
       /* Canonical 品牌色彩 */
@@ -834,7 +834,7 @@
         </svg>
       </button>
       <span class="brand-title">ucss-pack</span>
-      <span id="versionBadge" class="brand-ver">v0.3.0</span>
+      <span id="versionBadge" class="brand-ver">v0.3.1</span>
     </div>
     <div class="topbar-right">
       <span id="modeBadge" class="top-pill top-pill--online" title="目前網路與掃描模式（階段 3 離線包支援預留）">Online 模式</span>
@@ -1278,6 +1278,7 @@
                   <datalist id="exceptionHostList">
                     <option value="*">全部主機（*）</option>
                   </datalist>
+                  <div class="form-hint">點一下欄位可從既有主機清單選擇，或保留 <code>*</code> 套用全部主機</div>
                 </div>
                 <div class="form-field">
                   <label for="excPackage">適用套件名稱</label>
@@ -1286,6 +1287,27 @@
                 <div class="form-field">
                   <label for="excExpires">到期日（選填）</label>
                   <input id="excExpires" type="date">
+                </div>
+                <div class="form-field form-field--full">
+                  <div class="grid-3" style="margin-bottom:0;">
+                    <div class="form-field">
+                      <label for="excStatus">處置狀態</label>
+                      <select id="excStatus">
+                        <option value="risk_accepted" selected>風險接受（risk_accepted）</option>
+                        <option value="not_affected">不受影響（not_affected）</option>
+                        <option value="false_positive">誤報（false_positive）</option>
+                        <option value="in_triage">評估中（in_triage）</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="excApprover">核准人（選填）</label>
+                      <input id="excApprover" type="text" placeholder="例如：資安主管 / 王經理">
+                    </div>
+                    <div class="form-field">
+                      <label for="excTicket">工單編號（選填）</label>
+                      <input id="excTicket" type="text" placeholder="例如：SEC-2026-018">
+                    </div>
+                  </div>
                 </div>
                 <div class="form-field form-field--full">
                   <label for="excReason">接受理由／處置說明</label>
@@ -1305,15 +1327,18 @@
                 <thead>
                   <tr>
                     <th>編號 (CVE)</th>
+                    <th>狀態</th>
                     <th>適用目標</th>
                     <th>套件</th>
+                    <th>核准人</th>
+                    <th>工單編號</th>
                     <th>到期日</th>
                     <th>理由</th>
                     <th style="width:90px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="exceptionsTableBody">
-                  <tr><td colspan="6" class="text-muted">載入中...</td></tr>
+                  <tr><td colspan="9" class="text-muted">載入中...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1586,7 +1611,11 @@
         if (res.status === 409 && data.job_id) {
           attachJob(data.job_id, true);
         }
-        throw new Error(data.error || `HTTP ${res.status}`);
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.data = data;
+        err.retryAfter = res.headers.get('Retry-After');
+        throw err;
       }
       return data;
     }
@@ -1700,7 +1729,24 @@
         await refreshAll();
         applyUrlQueryPrefill();
       } catch (e) {
-        errBox.textContent = e.message;
+        let msg = e.message || '登入失敗';
+        if (e && e.status === 429) {
+          const d = e.data || {};
+          const rawSec = d.retry_after_seconds ?? d.retry_after ?? d.remaining_seconds ?? d.lock_seconds ?? e.retryAfter;
+          const secNum = Number(rawSec);
+          const hasSec = Number.isFinite(secNum) && secNum > 0;
+          const sec = hasSec ? Math.ceil(secNum) : null;
+          if (d.error) {
+            msg = (sec !== null && !/\d+\s*秒/.test(d.error))
+              ? `${d.error}（請於 ${sec} 秒後再試）`
+              : d.error;
+          } else if (sec !== null) {
+            msg = `登入嘗試次數過多，請於 ${sec} 秒後再試。`;
+          } else {
+            msg = '登入嘗試次數過多，請稍後再試。';
+          }
+        }
+        errBox.textContent = msg;
         errBox.style.display = 'block';
       }
     }
@@ -1719,8 +1765,9 @@
       const st = await api('/api/status');
       state.status = st;
 
-      const ver = st.version || '0.3.0';
+      const ver = String(st.version || '0.3.1').replace(/^v/i, '');
       const commit = st.git_commit ? ` (${st.git_commit})` : '';
+      document.title = `ucss-pack v${ver} — Web Console`;
       document.getElementById('versionBadge').textContent = `v${ver}`;
       document.getElementById('selfUpdateMeta').innerHTML = `目前版本：<code>v${esc(ver)}${esc(commit)}</code>` + (st.git_dirty ? ' <span class="p-badge p-badge--warning">工作區有未提交變更</span>' : '');
 
@@ -2391,18 +2438,36 @@
     }
 
     // Exceptions
+    const EXCEPTION_STATUS_MAP = {
+      risk_accepted: { label: '風險接受', cls: 'p-badge--warning' },
+      not_affected: { label: '不受影響', cls: 'p-badge--success' },
+      false_positive: { label: '誤報', cls: 'p-badge--muted' },
+      in_triage: { label: '評估中', cls: 'p-badge--info' },
+    };
+
+    function renderExceptionStatusBadge(status) {
+      const key = String(status || '').trim();
+      if (!key) return '<span class="text-muted">-</span>';
+      const meta = EXCEPTION_STATUS_MAP[key];
+      if (!meta) return `<span class="p-badge p-badge--muted">${esc(key)}</span>`;
+      return `<span class="p-badge ${meta.cls}">${esc(meta.label)}</span>`;
+    }
+
     async function loadExceptions() {
       const res = await api('/api/exceptions');
       state.exceptions = res.exceptions || [];
       const tbody = document.getElementById('exceptionsTableBody');
       if (!state.exceptions.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="text-muted">目前沒有設定任何例外規則。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="text-muted">目前沒有設定任何例外規則。</td></tr>';
         return;
       }
       tbody.innerHTML = state.exceptions.map((e, idx) => `<tr>
         <td class="mono"><strong>${esc(e.id || e.cve || '')}</strong></td>
+        <td>${renderExceptionStatusBadge(e.status)}</td>
         <td class="mono small">${esc(e.target || '*')}</td>
         <td class="mono small">${esc(e.package || '*')}</td>
+        <td class="small">${e.approver ? esc(e.approver) : '<span class="text-muted">-</span>'}</td>
+        <td class="mono small">${e.ticket ? esc(e.ticket) : '<span class="text-muted">-</span>'}</td>
         <td class="mono small">${esc(e.expires || '—')}</td>
         <td class="small">${esc(e.reason || '—')}</td>
         <td><button class="p-button p-button--sm p-button--danger" type="button" onclick="deleteException(${idx})">刪除</button></td>
@@ -2416,11 +2481,17 @@
         target: document.getElementById('excTarget').value.trim() || '*',
         package: document.getElementById('excPackage').value.trim() || '*',
         expires: document.getElementById('excExpires').value.trim(),
+        status: document.getElementById('excStatus').value || 'risk_accepted',
+        approver: document.getElementById('excApprover').value.trim(),
+        ticket: document.getElementById('excTicket').value.trim(),
         reason: document.getElementById('excReason').value.trim(),
       };
       try {
         await api('/api/exceptions', { method: 'POST', body: JSON.stringify(payload) });
         document.getElementById('excId').value = '';
+        document.getElementById('excStatus').value = 'risk_accepted';
+        document.getElementById('excApprover').value = '';
+        document.getElementById('excTicket').value = '';
         document.getElementById('excReason').value = '';
         document.getElementById('excExpires').value = '';
         const prefillNotice = document.getElementById('excPrefillNotice');

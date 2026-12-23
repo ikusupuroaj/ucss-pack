@@ -1,4 +1,4 @@
-# ucss-pack v0.3.0 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.1 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -35,7 +35,7 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
   - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
   - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
-  - **Automation Ready**: Includes non-interactive `auto status | self-update | update | collect | scan | diff | clean` CLI hooks for Cron / Systemd Timer.
+  - **Automation Ready**: Includes non-interactive `auto status | self-update | update | hosts | collect | scan | diff | clean` CLI hooks for Cron / Systemd Timer, plus `--help`, `--version`, and `--skip-welcome`.
 
 ---
 
@@ -51,17 +51,21 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
 
 ```bash
 chmod +x scanpack.sh collector.py report_gen.py web_console.py
-./scanpack.sh
+./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
+./scanpack.sh --skip-welcome   # Jump straight to the main menu
+./scanpack.sh --help           # Show CLI help without entering TUI
+./scanpack.sh --version        # Print ucss-pack v0.3.1
 ```
 
-Follow the startup welcome screen and the 7-item blue TUI menu:
+Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
 1. Install / update selected tools & self-update `ucss-pack` (`git pull --ff-only`)
-2. Host inventory & SSH read-only collection (`inventory/hosts.json` + `collector.py`)
-3. Start a scan (guards against missing tools; defaults to `collected/` for folders and `images/` for `.tar` archives)
+2. Host inventory & SSH read-only collection (`inventory/hosts.json` + `collector.py`, including add / edit / menu-select delete / test / collect)
+3. Start a scan (guards against missing tools and single-host dirs; defaults to `collected/` for folders and `images/` for `.tar` archives)
 4. List recent reports (`report.html` / `diff.html`)
-5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a one-time token)
+5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a one-time token; fallback HTTP preview binds `127.0.0.1` only)
 6. Manage exceptions (`exceptions/ignore.json`)
-7. Safe cleanup (`work/` / `reports/` / `cache/`, keeping `collected/` and `images/` untouched)
+7. Safe cleanup (`work/` / `reports/` / `cache/`, defaults to No confirmation, keeping `collected/` and `images/` untouched)
+8. View tool info & disclaimer
 0. Exit
 
 ### Launching the Web Console Directly
@@ -96,19 +100,25 @@ python3 collector.py collect
 
 ### Non-Interactive `auto` CLI & Cron Example (Day 2 Automation)
 
-Available `auto` subcommands:
+Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
 
+- `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
+- `scanpack.sh --version` — Print `ucss-pack v0.3.1` and exit 0
+- `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
+- `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
 - `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
-- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries and DBs
-- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--json]` — Run read-only SSH collection via `collector.py`
-- `scanpack.sh auto scan <mode> <path> [engines] [--offline]` — Run scan (`local` | `collected` | `image`)
-- `scanpack.sh auto diff <base_dir> <new_dir> [out_dir]` — Generate `diff.html` and `diff.csv`
-- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched)
+- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries and DBs (exits `2` on unknown engine/flag)
+- `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
+- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds)
+- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning)
+- `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
+- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv}`)
 
 ```cron
 0 3 * * 1 /path/to/scanpack/scanpack.sh auto update >> /var/log/scanpack.log 2>&1
-30 3 * * 1 /path/to/scanpack/scanpack.sh auto scan collected /path/to/collected trivy,grype,osv >> /var/log/scanpack.log 2>&1
+15 3 * * 1 /path/to/scanpack/scanpack.sh auto collect --allow-partial >> /var/log/scanpack.log 2>&1
+30 3 * * 1 /path/to/scanpack/scanpack.sh auto scan collected --latest trivy,grype,osv >> /var/log/scanpack.log 2>&1
 ```
 
 ---

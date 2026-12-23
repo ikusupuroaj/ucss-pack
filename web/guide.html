@@ -652,7 +652,7 @@
       position: fixed;
       inset: 0;
       background: rgba(17, 17, 17, 0.72);
-      z-index: 220;
+      z-index: 9999;
       align-items: center;
       justify-content: center;
       padding: 1.25rem;
@@ -1061,7 +1061,7 @@
       <div class="grid-2">
         <div class="mini-card mini-card--aubergine">
           <strong>例外清單</strong>
-          <p>在報告明細直接點「加入例外」，或到這頁記下暫時不修的漏洞與到期日，到期前報告不會一直亮紅燈。</p>
+          <p>在報告明細直接點「加入例外」，或到這頁記下暫時不修的漏洞與到期日（可填核准人、工單編號與處置狀態方便稽核），到期前報告不會一直亮紅燈。</p>
         </div>
         <div class="mini-card mini-card--accent">
           <strong>安全清理</strong>
@@ -1119,7 +1119,7 @@
   <div id="closeFallbackModal" class="close-fallback-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="closeFallbackTitle" aria-describedby="closeFallbackDesc">
     <div class="close-fallback-dialog">
       <h3 id="closeFallbackTitle">無法自動關閉分頁</h3>
-      <p id="closeFallbackDesc"><strong>瀏覽器限制網頁自動關閉分頁：請直接按 <kbd>Ctrl+W</kbd>（Mac 按 <kbd>Cmd+W</kbd>）關閉此分頁，或點下方按鈕回到主控台。</strong></p>
+      <p id="closeFallbackDesc"><strong>瀏覽器不允許網頁自動關閉分頁：請按 <kbd>Ctrl+W</kbd>（Mac <kbd>Cmd+W</kbd>）關閉，或點下方按鈕回主控台。</strong></p>
       <div class="close-fallback-actions">
         <button id="closeFallbackDismissBtn" class="p-button" type="button">繼續看教學</button>
         <a id="closeFallbackHomeLink" class="p-button p-button--positive" href="/">直接前往主控台</a>
@@ -1132,7 +1132,8 @@
       const STORAGE_KEY = 'ucss_guide_step';
       const SIDEBAR_KEY = 'ucss_guide_sidebar';
       const pages = Array.from(document.querySelectorAll('.step-page'));
-      const totalSteps = pages.length;
+      const TOTAL_STEPS = pages.length;
+      const totalSteps = TOTAL_STEPS;
       const navList = document.getElementById('stepNavList');
       const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
       const progressFill = document.getElementById('progressFill');
@@ -1268,6 +1269,10 @@
       }
 
       function showCloseFallbackModal() {
+        closeFallbackModal.classList.remove('hidden');
+        closeFallbackModal.removeAttribute('hidden');
+        closeFallbackModal.style.zIndex = '9999';
+        closeFallbackModal.style.display = 'flex';
         closeFallbackModal.classList.add('open');
         if (closeFallbackHomeLink && typeof closeFallbackHomeLink.focus === 'function') {
           closeFallbackHomeLink.focus();
@@ -1276,9 +1281,15 @@
 
       function hideCloseFallbackModal() {
         closeFallbackModal.classList.remove('open');
+        closeFallbackModal.style.display = 'none';
       }
 
       function closeGuideTab() {
+        if (currentStep >= TOTAL_STEPS) {
+          try {
+            localStorage.setItem(STORAGE_KEY, '1');
+          } catch (_) {}
+        }
         if (closeFallbackTimer) {
           clearTimeout(closeFallbackTimer);
           closeFallbackTimer = null;
@@ -1288,10 +1299,8 @@
         } catch (_) {}
         closeFallbackTimer = window.setTimeout(function () {
           closeFallbackTimer = null;
-          if (!window.closed) {
-            showCloseFallbackModal();
-          }
-        }, 120);
+          showCloseFallbackModal();
+        }, 150);
       }
 
       function openLightbox(src, altText) {
@@ -1379,10 +1388,11 @@
       function resolveInitialStep() {
         const params = new URLSearchParams(window.location.search);
         const qStep = Number(params.get('step'));
-        if (qStep >= 1 && qStep <= totalSteps) return qStep;
+        if (qStep >= 1 && qStep <= TOTAL_STEPS) return qStep;
         try {
           const saved = Number(localStorage.getItem(STORAGE_KEY));
-          if (saved >= 1 && saved <= totalSteps) return saved;
+          if (saved >= TOTAL_STEPS) return 1;
+          if (saved >= 1 && saved < TOTAL_STEPS) return saved;
         } catch (_) {}
         return 1;
       }
