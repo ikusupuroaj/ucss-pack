@@ -1,4 +1,4 @@
-# ucss-pack v0.3.1 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.2 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 

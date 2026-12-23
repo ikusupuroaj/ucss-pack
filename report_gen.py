@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.1 — report_gen.py
+ucss-pack v0.3.2 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -21,7 +21,7 @@ import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-REPORT_VERSION = "v0.3.1"
+REPORT_VERSION = "v0.3.2"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
 KIND_LABEL = {
@@ -252,10 +252,32 @@ def ver_cmp(a: str, b: str) -> int:
     return _cmp_ver_part(ra, rb)
 
 
-def is_valid_fixed(fixed_ver: str, installed_ver: str = "") -> bool:
-    """Return True iff fixed_ver is non-empty and strictly greater than installed_ver."""
+_COMMIT_HASH_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+
+
+def _is_commit_hash(v: str) -> bool:
+    """Return True if v looks like a Git commit hash (40/64 hex chars or git: ref)."""
+    s = (v or "").strip()
+    if not s:
+        return False
+    if _COMMIT_HASH_RE.fullmatch(s):
+        return True
+    return s.lower().startswith("git:")
+
+
+def _clean_fixed_display(fixed_ver: str, installed_ver: str = "") -> str:
+    """Strip redundant leading '0:' epoch from fixed_ver when installed_ver has no epoch."""
     fv = (fixed_ver or "").strip()
-    if not fv:
+    iv = (installed_ver or "").strip()
+    if fv.startswith("0:") and ":" not in iv:
+        return fv[2:]
+    return fv
+
+
+def is_valid_fixed(fixed_ver: str, installed_ver: str = "") -> bool:
+    """Return True iff fixed_ver is non-empty, not a commit hash, and strictly greater than installed_ver."""
+    fv = (fixed_ver or "").strip()
+    if not fv or _is_commit_hash(fv):
         return False
     iv = (installed_ver or "").strip()
     if iv and ver_cmp(fv, iv) <= 0:
@@ -416,7 +438,7 @@ def _merge_finding(
     risk: float = 0.0,
 ):
     """Merge a scanner finding into findings keyed by (target, cid, pkg, ver)."""
-    fv = (fixed_ver or "").strip()
+    fv = _clean_fixed_display(fixed_ver, ver)
     if fv and not is_valid_fixed(fv, ver):
         fv = ""
         is_fixed = False
@@ -452,7 +474,10 @@ def _merge_finding(
         if is_fixed:
             rec["fixed"] = True
             if fv:
-                rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv, ver)
+                rec["fixed_version"] = _clean_fixed_display(
+                    pick_best_fixed(rec["fixed_version"], fv, ver),
+                    ver,
+                )
         if rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver):
             rec["fixed_version"] = ""
             rec["fixed"] = False
@@ -619,8 +644,12 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                         if aff_name and (not pkg or aff_name.lower() != pkg.lower()):
                             continue
                         for rng in aff.get("ranges") or []:
+                            if str(rng.get("type") or "").upper() == "GIT":
+                                continue
                             for ev in rng.get("events") or []:
                                 fv = str(ev.get("fixed") or "").strip()
+                                if not fv or _is_commit_hash(fv):
+                                    continue
                                 if is_valid_fixed(fv, ver):
                                     fixed_ver = pick_best_fixed(fixed_ver, fv, ver)
                 _merge_finding(

@@ -650,14 +650,26 @@
     .close-fallback-backdrop {
       display: none;
       position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       inset: 0;
       background: rgba(17, 17, 17, 0.72);
       z-index: 9999;
       align-items: center;
       justify-content: center;
       padding: 1.25rem;
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
     }
-    .close-fallback-backdrop.open { display: flex; }
+    .close-fallback-backdrop.open {
+      display: flex;
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
     .close-fallback-dialog {
       background: var(--canonical-bg-white);
       border: 1px solid var(--canonical-border);
@@ -1119,7 +1131,7 @@
   <div id="closeFallbackModal" class="close-fallback-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="closeFallbackTitle" aria-describedby="closeFallbackDesc">
     <div class="close-fallback-dialog">
       <h3 id="closeFallbackTitle">無法自動關閉分頁</h3>
-      <p id="closeFallbackDesc"><strong>瀏覽器不允許網頁自動關閉分頁：請按 <kbd>Ctrl+W</kbd>（Mac <kbd>Cmd+W</kbd>）關閉，或點下方按鈕回主控台。</strong></p>
+      <p id="closeFallbackDesc"><strong>無法由網頁自動關閉此分頁，請按 <kbd>Ctrl+W</kbd>（Mac <kbd>Cmd+W</kbd>）關閉，或點下方按鈕回到主控台。</strong></p>
       <div class="close-fallback-actions">
         <button id="closeFallbackDismissBtn" class="p-button" type="button">繼續看教學</button>
         <a id="closeFallbackHomeLink" class="p-button p-button--positive" href="/">直接前往主控台</a>
@@ -1151,7 +1163,6 @@
       const closeFallbackModal = document.getElementById('closeFallbackModal');
       const closeFallbackDismissBtn = document.getElementById('closeFallbackDismissBtn');
       const closeFallbackHomeLink = document.getElementById('closeFallbackHomeLink');
-      let closeFallbackTimer = null;
 
       let currentStep = 1;
 
@@ -1269,17 +1280,23 @@
       }
 
       function showCloseFallbackModal() {
+        if (!closeFallbackModal) return;
         closeFallbackModal.classList.remove('hidden');
         closeFallbackModal.removeAttribute('hidden');
-        closeFallbackModal.style.zIndex = '9999';
+        closeFallbackModal.removeAttribute('aria-hidden');
         closeFallbackModal.style.display = 'flex';
+        closeFallbackModal.style.opacity = '1';
+        closeFallbackModal.style.visibility = 'visible';
+        closeFallbackModal.style.pointerEvents = 'auto';
+        closeFallbackModal.style.zIndex = '9999';
         closeFallbackModal.classList.add('open');
         if (closeFallbackHomeLink && typeof closeFallbackHomeLink.focus === 'function') {
-          closeFallbackHomeLink.focus();
+          try { closeFallbackHomeLink.focus(); } catch (_) {}
         }
       }
 
       function hideCloseFallbackModal() {
+        if (!closeFallbackModal) return;
         closeFallbackModal.classList.remove('open');
         closeFallbackModal.style.display = 'none';
       }
@@ -1290,17 +1307,10 @@
             localStorage.setItem(STORAGE_KEY, '1');
           } catch (_) {}
         }
-        if (closeFallbackTimer) {
-          clearTimeout(closeFallbackTimer);
-          closeFallbackTimer = null;
-        }
         try {
           window.close();
         } catch (_) {}
-        closeFallbackTimer = window.setTimeout(function () {
-          closeFallbackTimer = null;
-          showCloseFallbackModal();
-        }, 150);
+        showCloseFallbackModal();
       }
 
       function openLightbox(src, altText) {

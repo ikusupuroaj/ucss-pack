@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# ucss-pack v0.3.1
+# ucss-pack v0.3.2
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
 
-VERSION="0.3.1"
+VERSION="0.3.2"
 SKIP_WELCOME=0
 _TEMP_PATHS=()
 cleanup_temps() {
@@ -1034,9 +1034,10 @@ menu_preview() {
       fi
     fi
     trap cleanup_preview EXIT INT TERM
-    local rendered
+    local rendered ok_flag="--ok-button"
+    [ "$TUI" = "dialog" ] && ok_flag="--ok-label"
     printf -v rendered '%b' "$msg"
-    "$TUI" --title "網頁預覽／管理介面運行中" --ok-button "停止服務並返回" --msgbox -- "$rendered" 24 80 || true
+    "$TUI" --title "網頁預覽／管理介面運行中" "$ok_flag" "停止服務並返回" --msgbox -- "$rendered" 24 80 || true
     cleanup_preview
     trap cleanup_temps EXIT INT TERM
   else
@@ -1248,8 +1249,9 @@ for h in data.get("hosts") or []:
             ",".join(h.get("app_paths") or []) if isinstance(h.get("app_paths"), list) else str(h.get("app_paths") or ""),
             str(h.get("notes") or ""),
             "1" if h.get("enabled", True) else "0",
+            "__END__",
         ]
-        print("\t".join(f.replace("\t", " ").replace("\n", " ") for f in fields))
+        print("\x1f".join(f.replace("\x1f", " ").replace("\r", " ").replace("\n", " ") for f in fields))
         break
 PY
 )"
@@ -1257,8 +1259,8 @@ PY
       tui_msg "找不到主機" "無法讀取主機「${target_alias}」的設定。"
       return 0
     fi
-    local c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en
-    IFS=$'\t' read -r c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en <<< "$host_tsv"
+    local c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en c_sentinel
+    IFS=$'\x1f' read -r c_alias c_host c_cfg c_port c_user c_owner c_key c_jump c_os c_app c_notes c_en c_sentinel <<< "$host_tsv"
     local c_en_lbl="啟用中"
     [ "$c_en" = "0" ] && c_en_lbl="已停用"
 
@@ -2111,7 +2113,23 @@ PY
         esac
         s_path=""
         s_engines="trivy,grype,osv"
+        engines_set=false
         use_latest=false
+        validate_engines_csv() {
+          local raw="$1" tok
+          local -a parts=()
+          if [ -z "$raw" ] || [[ "$raw" == ,* ]] || [[ "$raw" == *, ]] || [[ "$raw" == *,,* ]]; then
+            return 1
+          fi
+          IFS=',' read -r -a parts <<< "$raw"
+          for tok in "${parts[@]}"; do
+            case "$tok" in
+              trivy|grype|osv) ;;
+              *) return 1 ;;
+            esac
+          done
+          return 0
+        }
         for arg in "${@:4}"; do
           case "$arg" in
             --help|-h)
@@ -2123,25 +2141,47 @@ PY
               ;;
             --latest)
               use_latest=true
+              if [ -n "$s_path" ]; then
+                if validate_engines_csv "$s_path" && [ "$engines_set" = false ]; then
+                  s_engines="$s_path"
+                  engines_set=true
+                  s_path=""
+                else
+                  echo "ERROR: '--latest' 不可與指定掃描路徑 '${s_path}' 同時使用。" >&2
+                  exit 2
+                fi
+              fi
               ;;
             -*)
               echo "ERROR: auto scan 不支援的參數 '${arg}'。" >&2
               exit 2
               ;;
             *)
-              if [ -z "$s_path" ]; then
-                if [ "$s_mode" = "local" ] && [ "$arg" != "/" ] && [ ! -e "$arg" ]; then
+              if [ "$use_latest" = true ] && [ "$engines_set" = false ]; then
+                s_engines="$arg"
+                engines_set=true
+              elif [ -z "$s_path" ]; then
+                if [ "$s_mode" = "local" ] && { validate_engines_csv "$arg" || { [ "$arg" != "/" ] && [ ! -e "$arg" ]; }; }; then
                   s_path="/"
                   s_engines="$arg"
+                  engines_set=true
                 else
                   s_path="$arg"
                 fi
-              else
+              elif [ "$engines_set" = false ]; then
                 s_engines="$arg"
+                engines_set=true
+              else
+                echo "ERROR: auto scan 收到多餘的位置參數 '${arg}'。" >&2
+                exit 2
               fi
               ;;
           esac
         done
+        if ! validate_engines_csv "$s_engines"; then
+          echo "ERROR: 無效的掃描引擎 '${s_engines}'（僅支援 trivy、grype、osv，以逗號分隔）。" >&2
+          exit 2
+        fi
         if [ "$use_latest" = true ]; then
           if [ "$s_mode" != "collected" ]; then
             echo "ERROR: '--latest' 僅適用於 collected 模式。" >&2
