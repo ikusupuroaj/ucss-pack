@@ -587,6 +587,53 @@ def test_hosts(aliases: list[str] | None = None, path: str | None = None) -> dic
     }
 
 
+_REMOTE_PY_TAR_SCRIPT = """
+import os, stat, sys, tarfile
+
+seen_dirs = set()
+
+def add_path(tf, rel_path):
+    try:
+        st = os.stat(rel_path)
+    except OSError:
+        return
+    if stat.S_ISREG(st.st_mode):
+        try:
+            with open(rel_path, "rb") as f:
+                ti = tf.gettarinfo(fileobj=f, arcname=rel_path)
+                if ti is not None and ti.isreg():
+                    tf.addfile(ti, f)
+        except OSError:
+            return
+    elif stat.S_ISDIR(st.st_mode):
+        key = (st.st_dev, st.st_ino)
+        if key in seen_dirs:
+            return
+        seen_dirs.add(key)
+        try:
+            ti = tf.gettarinfo(rel_path, arcname=rel_path)
+            if ti is not None and ti.isdir():
+                tf.addfile(ti)
+            entries = sorted(os.listdir(rel_path))
+        except OSError:
+            seen_dirs.discard(key)
+            return
+        for name in entries:
+            if name in (".", ".."):
+                continue
+            add_path(tf, rel_path + "/" + name)
+        seen_dirs.discard(key)
+
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz", dereference=True) as tf:
+    for raw in sys.argv[1:]:
+        parts = [p for p in raw.split("/") if p and p != "."]
+        if not parts or ".." in parts:
+            continue
+        add_path(tf, "/".join(parts))
+sys.stdout.buffer.flush()
+""".strip()
+
+
 def _build_remote_collect_script(nonce: str, app_paths: list[str]) -> str:
     quoted_apps = " ".join(shlex.quote(p) for p in app_paths) if app_paths else ""
     return f"""#!/bin/sh
@@ -673,7 +720,14 @@ for p in {quoted_apps}; do
 done
 
 if [ "$#" -gt 0 ]; then
-  tar -C / -chzf - "$@" 2>/dev/null || tar -C / -czf - "$@"
+  if command -v tar >/dev/null 2>&1; then
+    tar -C / -chzf - "$@" 2>/dev/null || tar -C / -czf - "$@"
+  elif command -v python3 >/dev/null 2>&1; then
+    (cd / && python3 -c '{_REMOTE_PY_TAR_SCRIPT}' "$@")
+  else
+    printf '%s\n' '遠端主機同時缺少 tar 與 python3，無法打包串流採集' >&2
+    exit 1
+  fi
 fi
 """
 
