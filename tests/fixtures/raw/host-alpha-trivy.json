@@ -1,5 +1,6 @@
 {
   "SchemaVersion": 2,
+  "ArtifactName": "host-alpha",
   "Results": [
     {
       "Target": "var/lib/dpkg/status",

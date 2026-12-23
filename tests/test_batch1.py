@@ -428,7 +428,7 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
             self._make_mock_bin(
                 bin_dir,
                 "trivy",
-                'out=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--output" ]; then out="$2"; shift 2; else shift; fi; done; printf "{\\"Results\\":[]}" > "$out"; exit 0',
+                'out=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--output" ]; then out="$2"; shift 2; else shift; fi; done; printf "{\\"SchemaVersion\\":2,\\"ArtifactName\\":\\"mock\\",\\"Results\\":[]}" > "$out"; exit 0',
             )
             self._make_mock_bin(bin_dir, "syft", 'echo "syft boom" >&2; exit 2')
             self._make_mock_bin(bin_dir, "grype", 'exit 0')
@@ -465,6 +465,427 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
 
             verified_b = report_gen.verify_target_engines(raw_b, "hostB")
             self.assertFalse(verified_b["scan_incomplete"])
+
+    def test_skipped_engine_status_marks_host_incomplete_in_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261223-120010")
+            raw_dir = os.path.join(rep_dir, "raw")
+            shutil.copytree(os.path.join(FIXTURES_DIR, "raw"), raw_dir)
+            shutil.copyfile(os.path.join(FIXTURES_DIR, "targets.json"), os.path.join(rep_dir, "targets.json"))
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            # host-alpha: syft failed -> grype & osv skipped
+            with open(os.path.join(raw_dir, "host-alpha-engines.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "trivy": {"status": "ok", "exit_code": 0, "reason": ""},
+                    "syft": {"status": "failed", "exit_code": 2, "reason": "exit_2"},
+                    "grype": {"status": "skipped", "exit_code": None, "reason": "syft_failed"},
+                    "osv": {"status": "skipped", "exit_code": None, "reason": "syft_failed"},
+                }, f)
+
+            # host-beta: only grype skipped, others ok, low non-fixable vulns
+            with open(os.path.join(raw_dir, "host-beta-engines.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "trivy": {"status": "ok", "exit_code": 0, "reason": ""},
+                    "syft": {"status": "ok", "exit_code": 0, "reason": ""},
+                    "grype": {"status": "skipped", "exit_code": None, "reason": "skipped_by_user"},
+                    "osv": {"status": "ok", "exit_code": 0, "reason": ""},
+                }, f)
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 2)
+            self.assertTrue(summary["target_engines"]["host-alpha"]["scan_incomplete"])
+            self.assertEqual(summary["target_engines"]["host-alpha"]["engines"]["grype"]["status"], "skipped")
+            self.assertTrue(summary["target_engines"]["host-beta"]["scan_incomplete"])
+            self.assertEqual(summary["target_engines"]["host-beta"]["engines"]["grype"]["status"], "skipped")
+
+            cards = {c["name"]: c for c in data["target_cards"]}
+            self.assertTrue(cards["host-alpha"]["scan_incomplete"])
+            self.assertIn("掃描不完整", cards["host-alpha"]["label"])
+            self.assertNotEqual(cards["host-alpha"]["label"], "正常")
+
+            self.assertTrue(cards["host-beta"]["scan_incomplete"])
+            self.assertEqual(cards["host-beta"]["level"], "incomplete")
+            self.assertIn("掃描不完整", cards["host-beta"]["label"])
+            self.assertNotEqual(cards["host-beta"]["label"], "正常")
+
+
+class TestBatch1EngineSchemaValidation(unittest.TestCase):
+    """Validate real zero-finding schemas and reject invalid/error schemas cleanly."""
+
+    def test_valid_zero_finding_outputs_for_all_four_engines(self):
+        # Trivy valid zero-finding variants
+        self.assertTrue(report_gen.validate_engine_output("trivy", {
+            "SchemaVersion": 2, "ArtifactName": "alpine:3.23", "Results": []
+        }))
+        self.assertTrue(report_gen.validate_engine_output("trivy", {
+            "SchemaVersion": 2, "ArtifactName": "alpine:3.23", "Results": None
+        }))
+        self.assertTrue(report_gen.validate_engine_output("trivy", {
+            "SchemaVersion": 2,
+            "ArtifactName": "alpine:3.23",
+            "Results": [{"Target": "alpine:3.23 (alpine 3.23)", "Class": "os-pkgs", "Type": "alpine", "Vulnerabilities": None}],
+        }))
+        # Grype valid zero-finding variants
+        self.assertTrue(report_gen.validate_engine_output("grype", {
+            "matches": [], "descriptor": {"name": "grype", "version": "0.100.0"}
+        }))
+        self.assertTrue(report_gen.validate_engine_output("grype", {
+            "matches": [], "source": {"type": "sbom", "target": "alpine323.cdx.json"}
+        }))
+        # OSV-Scanner real zero-finding output (verified on alpine323-osv.json)
+        self.assertTrue(report_gen.validate_engine_output("osv", {
+            "results": [], "experimental_config": {"licenses": {"summary": False}}
+        }))
+        self.assertTrue(report_gen.validate_engine_output("osv", {"results": None}))
+        # Syft CycloneDX zero-component / valid output
+        self.assertTrue(report_gen.validate_engine_output("syft", {
+            "bomFormat": "CycloneDX", "specVersion": "1.5", "components": []
+        }))
+
+        # End-to-end cmd_report with zero-finding valid outputs -> host is NOT incomplete and shows "正常"
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-001125")
+            raw_dir = os.path.join(rep_dir, "raw")
+            os.makedirs(raw_dir, exist_ok=True)
+            with open(os.path.join(rep_dir, "targets.json"), "w", encoding="utf-8") as f:
+                json.dump([{"name": "alpine323", "kind": "container-tar"}], f)
+            with open(os.path.join(raw_dir, "alpine323-runtime.json"), "w", encoding="utf-8") as f:
+                json.dump({"target_uid": "img-alpine323", "os_pretty": "Alpine Linux v3.23", "eol": False}, f)
+            with open(os.path.join(raw_dir, "alpine323-engines.json"), "w", encoding="utf-8") as f:
+                json.dump({e: {"status": "ok", "exit_code": 0, "reason": ""} for e in ("trivy", "syft", "grype", "osv")}, f)
+            with open(os.path.join(raw_dir, "alpine323-trivy.json"), "w", encoding="utf-8") as f:
+                json.dump({"SchemaVersion": 2, "ArtifactName": "alpine:3.23", "Results": [{"Target": "alpine:3.23", "Vulnerabilities": None}]}, f)
+            with open(os.path.join(raw_dir, "alpine323.cdx.json"), "w", encoding="utf-8") as f:
+                json.dump({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []}, f)
+            with open(os.path.join(raw_dir, "alpine323-grype.json"), "w", encoding="utf-8") as f:
+                json.dump({"matches": [], "descriptor": {"name": "grype"}}, f)
+            with open(os.path.join(raw_dir, "alpine323-osv.json"), "w", encoding="utf-8") as f:
+                json.dump({"results": [], "experimental_config": {}}, f)
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 0)
+            self.assertFalse(summary["target_engines"]["alpine323"]["scan_incomplete"])
+            for eng in ("trivy", "syft", "grype", "osv"):
+                self.assertEqual(summary["target_engines"]["alpine323"]["engines"][eng]["status"], "ok")
+            cards = {c["name"]: c for c in data["target_cards"]}
+            self.assertEqual(cards["alpine323"]["level"], "ok")
+            self.assertEqual(cards["alpine323"]["label"], "正常")
+
+    def test_invalid_schemas_and_types_mark_failed_without_crashing_report(self):
+        bad_payloads = [
+            {},
+            [],
+            "hello",
+            123,
+            True,
+            {"error": "boom"},
+        ]
+        for eng in ("trivy", "grype", "osv", "syft"):
+            for payload in bad_payloads:
+                self.assertFalse(report_gen.validate_engine_output(eng, payload), msg=f"{eng} should reject {payload!r}")
+
+        # Field-level type errors
+        self.assertFalse(report_gen.validate_engine_output("trivy", {"SchemaVersion": True, "ArtifactName": "x", "Results": []}))
+        self.assertFalse(report_gen.validate_engine_output("trivy", {"SchemaVersion": "2", "ArtifactName": "x", "Results": []}))
+        self.assertFalse(report_gen.validate_engine_output("trivy", {"SchemaVersion": 2, "ArtifactName": 123, "Results": []}))
+        self.assertFalse(report_gen.validate_engine_output("trivy", {"SchemaVersion": 2, "ArtifactName": "x", "Results": "bad"}))
+        self.assertFalse(report_gen.validate_engine_output("grype", {"matches": "not-a-list", "descriptor": {}}))
+        self.assertFalse(report_gen.validate_engine_output("grype", {"matches": []}))  # missing descriptor & source
+        self.assertFalse(report_gen.validate_engine_output("osv", {"results": [], "error": "failed"}))
+        self.assertFalse(report_gen.validate_engine_output("osv", {"results": "bad"}))
+        self.assertFalse(report_gen.validate_engine_output("syft", {"bomFormat": "SPDX", "specVersion": "1.5"}))
+        self.assertFalse(report_gen.validate_engine_output("syft", {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": "bad"}))
+
+        # Run cmd_report with invalid schemas on all 4 engines across targets -> must not crash & never show "正常"
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-001126")
+            raw_dir = os.path.join(rep_dir, "raw")
+            os.makedirs(raw_dir, exist_ok=True)
+            targets = [{"name": "h-empty"}, {"name": "h-err"}, {"name": "h-type"}, {"name": "h-str"}]
+            with open(os.path.join(rep_dir, "targets.json"), "w", encoding="utf-8") as f:
+                json.dump(targets, f)
+            samples = {
+                "h-empty": ({}, [], {"results": "bad"}, {}),
+                "h-err": ({"error": "trivy err"}, {"error": "syft err"}, {"results": [], "error": "osv err"}, {"matches": "not-a-list", "descriptor": {}}),
+                "h-type": ({"SchemaVersion": True, "ArtifactName": "x"}, {"bomFormat": "CycloneDX", "specVersion": 1.5}, {"results": 42}, {"matches": []}),
+                "h-str": ("hello", 123, True, "bad"),
+            }
+            for tname, (tv, sy, ov, gr) in samples.items():
+                with open(os.path.join(raw_dir, f"{tname}-runtime.json"), "w", encoding="utf-8") as f:
+                    json.dump({"target_uid": f"uid-{tname}", "os_pretty": "Ubuntu 24.04.1 LTS", "eol": False}, f)
+                with open(os.path.join(raw_dir, f"{tname}-engines.json"), "w", encoding="utf-8") as f:
+                    json.dump({e: {"status": "ok", "exit_code": 0, "reason": ""} for e in ("trivy", "syft", "grype", "osv")}, f)
+                with open(os.path.join(raw_dir, f"{tname}-trivy.json"), "w", encoding="utf-8") as f:
+                    json.dump(tv, f)
+                with open(os.path.join(raw_dir, f"{tname}.cdx.json"), "w", encoding="utf-8") as f:
+                    json.dump(sy, f)
+                with open(os.path.join(raw_dir, f"{tname}-osv.json"), "w", encoding="utf-8") as f:
+                    json.dump(ov, f)
+                with open(os.path.join(raw_dir, f"{tname}-grype.json"), "w", encoding="utf-8") as f:
+                    json.dump(gr, f)
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 4)
+            cards = {c["name"]: c for c in data["target_cards"]}
+            for tname in samples:
+                te = summary["target_engines"][tname]
+                self.assertTrue(te["scan_incomplete"])
+                for eng in ("trivy", "syft", "grype", "osv"):
+                    self.assertEqual(te["engines"][eng]["status"], "failed")
+                    self.assertEqual(te["engines"][eng]["reason"], "invalid_output_schema")
+                self.assertEqual(cards[tname]["level"], "incomplete")
+                self.assertNotEqual(cards[tname]["label"], "正常")
+                self.assertIn("掃描不完整", cards[tname]["label"])
+
+
+class TestBatch1DiffExceptionSplit(unittest.TestCase):
+    """Verify exception transition separation across build_per_host_diff, cmd_diff, and JS computeHostDiffs."""
+
+    def _write_host_scan(self, rep_dir: str, vulns: list):
+        raw_dir = os.path.join(rep_dir, "raw")
+        os.makedirs(raw_dir, exist_ok=True)
+        with open(os.path.join(rep_dir, "targets.json"), "w", encoding="utf-8") as f:
+            json.dump([{"name": "host-diff", "kind": "host-collected"}], f)
+        with open(os.path.join(raw_dir, "host-diff-runtime.json"), "w", encoding="utf-8") as f:
+            json.dump({"target_uid": "uid-host-diff", "os_pretty": "Ubuntu 24.04.1 LTS", "eol": False}, f)
+        with open(os.path.join(raw_dir, "host-diff-engines.json"), "w", encoding="utf-8") as f:
+            json.dump({e: {"status": "ok", "exit_code": 0, "reason": ""} for e in ("trivy", "syft", "grype", "osv")}, f)
+        with open(os.path.join(raw_dir, "host-diff-trivy.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "SchemaVersion": 2,
+                "ArtifactName": "host-diff",
+                "Results": [{"Target": "var/lib/dpkg/status", "Type": "ubuntu", "Vulnerabilities": vulns}],
+            }, f)
+        with open(os.path.join(raw_dir, "host-diff.cdx.json"), "w", encoding="utf-8") as f:
+            json.dump({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []}, f)
+        with open(os.path.join(raw_dir, "host-diff-grype.json"), "w", encoding="utf-8") as f:
+            json.dump({"descriptor": {"name": "grype"}, "matches": []}, f)
+        with open(os.path.join(raw_dir, "host-diff-osv.json"), "w", encoding="utf-8") as f:
+            json.dump({"results": []}, f)
+
+    def _run_js_diff_in_node(self, report_html: str, cur_summary: dict, prev_summary: dict) -> dict:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required to test frontend computeHostDiffs")
+        script_src = _extract_script_block(report_html)
+        marker = "async function getCurSummary()"
+        idx = script_src.find(marker)
+        self.assertGreater(idx, 0, "Could not locate computeHostDiffs boundary in report.html script")
+        # Keep helper definitions up to computeHostDiffs, plus renderDiffList, replacing DOM bindings with lightweight stubs
+        prelude = """
+const DATA = { generated_at: '', report_dir: '', tool_versions: {}, kpis: {}, target_cards: [], top_actions: [], blindspots: [], rows: [], rows_total: 0, engine_counts: {} };
+const _els = {};
+const _mkEl = () => ({ textContent: '', innerHTML: '', value: '', style: {}, disabled: false, classList: { add(){}, remove(){}, toggle(){} }, addEventListener(){}, appendChild(){}, querySelectorAll(){ return []; }, dataset: {} });
+const document = {
+  getElementById: (id) => (_els[id] || (_els[id] = _mkEl())),
+  querySelectorAll: () => [],
+};
+const window = { location: { protocol: 'http:' } };
+"""
+        # Cut out initial top-level DOM rendering before renderDiffList/computeHostDiffs by extracting functions directly
+        start_idx = script_src.find("function summaryHasEngines(")
+        self.assertGreater(start_idx, 0)
+        diff_funcs = script_src[start_idx:idx]
+        harness = prelude + "\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst diffBox = _mkEl();\n" + diff_funcs + f"""
+const curDoc = {json.dumps(cur_summary, ensure_ascii=False)};
+const prevDoc = {json.dumps(prev_summary, ensure_ascii=False)};
+const res = computeHostDiffs(curDoc, prevDoc, '');
+renderDiffList(res, 'EMPTY', false);
+console.log(JSON.stringify({{ diff: res, html: diffBox.innerHTML }}));
+"""
+        with tempfile.TemporaryDirectory() as js_tmp:
+            js_path = os.path.join(js_tmp, "test_diff.js")
+            with open(js_path, "w", encoding="utf-8") as f:
+                f.write(harness)
+            proc = subprocess.run([node_bin, js_path], capture_output=True, text=True, check=True)
+        return json.loads(proc.stdout)
+
+    def test_exception_transitions_and_legacy_fallback_across_backend_cmd_diff_and_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reports_root = os.path.join(tmp, "reports")
+            base_dir = os.path.join(reports_root, "20261222-100000")
+            cur_dir = os.path.join(reports_root, "20261223-100000")
+
+            def _v(cid, pkg, sev="HIGH", fixed="1.0-2"):
+                return {
+                    "VulnerabilityID": cid,
+                    "PkgName": pkg,
+                    "InstalledVersion": "1.0-1",
+                    "FixedVersion": fixed,
+                    "Severity": sev,
+                    "Title": f"Sample {cid}",
+                }
+
+            base_vulns = [
+                _v("CVE-2026-1001", "pkg-exp"),       # excepted on day 1 -> expires on day 2 (reentered)
+                _v("CVE-2026-1002", "pkg-bad-date"),  # excepted on day 1 -> invalid date on day 2 (reentered)
+                _v("CVE-2026-1003", "pkg-triage"),    # excepted on day 1 -> in_triage on day 2 (reentered)
+                _v("CVE-2026-1004", "pkg-newly-exc"), # active on day 1 -> excepted on day 2 (newly_excepted)
+                _v("CVE-2026-1005", "pkg-resolved"),  # active on day 1 -> gone on day 2 (resolved)
+                _v("CVE-2026-1006", "pkg-persisted"), # active on both days (persisted)
+            ]
+            cur_vulns = [
+                _v("CVE-2026-1001", "pkg-exp"),
+                _v("CVE-2026-1002", "pkg-bad-date"),
+                _v("CVE-2026-1003", "pkg-triage"),
+                _v("CVE-2026-1004", "pkg-newly-exc"),
+                _v("CVE-2026-1006", "pkg-persisted"),
+                _v("CVE-2026-1007", "pkg-added"),     # truly new on day 2 (added)
+            ]
+
+            self._write_host_scan(base_dir, base_vulns)
+            self._write_host_scan(cur_dir, cur_vulns)
+
+            exc_base = os.path.join(tmp, "exc_base.json")
+            with open(exc_base, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": [
+                    {"id": "CVE-2026-1001", "target": "*", "package": "pkg-exp", "reason": "temp waiver", "expires": "2026-12-22", "status": "risk_accepted"},
+                    {"id": "CVE-2026-1002", "target": "*", "package": "pkg-bad-date", "reason": "valid yesterday", "expires": "2026-12-31", "status": "risk_accepted"},
+                    {"id": "CVE-2026-1003", "target": "*", "package": "pkg-triage", "reason": "accepted yesterday", "expires": "", "status": "risk_accepted"},
+                ]}, f)
+
+            exc_cur = os.path.join(tmp, "exc_cur.json")
+            with open(exc_cur, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": [
+                    {"id": "CVE-2026-1001", "target": "*", "package": "pkg-exp", "reason": "temp waiver", "expires": "2026-12-22", "status": "risk_accepted"},
+                    {"id": "CVE-2026-1002", "target": "*", "package": "pkg-bad-date", "reason": "typo date today", "expires": "2026-02-30", "status": "risk_accepted"},
+                    {"id": "CVE-2026-1003", "target": "*", "package": "pkg-triage", "reason": "moved to triage", "expires": "", "status": "in_triage"},
+                    {"id": "CVE-2026-1004", "target": "*", "package": "pkg-newly-exc", "reason": "new waiver", "expires": "2027-01-31", "status": "risk_accepted"},
+                ]}, f)
+
+            report_gen.cmd_report(base_dir, exc_base, today_str="2026-12-22")
+            report_gen.cmd_report(cur_dir, exc_cur, prev_source=reports_root, today_str="2026-12-23")
+
+            base_sum_path = os.path.join(base_dir, "summary.json")
+            cur_sum_path = os.path.join(cur_dir, "summary.json")
+            with open(base_sum_path, encoding="utf-8") as f:
+                base_summary = json.load(f)
+            with open(cur_sum_path, encoding="utf-8") as f:
+                cur_summary = json.load(f)
+            with open(os.path.join(cur_dir, "report.html"), encoding="utf-8") as f:
+                cur_html = f.read()
+
+            # summary.json checks
+            self.assertEqual(base_summary["excepted_keys"], [
+                "host-diff|CVE-2026-1001|pkg-exp",
+                "host-diff|CVE-2026-1002|pkg-bad-date",
+                "host-diff|CVE-2026-1003|pkg-triage",
+            ])
+            self.assertEqual(cur_summary["excepted_keys"], ["host-diff|CVE-2026-1004|pkg-newly-exc"])
+            self.assertIn("host-diff|CVE-2026-1004|pkg-newly-exc", cur_summary["excepted_meta"])
+            self.assertEqual(
+                cur_summary["excepted_meta"]["host-diff|CVE-2026-1004|pkg-newly-exc"]["exception_reason"],
+                "new waiver",
+            )
+
+            # 1) Backend build_per_host_diff
+            diff_res = report_gen.build_per_host_diff(cur_summary, reports_root)
+            self.assertTrue(diff_res["has_exception_diff"])
+            hd = diff_res["matched"][0]
+            self.assertTrue(hd["has_exception_diff"])
+            self.assertEqual(hd["reentered_count"], 3)
+            self.assertEqual({x["id"] for x in hd["reentered_from_exception"]}, {"CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"})
+            self.assertEqual(hd["added_count"], 1)
+            self.assertEqual([x["id"] for x in hd["added_sample"]], ["CVE-2026-1007"])
+            self.assertEqual(hd["newly_excepted_count"], 1)
+            self.assertEqual([x["id"] for x in hd["newly_excepted"]], ["CVE-2026-1004"])
+            self.assertEqual(hd["resolved_count"], 1)
+            self.assertEqual([x["id"] for x in hd["resolved_sample"]], ["CVE-2026-1005"])
+            self.assertEqual(hd["persisted_count"], 1)
+
+            # Also verify embedded report.html Tab 5 data matches
+            rep_data = _extract_embedded_data(cur_html)
+            self.assertEqual(rep_data["host_diffs"][0]["reentered_count"], 3)
+            self.assertEqual(rep_data["host_diffs"][0]["newly_excepted_count"], 1)
+
+            # 2) cmd_diff HTML & CSV
+            diff_out = os.path.join(tmp, "diff_out")
+            report_gen.cmd_diff(base_sum_path, cur_sum_path, diff_out)
+            with open(os.path.join(diff_out, "diff.html"), encoding="utf-8") as f:
+                diff_html = f.read()
+            with open(os.path.join(diff_out, "diff.csv"), encoding="utf-8-sig") as f:
+                diff_csv = f.read()
+            self.assertIn("例外失效，重新列入", diff_html)
+            self.assertIn("已設例外", diff_html)
+            self.assertNotIn("缺少例外明細資料", diff_html)
+            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1001", diff_csv)
+            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1002", diff_csv)
+            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1003", diff_csv)
+            self.assertIn("NEWLY_EXCEPTED,host-diff,CVE-2026-1004", diff_csv)
+            self.assertIn("ADDED,host-diff,CVE-2026-1007", diff_csv)
+            self.assertIn("RESOLVED,host-diff,CVE-2026-1005", diff_csv)
+
+            # 3) Frontend JS computeHostDiffs & renderDiffList via Node
+            js_out = self._run_js_diff_in_node(cur_html, cur_summary, base_summary)
+            js_hd = js_out["diff"]["matched"][0]
+            self.assertTrue(js_out["diff"]["has_exception_diff"])
+            self.assertEqual(js_hd["reentered_count"], 3)
+            self.assertEqual({x["id"] for x in js_hd["reentered_from_exception"]}, {"CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"})
+            self.assertEqual(js_hd["added_count"], 1)
+            self.assertEqual([x["id"] for x in js_hd["added_sample"]], ["CVE-2026-1007"])
+            self.assertEqual(js_hd["newly_excepted_count"], 1)
+            self.assertEqual([x["id"] for x in js_hd["newly_excepted"]], ["CVE-2026-1004"])
+            self.assertEqual(js_hd["resolved_count"], 1)
+            self.assertEqual([x["id"] for x in js_hd["resolved_sample"]], ["CVE-2026-1005"])
+            self.assertIn("例外失效，重新列入", js_out["html"])
+            self.assertIn("已設例外", js_out["html"])
+            self.assertNotIn("缺少例外明細資料", js_out["html"])
+
+            # 4) Legacy baseline missing excepted_keys -> must NOT guess & must show explicit notice
+            legacy_base = dict(base_summary)
+            legacy_base.pop("excepted_keys", None)
+            legacy_base.pop("excepted_meta", None)
+            legacy_base_path = os.path.join(tmp, "legacy_base_summary.json")
+            with open(legacy_base_path, "w", encoding="utf-8") as f:
+                json.dump(legacy_base, f, ensure_ascii=False)
+
+            leg_backend = report_gen.build_per_host_diff(cur_summary, legacy_base_path)
+            self.assertFalse(leg_backend["has_exception_diff"])
+            leg_hd = leg_backend["matched"][0]
+            self.assertFalse(leg_hd["has_exception_diff"])
+            self.assertEqual(leg_hd["reentered_count"], 0)
+            self.assertEqual(leg_hd["newly_excepted_count"], 0)
+            self.assertEqual(leg_hd["reentered_from_exception"], [])
+            self.assertEqual(leg_hd["newly_excepted"], [])
+            # Without guessing, all 4 new active keys appear in added and both missing active keys in resolved
+            self.assertEqual(leg_hd["added_count"], 4)
+            self.assertEqual(leg_hd["resolved_count"], 2)
+
+            leg_diff_out = os.path.join(tmp, "leg_diff_out")
+            report_gen.cmd_diff(legacy_base_path, cur_sum_path, leg_diff_out)
+            with open(os.path.join(leg_diff_out, "diff.html"), encoding="utf-8") as f:
+                leg_diff_html = f.read()
+            expected_msg = "基準或本次報告缺少例外明細資料，無法區分例外新增或失效造成的變動。"
+            self.assertIn(expected_msg, leg_diff_html)
+
+            leg_js_out = self._run_js_diff_in_node(cur_html, cur_summary, legacy_base)
+            self.assertFalse(leg_js_out["diff"]["has_exception_diff"])
+            self.assertEqual(leg_js_out["diff"]["matched"][0]["reentered_count"], 0)
+            self.assertEqual(leg_js_out["diff"]["matched"][0]["newly_excepted_count"], 0)
+            self.assertIn(expected_msg, leg_js_out["html"])
 
 
 if __name__ == "__main__":

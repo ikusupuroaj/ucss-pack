@@ -355,6 +355,36 @@ ENGINE_DISPLAY_NAMES = {
 INCOMPLETE_ENGINE_STATUSES = {"failed", "skipped", "no_record"}
 
 
+def validate_engine_output(engine: str, data) -> bool:
+    """Validate minimal real-world JSON structure for each scanner engine (including zero-finding outputs)."""
+    if not isinstance(data, dict):
+        return False
+    if engine == "trivy":
+        return (
+            type(data.get("SchemaVersion")) is int
+            and isinstance(data.get("ArtifactName"), str)
+            and ("Results" not in data or data["Results"] is None or isinstance(data["Results"], list))
+        )
+    if engine == "grype":
+        return (
+            isinstance(data.get("matches"), list)
+            and (isinstance(data.get("descriptor"), dict) or isinstance(data.get("source"), dict))
+        )
+    if engine == "osv":
+        return (
+            "results" in data
+            and (data["results"] is None or isinstance(data["results"], list))
+            and "error" not in data
+        )
+    if engine == "syft":
+        return (
+            data.get("bomFormat") == "CycloneDX"
+            and isinstance(data.get("specVersion"), str)
+            and ("components" not in data or isinstance(data["components"], list))
+        )
+    return False
+
+
 def verify_target_engines(raw_dir: str, target_name: str) -> dict:
     """Verify per-engine execution records against actual output files in raw_dir."""
     eng_files = {
@@ -384,14 +414,19 @@ def verify_target_engines(raw_dir: str, target_name: str) -> dict:
                 if parsed is None:
                     st = "failed"
                     reason = "invalid_or_missing_output"
+                elif not validate_engine_output(eng, parsed):
+                    st = "failed"
+                    reason = "invalid_output_schema"
             engines[eng] = {"status": st, "exit_code": ec, "reason": reason}
         else:
             if os.path.exists(out_path):
                 parsed = load_json_safe(out_path)
-                if parsed is not None:
-                    engines[eng] = {"status": "ok", "exit_code": 0, "reason": ""}
-                else:
+                if parsed is None:
                     engines[eng] = {"status": "failed", "exit_code": None, "reason": "invalid_or_missing_output"}
+                elif not validate_engine_output(eng, parsed):
+                    engines[eng] = {"status": "failed", "exit_code": None, "reason": "invalid_output_schema"}
+                else:
+                    engines[eng] = {"status": "ok", "exit_code": 0, "reason": ""}
             else:
                 engines[eng] = {"status": "no_record", "exit_code": None, "reason": "no_engine_record"}
 
@@ -641,10 +676,12 @@ def parse_runtime(rt_path: str, fallback_name: str, kind: str, target_src: str =
 def extract_packages_from_sbom(sbom_path: str) -> dict:
     """Extract {pkg_name: version} map from Syft CycloneDX JSON for package diff."""
     d = load_json_safe(sbom_path)
-    if not isinstance(d, dict):
+    if not validate_engine_output("syft", d):
         return {}
     pkgs = {}
     for comp in d.get("components") or []:
+        if not isinstance(comp, dict):
+            continue
         ctype = comp.get("type") or ""
         if ctype in ("file", "operating-system"):
             continue
@@ -759,13 +796,20 @@ def _merge_finding(
 
 def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
     d = load_json_safe(path)
-    if not d:
+    if not validate_engine_output("trivy", d):
         return
     total = 0
     for res in d.get("Results") or []:
+        if not isinstance(res, dict):
+            continue
         res_target = str(res.get("Target") or "").strip()
         res_type = res.get("Type") or "os"
-        for v in res.get("Vulnerabilities") or []:
+        vulns = res.get("Vulnerabilities") or []
+        if not isinstance(vulns, list):
+            continue
+        for v in vulns:
+            if not isinstance(v, dict):
+                continue
             total += 1
             cid = norm_id(v.get("VulnerabilityID") or "")
             pkg = v.get("PkgName") or ""
@@ -798,12 +842,14 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
 
 def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
     d = load_json_safe(path)
-    if not d:
+    if not validate_engine_output("grype", d):
         return
     matches = d.get("matches") or []
     raw_totals[(target, "grype")] = len(matches)
     engine_counts["grype"] += len(matches)
     for m in matches:
+        if not isinstance(m, dict):
+            continue
         v = m.get("vulnerability") or {}
         a = m.get("artifact") or {}
         cid = norm_id(v.get("id") or "")
@@ -857,20 +903,32 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
 
 def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
     d = load_json_safe(path)
-    if not d:
+    if not validate_engine_output("osv", d):
         return
     total_groups = 0
     for res in d.get("results") or []:
+        if not isinstance(res, dict):
+            continue
         src_obj = res.get("source") or {}
         src_path = str(src_obj.get("path") or "").strip() if isinstance(src_obj, dict) else ""
-        for p in res.get("packages") or []:
+        pkgs_list = res.get("packages") or []
+        if not isinstance(pkgs_list, list):
+            continue
+        for p in pkgs_list:
+            if not isinstance(p, dict):
+                continue
             pm = p.get("package") or {}
             pkg = str(pm.get("name") or "").strip()
             ver = str(pm.get("version") or "").strip()
             pkg_eco = str(pm.get("ecosystem") or "").strip()
             eco = pkg_eco or "osv"
-            vulns_by_id = {v.get("id"): v for v in (p.get("vulnerabilities") or []) if v.get("id")}
-            for g in p.get("groups") or []:
+            vulns_by_id = {v.get("id"): v for v in (p.get("vulnerabilities") or []) if isinstance(v, dict) and v.get("id")}
+            groups_list = p.get("groups") or []
+            if not isinstance(groups_list, list):
+                continue
+            for g in groups_list:
+                if not isinstance(g, dict):
+                    continue
                 total_groups += 1
                 gids = g.get("ids") or []
                 aliases = g.get("aliases") or []
@@ -1041,26 +1099,45 @@ def _summarize_cp_stats(cp_keys, cp_meta_map: dict) -> dict:
     }
 
 
-def _compute_cp_diff_block(cur_map: dict, prev_map: dict) -> dict:
-    """Compute resolved/added/persisted counts, fixable vs unfixable breakdowns, and samples."""
+def _merge_meta_dicts(primary: dict, secondary: dict) -> dict:
+    merged = dict(secondary or {})
+    if primary:
+        merged.update(primary)
+    return merged
+
+
+def _compute_cp_diff_block(
+    cur_map: dict,
+    prev_map: dict,
+    cur_exc_map: dict = None,
+    prev_exc_map: dict = None,
+    has_exc_diff: bool = False,
+) -> dict:
+    """Compute resolved/added/persisted/exception-transition counts, fixable breakdowns, and samples."""
     cur_cp = set(cur_map.keys())
     prev_cp = set(prev_map.keys())
-    added_cp = sorted(
-        cur_cp - prev_cp,
-        key=lambda cp: (
-            0 if cur_map[cp].get("fixed") else 1,
-            -SEV_ORDER.get(cur_map[cp].get("severity", ""), 0),
+    cur_exc_map = cur_exc_map or {}
+    prev_exc_map = prev_exc_map or {}
+    cur_exc_cp = set(cur_exc_map.keys()) if has_exc_diff else set()
+    prev_exc_cp = set(prev_exc_map.keys()) if has_exc_diff else set()
+
+    def _sort_key(meta_src):
+        return lambda cp: (
+            0 if (meta_src.get(cp) or {}).get("fixed") else 1,
+            -SEV_ORDER.get((meta_src.get(cp) or {}).get("severity", ""), 0),
             cp,
-        ),
-    )
-    resolved_cp = sorted(
-        prev_cp - cur_cp,
-        key=lambda cp: (
-            0 if prev_map[cp].get("fixed") else 1,
-            -SEV_ORDER.get(prev_map[cp].get("severity", ""), 0),
-            cp,
-        ),
-    )
+        )
+
+    if has_exc_diff:
+        reentered_cp = sorted((cur_cp - prev_cp) & prev_exc_cp, key=_sort_key(cur_map))
+        newly_excepted_cp = sorted((prev_cp - cur_cp) & cur_exc_cp, key=_sort_key(cur_exc_map))
+        added_cp = sorted(cur_cp - prev_cp - prev_exc_cp, key=_sort_key(cur_map))
+        resolved_cp = sorted(prev_cp - cur_cp - cur_exc_cp, key=_sort_key(prev_map))
+    else:
+        reentered_cp = []
+        newly_excepted_cp = []
+        added_cp = sorted(cur_cp - prev_cp, key=_sort_key(cur_map))
+        resolved_cp = sorted(prev_cp - cur_cp, key=_sort_key(prev_map))
     persisted_cnt = len(cur_cp & prev_cp)
 
     has_fix_meta = (
@@ -1072,10 +1149,30 @@ def _compute_cp_diff_block(cur_map: dict, prev_map: dict) -> dict:
     prev_st = _summarize_cp_stats(prev_cp, prev_map)
     cur_st = _summarize_cp_stats(cur_cp, cur_map)
 
+    def _enrich_reentered(cp):
+        item = dict(cur_map[cp])
+        pex = prev_exc_map.get(cp) or {}
+        if not item.get("exception_reason") and pex.get("exception_reason"):
+            item["exception_reason"] = pex["exception_reason"]
+        if not item.get("exception_status") and pex.get("exception_status"):
+            item["exception_status"] = pex["exception_status"]
+        return item
+
+    def _enrich_newly_exc(cp):
+        item = dict(cur_exc_map.get(cp) or {})
+        pm = prev_map.get(cp) or {}
+        for fld in ("target", "id", "package", "pkg_key", "severity", "fixed", "fixed_version", "engines"):
+            if fld not in item and fld in pm:
+                item[fld] = pm[fld]
+        return item
+
     return {
+        "has_exception_diff": has_exc_diff,
         "resolved_count": res_st["total"],
         "added_count": add_st["total"],
         "persisted_count": persisted_cnt,
+        "reentered_count": len(reentered_cp),
+        "newly_excepted_count": len(newly_excepted_cp),
         "has_fix_meta": has_fix_meta,
         "resolved_fixable_count": res_st["fixable"],
         "resolved_unfixable_count": res_st["unfixable"],
@@ -1091,6 +1188,8 @@ def _compute_cp_diff_block(cur_map: dict, prev_map: dict) -> dict:
         "cur_high_fixable": cur_st["high_fixable"],
         "resolved_sample": [prev_map[cp] for cp in resolved_cp[:120]],
         "added_sample": [cur_map[cp] for cp in added_cp[:120]],
+        "reentered_from_exception": [_enrich_reentered(cp) for cp in reentered_cp[:120]],
+        "newly_excepted": [_enrich_newly_exc(cp) for cp in newly_excepted_cp[:120]],
     }
 
 
@@ -1100,7 +1199,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     Returns {"matched": [...], "unmatched_current": [...], "unmatched_base": [...]}.
     prev_source may be either a single previous summary.json path OR the reports root directory.
     """
-    empty_res = {"matched": [], "unmatched_current": [], "unmatched_base": []}
+    cur_has_exc = isinstance(cur_summary.get("excepted_keys"), list)
+    empty_res = {"matched": [], "unmatched_current": [], "unmatched_base": [], "has_exception_diff": cur_has_exc}
     if not prev_source or not os.path.exists(prev_source):
         return empty_res
     cur_dir_name = cur_summary.get("report_dir") or ""
@@ -1130,6 +1230,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
 
     cur_meta = cur_summary.get("key_meta") or {}
     cur_active = cur_summary.get("active_keys") or []
+    cur_excepted = cur_summary.get("excepted_keys") or []
+    cur_exc_meta = _merge_meta_dicts(cur_summary.get("excepted_meta"), cur_meta)
     cur_target_meta = cur_summary.get("target_meta") or {}
     cur_pkgs_all = cur_summary.get("packages") or {}
 
@@ -1173,9 +1275,15 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
 
         pmeta = matched_doc.get("key_meta") or {}
         prev_active = matched_doc.get("active_keys") or []
+        has_exc_diff = cur_has_exc and isinstance(matched_doc.get("excepted_keys"), list)
+        prev_excepted = matched_doc.get("excepted_keys") or []
+        prev_exc_meta = _merge_meta_dicts(matched_doc.get("excepted_meta"), pmeta)
+
         cur_map = _build_cp_map(cur_active, tname, cur_meta)
         prev_map = _build_cp_map(prev_active, matched_prev_name, pmeta)
-        overall_diff = _compute_cp_diff_block(cur_map, prev_map)
+        cur_exc_map = _build_cp_map(cur_excepted, tname, cur_exc_meta) if has_exc_diff else {}
+        prev_exc_map = _build_cp_map(prev_excepted, matched_prev_name, prev_exc_meta) if has_exc_diff else {}
+        overall_diff = _compute_cp_diff_block(cur_map, prev_map, cur_exc_map, prev_exc_map, has_exc_diff)
 
         # Package diff from Syft SBOM
         cpkgs = cur_pkgs_all.get(tname) or {}
@@ -1200,7 +1308,9 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             for eng in ("trivy", "grype", "osv"):
                 c_eng_map = _build_cp_map(cur_active, tname, cur_meta, eng)
                 p_eng_map = _build_cp_map(prev_active, matched_prev_name, pmeta, eng)
-                by_engine[eng] = _compute_cp_diff_block(c_eng_map, p_eng_map)
+                c_eng_exc = _build_cp_map(cur_excepted, tname, cur_exc_meta, eng) if has_exc_diff else {}
+                p_eng_exc = _build_cp_map(prev_excepted, matched_prev_name, prev_exc_meta, eng) if has_exc_diff else {}
+                by_engine[eng] = _compute_cp_diff_block(c_eng_map, p_eng_map, c_eng_exc, p_eng_exc, has_exc_diff)
 
         entry = {
             "target": tname,
@@ -1272,6 +1382,7 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         "matched": results,
         "unmatched_current": unmatched_current,
         "unmatched_base": unmatched_base,
+        "has_exception_diff": all(h["has_exception_diff"] for h in results) if results else cur_has_exc,
     }
 
 
@@ -1652,12 +1763,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     scan_mode = get_scan_mode()
 
     key_meta = {}
-    for r in active_rows:
+    excepted_meta = {}
+    for r in rows:
         pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"])
         km_key = f"{r['target']}|{r['id']}|{pkg_key}"
-        existing = key_meta.get(km_key)
+        target_dict = excepted_meta if r["excepted"] else key_meta
+        existing = target_dict.get(km_key)
         if existing is None:
-            key_meta[km_key] = {
+            entry = {
                 "target": r["target"],
                 "id": r["id"],
                 "package": r["package"],
@@ -1667,6 +1780,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "fixed_version": r["fixed_version"],
                 "engines": list(r["engines"]),
             }
+            if r["excepted"] or r.get("exception_reason"):
+                entry["exception_reason"] = r.get("exception_reason") or ""
+            if r["excepted"] or r.get("exception_status"):
+                entry["exception_status"] = r.get("exception_status") or ""
+            target_dict[km_key] = entry
         else:
             if SEV_ORDER.get(r["severity"], 0) > SEV_ORDER.get(existing["severity"], 0):
                 existing["severity"] = r["severity"]
@@ -1675,6 +1793,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 if r["fixed_version"]:
                     existing["fixed_version"] = pick_best_fixed(existing["fixed_version"], r["fixed_version"])
             existing["engines"] = sorted(set(existing["engines"]) | set(r["engines"]))
+            if not existing.get("exception_reason") and r.get("exception_reason"):
+                existing["exception_reason"] = r["exception_reason"]
+            if not existing.get("exception_status") and r.get("exception_status"):
+                existing["exception_status"] = r["exception_status"]
 
     summary = {
         "generated_at": now_tpe(),
@@ -1707,7 +1829,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "host_engine_counts": host_engine_counts,
         "target_engines": target_engines,
         "active_keys": sorted(key_meta.keys()),
+        "excepted_keys": sorted(excepted_meta.keys()),
         "key_meta": key_meta,
+        "excepted_meta": excepted_meta,
     }
     _atomic_write(
         os.path.join(report_dir, "summary.json"),
@@ -2555,9 +2679,14 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
   const diffs = isArr ? diffData : ((diffData && diffData.matched) || []);
   const unmatchedCur = isArr ? [] : ((diffData && diffData.unmatched_current) || []);
   const unmatchedBase = isArr ? [] : ((diffData && diffData.unmatched_base) || []);
-  const notice = engineFallback
+  const missingExcDiff = (!isArr && diffData && diffData.has_exception_diff === false)
+    || diffs.some(hd => hd && hd.has_exception_diff === false);
+  const notice = (engineFallback
     ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
-    : '';
+    : '')
+    + (missingExcDiff
+      ? '<div class="note-box" style="margin-bottom:12px;">基準或本次報告缺少例外明細資料，無法區分例外新增或失效造成的變動。</div>'
+      : '');
   const unmatchedHtml = renderUnmatchedCard(unmatchedCur, unmatchedBase);
   if (!diffs || !diffs.length) {
     diffBox.innerHTML = notice + unmatchedHtml + `<div class="small">${esc(emptyMsg)}</div>`;
@@ -2569,6 +2698,25 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
       ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td></tr>`),
       ...(hd.added_sample || []).map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td></tr>`),
     ].join('') || '<tr><td colspan="5">漏洞無變化。</td></tr>';
+
+    const reenteredList = hd.reentered_from_exception || [];
+    const reenteredCnt = hd.reentered_count || reenteredList.length || 0;
+    const reenteredHtml = reenteredCnt > 0 ? `
+      <h3>例外失效，重新列入（${reenteredCnt}）</h3>
+      <table><colgroup><col style="width:18%"><col style="width:20%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:12%"></colgroup>
+      <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th><th>原因／狀態</th></tr></thead>
+      <tbody>${reenteredList.map(x => {
+        const info = [x.exception_status, x.exception_reason].filter(Boolean).join('：') || '-';
+        return `<tr><td><span class="pill warn">例外失效，重新列入</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(info)}</td></tr>`;
+      }).join('')}</tbody></table>` : '';
+
+    const newlyExcList = hd.newly_excepted || [];
+    const newlyExcCnt = hd.newly_excepted_count || newlyExcList.length || 0;
+    const newlyExcHtml = newlyExcCnt > 0 ? `
+      <h3>已設例外（${newlyExcCnt}）</h3>
+      <table><colgroup><col style="width:14%"><col style="width:22%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:14%"></colgroup>
+      <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th><th>例外原因</th></tr></thead>
+      <tbody>${newlyExcList.map(x => `<tr><td><span class="pill exc">已設例外</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(x.exception_reason || '-')}</td></tr>`).join('')}</tbody></table>` : '';
 
     let pkgHtml = '';
     if (hd.pkg_diff_available) {
@@ -2589,6 +2737,10 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
       <span class="pill ${(hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0) ? 'crit' : 'eng'}">高危可修 ${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</span>
       <span class="pill exc">暫無修補 ${hd.resolved_unfixable_count > 0 ? `-${hd.resolved_unfixable_count} / ` : ''}+${hd.added_unfixable_count}</span>
     ` : '';
+    const excPills = [
+      reenteredCnt > 0 ? `<span class="pill warn">例外失效，重新列入 +${reenteredCnt}</span>` : '',
+      newlyExcCnt > 0 ? `<span class="pill exc">已設例外 ${newlyExcCnt}</span>` : '',
+    ].filter(Boolean).join('');
     const fixSummaryBanner = hasFix ? `
       <div class="diff-fix-summary">
         <span><strong>可修補變化：</strong>已解決 <strong>${hd.resolved_fixable_count}</strong>／新增 <strong>${hd.added_fixable_count}</strong>（高危可修 <strong>${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</strong>）</span>
@@ -2596,8 +2748,8 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
       </div>
     ` : '';
     const accLevel = hasFix
-      ? ((hd.added_fixable_count > 0 || (hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0)) ? 'warn' : 'ok')
-      : (hd.added_count > 0 ? 'warn' : 'ok');
+      ? ((hd.added_fixable_count > 0 || reenteredCnt > 0 || (hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0)) ? 'warn' : 'ok')
+      : ((hd.added_count > 0 || reenteredCnt > 0) ? 'warn' : 'ok');
 
     return `<details class="host-acc ${accLevel}" ${idx === 0 ? 'open' : ''}>
       <summary>
@@ -2607,6 +2759,7 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
           <span class="pill ok">-${hd.resolved_count}</span>
           <span class="pill crit">+${hd.added_count}</span>
           <span class="small">持續 ${hd.persisted_count}</span>
+          ${excPills}
           ${fixPills}
         </div>
       </summary>
@@ -2616,6 +2769,8 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
         <h3>漏洞變化（已解決 ${hd.resolved_count}｜新增 ${hd.added_count}｜持續 ${hd.persisted_count}）</h3>
         <table><colgroup><col style="width:12%"><col style="width:24%"><col style="width:36%"><col style="width:14%"><col style="width:14%"></colgroup>
         <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th></tr></thead><tbody>${cveRows}</tbody></table>
+        ${reenteredHtml}
+        ${newlyExcHtml}
         ${pkgHtml}
       </div>
     </details>`;
@@ -2676,7 +2831,16 @@ function summarizeJsCpStats(cpList, cpMap) {
 }
 
 function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
-  const emptyRes = { matched: [], unmatched_current: [], unmatched_base: [], engine_fallback: false };
+  const curHasExc = Boolean(curSummary && Array.isArray(curSummary.excepted_keys));
+  const prevHasExc = Boolean(prevDoc && Array.isArray(prevDoc.excepted_keys));
+  const hasExcDiff = curHasExc && prevHasExc;
+  const emptyRes = {
+    matched: [],
+    unmatched_current: [],
+    unmatched_base: [],
+    engine_fallback: false,
+    has_exception_diff: hasExcDiff,
+  };
   if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return emptyRes;
   const results = [];
   const unmatchedCurrent = [];
@@ -2690,6 +2854,10 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
   const prevPkgsAll = prevDoc.packages || {};
   const curActive = curSummary.active_keys || [];
   const prevActive = prevDoc.active_keys || [];
+  const curExcepted = hasExcDiff ? curSummary.excepted_keys : [];
+  const prevExcepted = hasExcDiff ? prevDoc.excepted_keys : [];
+  const curExcMeta = Object.assign({}, curMeta, curSummary.excepted_meta || {});
+  const prevExcMeta = Object.assign({}, prevMeta, prevDoc.excepted_meta || {});
   const prevTargets = prevDoc.targets || [];
   const hasPrevMeta = Object.keys(prevTargetMeta).length > 0;
   const eng = engineFilter || '';
@@ -2730,16 +2898,31 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
 
     const curMap = buildJsCpMap(curActive, tname, curMeta, eng, canFilterByEngine);
     const prevMap = buildJsCpMap(prevActive, matchedPrevName, prevMeta, eng, canFilterByEngine);
+    const curExcMap = hasExcDiff ? buildJsCpMap(curExcepted, tname, curExcMeta, eng, canFilterByEngine) : new Map();
+    const prevExcMap = hasExcDiff ? buildJsCpMap(prevExcepted, matchedPrevName, prevExcMeta, eng, canFilterByEngine) : new Map();
 
     const addedCp = [];
     const resolvedCp = [];
+    const reenteredCp = [];
+    const newlyExceptedCp = [];
     let persistedCnt = 0;
     for (const cp of curMap.keys()) {
-      if (prevMap.has(cp)) persistedCnt++;
-      else addedCp.push(cp);
+      if (prevMap.has(cp)) {
+        persistedCnt++;
+      } else if (hasExcDiff && prevExcMap.has(cp)) {
+        reenteredCp.push(cp);
+      } else {
+        addedCp.push(cp);
+      }
     }
     for (const cp of prevMap.keys()) {
-      if (!curMap.has(cp)) resolvedCp.push(cp);
+      if (!curMap.has(cp)) {
+        if (hasExcDiff && curExcMap.has(cp)) {
+          newlyExceptedCp.push(cp);
+        } else {
+          resolvedCp.push(cp);
+        }
+      }
     }
     const sortByImpact = map => (a, b) => {
       const ma = map.get(a) || {}, mb = map.get(b) || {};
@@ -2751,6 +2934,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     };
     addedCp.sort(sortByImpact(curMap));
     resolvedCp.sort(sortByImpact(prevMap));
+    reenteredCp.sort(sortByImpact(curMap));
+    newlyExceptedCp.sort(sortByImpact(curExcMap));
 
     const curVals = Array.from(curMap.values());
     const prevVals = Array.from(prevMap.values());
@@ -2760,6 +2945,22 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     const addSt = summarizeJsCpStats(addedCp, curMap);
     const prevSt = summarizeJsCpStats(Array.from(prevMap.keys()), prevMap);
     const curSt = summarizeJsCpStats(Array.from(curMap.keys()), curMap);
+
+    const enrichReentered = cp => {
+      const item = Object.assign({}, curMap.get(cp) || parseCvePkg(cp));
+      const pex = prevExcMap.get(cp) || {};
+      if (!item.exception_reason && pex.exception_reason) item.exception_reason = pex.exception_reason;
+      if (!item.exception_status && pex.exception_status) item.exception_status = pex.exception_status;
+      return item;
+    };
+    const enrichNewlyExc = cp => {
+      const item = Object.assign({}, curExcMap.get(cp) || parseCvePkg(cp));
+      const pm = prevMap.get(cp) || {};
+      for (const fld of ['target', 'id', 'package', 'pkg_key', 'severity', 'fixed', 'fixed_version', 'engines']) {
+        if (item[fld] === undefined && pm[fld] !== undefined) item[fld] = pm[fld];
+      }
+      return item;
+    };
 
     const cpkgs = curPkgsAll[tname] || {};
     const ppkgs = prevPkgsAll[matchedPrevName] || {};
@@ -2785,9 +2986,12 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       base_time: prevDoc.generated_at || '',
       prev_image_id: prevImg,
       cur_image_id: curImg,
+      has_exception_diff: hasExcDiff,
       resolved_count: resSt.total,
       added_count: addSt.total,
       persisted_count: persistedCnt,
+      reentered_count: reenteredCp.length,
+      newly_excepted_count: newlyExceptedCp.length,
       has_fix_meta: hasFixMeta,
       resolved_fixable_count: resSt.fixable,
       resolved_unfixable_count: resSt.unfixable,
@@ -2803,6 +3007,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       cur_high_fixable: curSt.high_fixable,
       resolved_sample: resolvedCp.slice(0, 120).map(cp => prevMap.get(cp) || parseCvePkg(cp)),
       added_sample: addedCp.slice(0, 120).map(cp => curMap.get(cp) || parseCvePkg(cp)),
+      reentered_from_exception: reenteredCp.slice(0, 120).map(enrichReentered),
+      newly_excepted: newlyExceptedCp.slice(0, 120).map(enrichNewlyExc),
       engine_fallback: engineFallback,
       pkg_diff_available: pkgDiffAvailable,
       pkg_upgraded: pkgUpgraded.slice(0, 120),
@@ -2860,6 +3066,7 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     unmatched_current: unmatchedCurrent,
     unmatched_base: unmatchedBase,
     engine_fallback: engineFallback,
+    has_exception_diff: hasExcDiff,
   };
 }
 
@@ -3058,40 +3265,112 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
         sys.exit(1)
     bs = set(b.get("active_keys") or [])
     ns = set(n.get("active_keys") or [])
-    added = sorted(ns - bs)
-    resolved = sorted(bs - ns)
+    has_exc_diff = isinstance(b.get("excepted_keys"), list) and isinstance(n.get("excepted_keys"), list)
+    if has_exc_diff:
+        be = set(b.get("excepted_keys") or [])
+        ne = set(n.get("excepted_keys") or [])
+        reentered = sorted((ns - bs) & be)
+        newly_excepted = sorted((bs - ns) & ne)
+        added = sorted(ns - bs - be)
+        resolved = sorted(bs - ns - ne)
+    else:
+        reentered = []
+        newly_excepted = []
+        added = sorted(ns - bs)
+        resolved = sorted(bs - ns)
     persisted = sorted(bs & ns)
+
+    b_key_meta = b.get("key_meta") or {}
+    n_key_meta = n.get("key_meta") or {}
+    b_exc_meta = _merge_meta_dicts(b.get("excepted_meta"), b_key_meta)
+    n_exc_meta = _merge_meta_dicts(n.get("excepted_meta"), n_key_meta)
+
+    def _lookup_meta(k: str, primary: dict, fallback: dict = None) -> dict:
+        m = dict((primary or {}).get(k) or {})
+        if fallback and k in fallback:
+            fb = fallback[k] or {}
+            for fld in ("target", "id", "package", "pkg_key", "severity", "fixed", "fixed_version", "exception_status", "exception_reason"):
+                if not m.get(fld) and fb.get(fld):
+                    m[fld] = fb[fld]
+        return m
 
     csv_path = os.path.join(out_dir, "diff.csv")
 
     def _write_diff_csv(f):
         w = csv.writer(f)
-        w.writerow(["Status", "Target", "CVE/ID", "Package", "Severity", "Fixed"])
-        for status, keys, src in (("ADDED", added, n), ("RESOLVED", resolved, b), ("PERSISTED", persisted, n)):
-            meta = src.get("key_meta") or {}
+        w.writerow(["Status", "Target", "CVE/ID", "Package", "Severity", "Fixed", "ExceptionStatus", "ExceptionReason"])
+        spec = (
+            ("ADDED", added, n_key_meta, None),
+            ("REENTERED_FROM_EXCEPTION", reentered, n_key_meta, b_exc_meta),
+            ("RESOLVED", resolved, b_key_meta, None),
+            ("NEWLY_EXCEPTED", newly_excepted, n_exc_meta, b_key_meta),
+            ("PERSISTED", persisted, n_key_meta, None),
+        )
+        for status, keys, primary, fallback in spec:
             for k in keys:
-                m = meta.get(k) or {}
+                m = _lookup_meta(k, primary, fallback)
                 w.writerow([
                     csv_safe(status), csv_safe(m.get("target", "")), csv_safe(m.get("id", "")),
                     csv_safe(m.get("package", "")), csv_safe(m.get("severity", "")),
                     "yes" if m.get("fixed") else "no",
+                    csv_safe(m.get("exception_status", "")), csv_safe(m.get("exception_reason", "")),
                 ])
 
     _atomic_write(csv_path, _write_diff_csv, encoding="utf-8-sig", newline="")
 
-    def rows_html(keys, src, label, color):
-        meta = src.get("key_meta") or {}
+    def rows_html(keys, primary, label, color, fallback=None, with_reason=False):
         if not keys:
             return ""
-        return "".join(
-            f"<tr><td><span style='color:{color};font-weight:600'>{label}</span></td><td>{html.escape(m.get('target',''))}</td><td style='font-family:monospace'>{html.escape(m.get('id',''))}</td><td style='font-family:monospace'>{html.escape(m.get('package',''))}</td><td>{html.escape(m.get('severity',''))}</td></tr>"
-            for k in keys[:300]
-            for m in [meta.get(k) or {}]
-        )
+        out = []
+        for k in keys[:300]:
+            m = _lookup_meta(k, primary, fallback)
+            extra = ""
+            if with_reason:
+                rsn = "：".join(x for x in (m.get("exception_status", ""), m.get("exception_reason", "")) if x) or "-"
+                extra = f"<td>{html.escape(rsn)}</td>"
+            out.append(
+                f"<tr><td><span class='pill' style='background:{color}'>{label}</span></td>"
+                f"<td>{html.escape(m.get('target',''))}</td>"
+                f"<td style='font-family:monospace'>{html.escape(m.get('id',''))}</td>"
+                f"<td style='font-family:monospace'>{html.escape(m.get('package',''))}</td>"
+                f"<td>{html.escape(m.get('severity',''))}</td>{extra}</tr>"
+            )
+        return "".join(out)
 
-    body_rows = rows_html(resolved, b, "已解決", "#0E8420") + rows_html(added, n, "新增", "#C7162B")
+    body_rows = rows_html(resolved, b_key_meta, "已解決", "#0E8420") + rows_html(added, n_key_meta, "新增", "#C7162B")
     if not body_rows:
         body_rows = "<tr><td colspan='5'>兩次掃描沒有新增或已解決項目。</td></tr>"
+
+    exc_notice = "" if has_exc_diff else (
+        "<div class='note-box'>基準或本次報告缺少例外明細資料，無法區分例外新增或失效造成的變動。</div>"
+    )
+    extra_kpis = ""
+    if reentered:
+        extra_kpis += f"<div class='kpi'><div class='val' style='color:#B07A00'>+{len(reentered)}</div><div>例外失效，重新列入</div></div>"
+    if newly_excepted:
+        extra_kpis += f"<div class='kpi'><div class='val' style='color:#666'>{len(newly_excepted)}</div><div>已設例外</div></div>"
+
+    reentered_section = ""
+    if reentered:
+        re_rows = rows_html(reentered, n_key_meta, "例外失效，重新列入", "#B07A00", fallback=b_exc_meta, with_reason=True)
+        reentered_section = (
+            f"<div class='card'><h2 style='margin-top:0;font-size:16px'>"
+            f"<span class='pill' style='background:#B07A00;margin-right:8px'>例外失效，重新列入</span>"
+            f"共 {len(reentered)} 筆</h2>"
+            f"<table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>原因／狀態</th></tr></thead>"
+            f"<tbody>{re_rows}</tbody></table></div>"
+        )
+
+    newly_exc_section = ""
+    if newly_excepted:
+        ne_rows = rows_html(newly_excepted, n_exc_meta, "已設例外", "#666", fallback=b_key_meta, with_reason=True)
+        newly_exc_section = (
+            f"<div class='card'><h2 style='margin-top:0;font-size:16px'>"
+            f"<span class='pill' style='background:#666;margin-right:8px'>已設例外</span>"
+            f"共 {len(newly_excepted)} 筆</h2>"
+            f"<table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>例外原因</th></tr></thead>"
+            f"<tbody>{ne_rows}</tbody></table></div>"
+        )
 
     html_path = os.path.join(out_dir, "diff.html")
     diff_html_doc = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>掃描差異報告</title>
@@ -3099,19 +3378,22 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
 header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px;margin:20px auto;padding:0 16px}}
 .card{{background:#fff;border:1px solid #DEDEDE;border-radius:8px;padding:16px;margin-bottom:16px}}
 .kpis{{display:flex;gap:14px;flex-wrap:wrap}} .kpi{{flex:1;min-width:160px;background:#F5F5F5;border:1px solid #DEDEDE;border-radius:6px;padding:12px}}
-.val{{font-size:26px;font-weight:700}} table{{width:100%;border-collapse:collapse;font-size:13px}} th,td{{padding:7px 8px;border-bottom:1px solid #EAEAEA;text-align:left}}</style></head>
+.val{{font-size:26px;font-weight:700}} table{{width:100%;border-collapse:collapse;font-size:13px}} th,td{{padding:7px 8px;border-bottom:1px solid #EAEAEA;text-align:left}}
+.pill{{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;color:#fff;font-weight:600;white-space:nowrap}}
+.note-box{{background:#FFF6E5;border-left:4px solid #B07A00;padding:9px 12px;font-size:13px;margin-bottom:14px;border-radius:4px}}</style></head>
 <body><header><h1 style="margin:0;font-size:19px">兩次掃描差異比較</h1>
 <div style="font-size:12px;opacity:.85">基準：{html.escape(str(b.get('report_dir')))} → 最新：{html.escape(str(n.get('report_dir')))}｜{now_tpe()}</div></header>
-<main><div class="card"><div class="kpis">
+<main>{exc_notice}<div class="card"><div class="kpis">
 <div class="kpi"><div class="val" style="color:#0E8420">-{len(resolved)}</div><div>已解決</div></div>
 <div class="kpi"><div class="val" style="color:#C7162B">+{len(added)}</div><div>新增</div></div>
 <div class="kpi"><div class="val" style="color:#5E2750">{len(persisted)}</div><div>持續存在</div></div>
+{extra_kpis}
 </div></div>
 <div class="card"><h2 style="margin-top:0;font-size:16px">差異明細（各顯示前 300 筆，完整內容請開 diff.csv）</h2>
 <table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead>
-<tbody>{body_rows}</tbody></table></div></main></body></html>"""
+<tbody>{body_rows}</tbody></table></div>{reentered_section}{newly_exc_section}</main></body></html>"""
     _atomic_write(html_path, lambda f: f.write(diff_html_doc))
-    print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} html={html_path} csv={csv_path}")
+    print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} reentered={len(reentered)} newly_excepted={len(newly_excepted)} html={html_path} csv={csv_path}")
 
 
 if __name__ == "__main__":
