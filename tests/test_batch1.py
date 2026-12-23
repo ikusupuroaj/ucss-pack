@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for Batch 1: P1-2 (engine status/failures), P1-3 (exception expiry/status/coverage)."""
+import csv
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 PACK_DIR = os.path.dirname(TESTS_DIR)
@@ -330,6 +332,118 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
             self.assertTrue(beta_eng["scan_incomplete"])
             self.assertEqual(beta_eng["engines"]["trivy"]["status"], "ok")
             self.assertEqual(beta_eng["engines"]["osv"]["status"], "no_record")
+
+    def test_legacy_without_engines_json_rejects_invalid_schema_output(self):
+        for idx, bad_payload in enumerate(({"error": "db missing"}, {}, [])):
+            with self.subTest(payload=bad_payload):
+                with tempfile.TemporaryDirectory() as tmp:
+                    rep_dir = os.path.join(tmp, f"20261223-12002{idx}")
+                    raw_dir = os.path.join(rep_dir, "raw")
+                    shutil.copytree(os.path.join(FIXTURES_DIR, "raw"), raw_dir)
+                    shutil.copyfile(os.path.join(FIXTURES_DIR, "targets.json"), os.path.join(rep_dir, "targets.json"))
+                    exc_path = os.path.join(tmp, "ignore.json")
+                    shutil.copyfile(os.path.join(FIXTURES_DIR, "exceptions.json"), exc_path)
+
+                    # Legacy report: no host-beta-engines.json, and host-beta-grype.json is valid JSON with wrong schema
+                    os.remove(os.path.join(raw_dir, "host-beta-engines.json"))
+                    with open(os.path.join(raw_dir, "host-beta-grype.json"), "w", encoding="utf-8") as f:
+                        json.dump(bad_payload, f)
+
+                    verified = report_gen.verify_target_engines(raw_dir, "host-beta")
+                    self.assertFalse(verified["has_record"])
+                    self.assertTrue(verified["scan_incomplete"])
+                    self.assertEqual(verified["engines"]["grype"]["status"], "failed")
+                    self.assertNotIn(verified["engines"]["grype"]["status"], ("ok", "no_record"))
+                    self.assertEqual(verified["engines"]["grype"]["reason"], "invalid_output_schema")
+
+                    report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+                    with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                        summary = json.load(f)
+                    with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                        data = _extract_embedded_data(f.read())
+
+                    beta_eng = summary["target_engines"]["host-beta"]
+                    self.assertTrue(beta_eng["scan_incomplete"])
+                    self.assertEqual(beta_eng["engines"]["grype"]["status"], "failed")
+
+                    cards = {c["name"]: c for c in data["target_cards"]}
+                    self.assertEqual(cards["host-beta"]["level"], "incomplete")
+                    self.assertNotEqual(cards["host-beta"]["label"], "正常")
+                    self.assertIn("掃描不完整", cards["host-beta"]["label"])
+
+    def test_mid_parse_exception_isolates_partial_results_and_completes_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261223-120004")
+            raw_dir = os.path.join(rep_dir, "raw")
+            shutil.copytree(os.path.join(FIXTURES_DIR, "raw"), raw_dir)
+            shutil.copyfile(os.path.join(FIXTURES_DIR, "targets.json"), os.path.join(rep_dir, "targets.json"))
+            exc_path = os.path.join(tmp, "ignore.json")
+            shutil.copyfile(os.path.join(FIXTURES_DIR, "exceptions.json"), exc_path)
+
+            # Put 2 matches into host-beta-grype.json: 1st succeeds into staging, 2nd triggers RuntimeError
+            with open(os.path.join(raw_dir, "host-beta-grype.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "descriptor": {"name": "grype", "version": "0.100.0"},
+                    "matches": [
+                        {
+                            "vulnerability": {"id": "CVE-2026-9991", "severity": "High", "description": "half parsed"},
+                            "artifact": {"name": "pkg-ghost-1", "version": "1.0", "type": "deb"},
+                        },
+                        {
+                            "vulnerability": {"id": "CVE-2026-9992", "severity": "Critical", "description": "boom"},
+                            "artifact": {"name": "pkg-ghost-2", "version": "2.0", "type": "deb"},
+                        },
+                    ],
+                }, f)
+
+            orig_merge = report_gen._merge_finding
+
+            def _boom_on_second(findings_dict, **kwargs):
+                if kwargs.get("cid") == "CVE-2026-9992":
+                    raise RuntimeError("simulated mid-parse crash")
+                return orig_merge(findings_dict, **kwargs)
+
+            with mock.patch.object(report_gen, "_merge_finding", side_effect=_boom_on_second):
+                report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig") as f:
+                csv_rows = list(csv.DictReader(f))
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            beta_eng = summary["target_engines"]["host-beta"]
+            self.assertTrue(beta_eng["scan_incomplete"])
+            self.assertEqual(beta_eng["engines"]["grype"]["status"], "failed")
+            self.assertIn("parse_error", beta_eng["engines"]["grype"]["reason"])
+            self.assertEqual(beta_eng["engines"]["grype"]["reason"], "parse_error: RuntimeError")
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 1)
+
+            cards = {c["name"]: c for c in data["target_cards"]}
+            self.assertEqual(cards["host-beta"]["level"], "incomplete")
+            self.assertNotEqual(cards["host-beta"]["label"], "正常")
+            self.assertIn("掃描不完整", cards["host-beta"]["label"])
+
+            # Verify partial 1st match (CVE-2026-9991) and raw_totals/engine_counts did NOT leak
+            csv_cves = {(r["Target"], r["CVE/ID"]) for r in csv_rows}
+            self.assertIn(("host-beta", "CVE-2026-0010"), csv_cves)
+            self.assertNotIn(("host-beta", "CVE-2026-9991"), csv_cves)
+            self.assertNotIn(("host-beta", "CVE-2026-9992"), csv_cves)
+
+            all_keys = set(summary["active_keys"]) | set(summary["key_meta"].keys())
+            self.assertFalse(any("CVE-2026-9991" in k or "CVE-2026-9992" in k for k in all_keys))
+
+            beta_grype = summary["host_engine_counts"]["host-beta"]["grype"]
+            self.assertEqual(beta_grype["status"], "failed")
+            self.assertEqual(beta_grype["raw_total"], 0)
+            self.assertEqual(beta_grype["total"], 0)
+
+            # host-alpha had 1 grype finding (CVE-2026-0001); host-beta's 2 matches must not be counted
+            self.assertEqual(summary["engine_counts"].get("grype", 0), 1)
+            self.assertEqual(summary["engine_breakdown"]["grype"]["raw_total"], 1)
+            self.assertEqual(summary["engine_breakdown"]["grype"]["total"], 1)
+            self.assertEqual(summary["engine_breakdown"]["grype"]["status_counts"].get("failed"), 1)
 
     def _make_mock_bin(self, bin_dir: str, name: str, script_body: str):
         os.makedirs(bin_dir, exist_ok=True)
@@ -826,17 +940,28 @@ console.log(JSON.stringify({{ diff: res, html: diffBox.innerHTML }}));
             report_gen.cmd_diff(base_sum_path, cur_sum_path, diff_out)
             with open(os.path.join(diff_out, "diff.html"), encoding="utf-8") as f:
                 diff_html = f.read()
-            with open(os.path.join(diff_out, "diff.csv"), encoding="utf-8-sig") as f:
-                diff_csv = f.read()
             self.assertIn("例外失效，重新列入", diff_html)
             self.assertIn("已設例外", diff_html)
             self.assertNotIn("缺少例外明細資料", diff_html)
-            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1001", diff_csv)
-            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1002", diff_csv)
-            self.assertIn("REENTERED_FROM_EXCEPTION,host-diff,CVE-2026-1003", diff_csv)
-            self.assertIn("NEWLY_EXCEPTED,host-diff,CVE-2026-1004", diff_csv)
-            self.assertIn("ADDED,host-diff,CVE-2026-1007", diff_csv)
-            self.assertIn("RESOLVED,host-diff,CVE-2026-1005", diff_csv)
+            with open(os.path.join(diff_out, "diff.csv"), encoding="utf-8-sig", newline="") as f:
+                diff_rows = list(csv.DictReader(f))
+            by_status = {}
+            for row in diff_rows:
+                by_status.setdefault(row["Status"], []).append(row)
+
+            self.assertEqual(len(by_status.get("ADDED", [])), 1)
+            self.assertEqual([r["CVE/ID"] for r in by_status["ADDED"]], ["CVE-2026-1007"])
+            self.assertEqual(len(by_status.get("RESOLVED", [])), 1)
+            self.assertEqual([r["CVE/ID"] for r in by_status["RESOLVED"]], ["CVE-2026-1005"])
+            self.assertEqual(len(by_status.get("REENTERED_FROM_EXCEPTION", [])), 3)
+            self.assertEqual(
+                {r["CVE/ID"] for r in by_status["REENTERED_FROM_EXCEPTION"]},
+                {"CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"},
+            )
+            self.assertEqual(len(by_status.get("NEWLY_EXCEPTED", [])), 1)
+            self.assertEqual([r["CVE/ID"] for r in by_status["NEWLY_EXCEPTED"]], ["CVE-2026-1004"])
+            self.assertEqual(len(by_status.get("PERSISTED", [])), 1)
+            self.assertEqual([r["CVE/ID"] for r in by_status["PERSISTED"]], ["CVE-2026-1006"])
 
             # 3) Frontend JS computeHostDiffs & renderDiffList via Node
             js_out = self._run_js_diff_in_node(cur_html, cur_summary, base_summary)

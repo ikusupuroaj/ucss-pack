@@ -719,44 +719,27 @@ def _is_temp_sbom_path(path: str) -> bool:
     return ("/raw/" in low or low.startswith("raw/")) and low.endswith(".cdx.json")
 
 
-def _merge_finding(
-    findings: dict,
-    *,
-    target: str,
-    cid: str,
-    pkg: str,
-    ver: str,
-    fixed_ver: str,
-    is_fixed: bool,
-    sev: str,
-    eco: str,
-    engine: str,
-    title: str,
-    source_path: str = "",
-    epss: float = 0.0,
-    risk: float = 0.0,
-):
-    """Merge a scanner finding into findings keyed by (target, cid, pkg_key, ver)."""
-    fv = _clean_fixed_display(fixed_ver, ver)
-    if fv and not is_valid_fixed(fv, ver):
-        fv = ""
-        is_fixed = False
-    elif not fv and not is_fixed:
-        is_fixed = False
-
-    pkg_clean = (pkg or "").strip()
-    pkg_key = normalize_pkg_key(pkg_clean, eco)
-    key = (target, cid, pkg_key, ver)
+def _merge_finding_record(findings: dict, key: tuple, src: dict):
+    """Merge a normalized finding record dict into findings keyed by (target, cid, pkg_key, ver)."""
     rec = findings.get(key)
+    pkg_clean = src["package"]
+    ver = src["version"]
+    fv = src["fixed_version"]
+    is_fixed = bool(src["fixed"])
+    sev = src["severity"]
+    epss = src["epss"]
+    risk = src["risk"]
+    title = src["title"]
+
     if rec is None:
         rec = {
-            "target": target,
-            "id": cid,
+            "target": src["target"],
+            "id": src["id"],
             "package": pkg_clean,
-            "pkg_key": pkg_key,
+            "pkg_key": src["pkg_key"],
             "version": ver,
             "fixed_version": fv,
-            "fixed": bool(is_fixed),
+            "fixed": is_fixed,
             "severity": sev,
             "epss": epss,
             "risk": risk,
@@ -786,12 +769,65 @@ def _merge_finding(
             rec["fixed_version"] = ""
             rec["fixed"] = False
 
-    rec["engines"].add(engine)
-    if eco:
-        rec["ecos"].add(eco)
+    rec["engines"].update(src.get("engines") or ())
+    rec["ecos"].update(src.get("ecos") or ())
+    for sp in src.get("source_paths") or ():
+        if sp and not _is_temp_sbom_path(sp) and sp not in rec["source_paths"]:
+            rec["source_paths"].append(sp)
+
+
+def _merge_staged_findings(findings: dict, local_findings: dict):
+    """Commit all staged findings from a single engine run into the global findings dict."""
+    for key, rec in local_findings.items():
+        _merge_finding_record(findings, key, rec)
+
+
+def _merge_finding(
+    findings: dict,
+    *,
+    target: str,
+    cid: str,
+    pkg: str,
+    ver: str,
+    fixed_ver: str,
+    is_fixed: bool,
+    sev: str,
+    eco: str,
+    engine: str,
+    title: str,
+    source_path: str = "",
+    epss: float = 0.0,
+    risk: float = 0.0,
+):
+    """Merge a scanner finding into findings keyed by (target, cid, pkg_key, ver)."""
+    fv = _clean_fixed_display(fixed_ver, ver)
+    if fv and not is_valid_fixed(fv, ver):
+        fv = ""
+        is_fixed = False
+    elif not fv and not is_fixed:
+        is_fixed = False
+
+    pkg_clean = (pkg or "").strip()
+    pkg_key = normalize_pkg_key(pkg_clean, eco)
+    key = (target, cid, pkg_key, ver)
     sp = (source_path or "").strip()
-    if sp and not _is_temp_sbom_path(sp) and sp not in rec["source_paths"]:
-        rec["source_paths"].append(sp)
+    src = {
+        "target": target,
+        "id": cid,
+        "package": pkg_clean,
+        "pkg_key": pkg_key,
+        "version": ver,
+        "fixed_version": fv,
+        "fixed": bool(is_fixed),
+        "severity": sev,
+        "epss": epss,
+        "risk": risk,
+        "ecos": {eco} if eco else set(),
+        "engines": {engine} if engine else set(),
+        "title": title,
+        "source_paths": [sp] if (sp and not _is_temp_sbom_path(sp)) else [],
+    }
+    _merge_finding_record(findings, key, src)
 
 
 def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
@@ -1451,9 +1487,33 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         runtimes[name]["kind"] = kind
         target_engines[name] = verify_target_engines(raw_dir, name)
         packages_by_target[name] = extract_packages_from_sbom(os.path.join(raw_dir, f"{name}.cdx.json"))
-        parse_trivy(os.path.join(raw_dir, f"{name}-trivy.json"), name, findings, engine_counts, raw_totals)
-        parse_grype(os.path.join(raw_dir, f"{name}-grype.json"), name, findings, engine_counts, raw_totals)
-        parse_osv(os.path.join(raw_dir, f"{name}-osv.json"), name, findings, engine_counts, raw_totals)
+        for eng, parser_fn, raw_path in (
+            ("trivy", parse_trivy, os.path.join(raw_dir, f"{name}-trivy.json")),
+            ("grype", parse_grype, os.path.join(raw_dir, f"{name}-grype.json")),
+            ("osv", parse_osv, os.path.join(raw_dir, f"{name}-osv.json")),
+        ):
+            local_findings = {}
+            local_ec = Counter()
+            local_rt = {}
+            try:
+                parser_fn(raw_path, name, local_findings, local_ec, local_rt)
+            except Exception as exc:
+                te = target_engines[name]
+                prev_ec = (te["engines"].get(eng) or {}).get("exit_code")
+                te["engines"][eng] = {
+                    "status": "failed",
+                    "exit_code": prev_ec,
+                    "reason": f"parse_error: {type(exc).__name__}",
+                }
+                te["incomplete_engines"] = [
+                    e for e in ("trivy", "syft", "grype", "osv")
+                    if te["engines"].get(e, {}).get("status") in INCOMPLETE_ENGINE_STATUSES
+                ]
+                te["scan_incomplete"] = True
+            else:
+                _merge_staged_findings(findings, local_findings)
+                engine_counts.update(local_ec)
+                raw_totals.update(local_rt)
 
     rows = []
     exc_hit_count = 0
