@@ -27,7 +27,9 @@
       --font-main: 'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang TC', 'Microsoft JhengHei', 'Helvetica Neue', Arial, sans-serif;
       --font-mono: 'Ubuntu Mono', 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', 'Courier New', monospace;
 
-      --topbar-h: 52px;
+      --topbar-h: 56px;
+      --sidebar-w: 256px;
+      --sidebar-rail-w: 64px;
       --footer-h: 56px;
     }
 
@@ -40,7 +42,6 @@
       font-size: 15px;
       -webkit-font-smoothing: antialiased;
       padding-top: var(--topbar-h);
-      padding-bottom: calc(var(--footer-h) + 16px);
     }
 
     code, .mono { font-family: var(--font-mono); }
@@ -66,39 +67,52 @@
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
-      padding: 0 1.25rem;
+      padding: 0 1rem;
     }
-    .topbar-brand {
+    .topbar-left {
       display: flex;
       align-items: center;
-      gap: 0.55rem;
+      gap: 0.75rem;
       min-width: 0;
     }
-    .topbar-brand h1 {
-      font-size: 1rem;
+    .hamburger-btn {
+      width: 38px;
+      height: 38px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: transparent;
+      color: #FFFFFF;
+      border-radius: 3px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background 0.15s ease;
+    }
+    .hamburger-btn:hover { background: rgba(255,255,255,0.12); }
+    .hamburger-btn:focus-visible {
+      outline: 2px solid var(--canonical-orange);
+      outline-offset: 2px;
+    }
+    .topbar-left h1 {
+      font-size: 1.05rem;
       font-weight: 500;
       color: #FFFFFF;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .topbar-tag {
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      font-weight: 700;
-      padding: 0.12rem 0.45rem;
-      border-radius: 3px;
-      background: var(--canonical-aubergine);
-      color: #FFFFFF;
-      border: 1px solid rgba(255,255,255,0.22);
-      white-space: nowrap;
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-shrink: 0;
     }
     .topbar-progress-wrap {
       display: flex;
       align-items: center;
-      gap: 0.65rem;
-      flex: 1;
-      max-width: 300px;
+      gap: 0.6rem;
+      min-width: 190px;
     }
     .progress-track {
       flex: 1;
@@ -106,7 +120,7 @@
       background: rgba(255,255,255,0.18);
       border-radius: 999px;
       overflow: hidden;
-      min-width: 80px;
+      min-width: 90px;
     }
     .progress-fill {
       height: 100%;
@@ -129,7 +143,7 @@
     .top-btn {
       display: inline-flex;
       align-items: center;
-      padding: 0.32rem 0.72rem;
+      padding: 0.34rem 0.75rem;
       font-family: var(--font-main);
       font-size: 0.82rem;
       font-weight: 500;
@@ -151,87 +165,121 @@
       border-color: var(--canonical-orange-hover);
     }
 
-    /* Step Strip */
-    .step-nav-bar {
-      background: var(--canonical-bg-white);
-      border-bottom: 1px solid var(--canonical-border);
-      padding: 0.45rem 1rem;
+    /* Two-Column App Layout */
+    .layout {
+      display: flex;
+      min-height: calc(100vh - var(--topbar-h));
     }
-    .step-nav-inner {
-      max-width: 960px;
-      margin: 0 auto;
+
+    /* Left Collapsible Sidebar (YouTube Style) */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: var(--canonical-bg-white);
+      border-right: 1px solid var(--canonical-border);
+      position: sticky;
+      top: var(--topbar-h);
+      height: calc(100vh - var(--topbar-h));
+      overflow-y: auto;
+      overflow-x: hidden;
+      transition: width 0.16s ease;
+    }
+    body.sidebar-collapsed .sidebar {
+      width: var(--sidebar-rail-w);
+    }
+    .step-nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      padding: 0.65rem 0.5rem 5rem;
+    }
+    .step-nav-item {
+      width: 100%;
       display: flex;
       align-items: center;
-      justify-content: center;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
-    .step-dots {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.32rem;
-      flex-wrap: wrap;
-    }
-    .step-dot {
-      width: 29px;
-      height: 29px;
-      padding: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 4px;
-      border: 1px solid var(--canonical-border);
-      background: var(--canonical-bg-white);
-      color: var(--canonical-text-muted);
-      font-family: var(--font-mono);
-      font-size: 0.8rem;
-      font-weight: 700;
+      gap: 0.65rem;
+      padding: 0.55rem 0.65rem;
+      border: none;
+      border-left: 3px solid transparent;
+      border-radius: 3px;
+      background: transparent;
+      color: var(--canonical-text);
+      font-family: var(--font-main);
+      font-size: 0.84rem;
+      font-weight: 500;
+      text-align: left;
       cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     }
-    .step-dot:hover {
-      border-color: var(--canonical-black);
+    .step-nav-item:hover {
       background: var(--canonical-bg-paper);
       color: var(--canonical-black);
     }
-    .step-dot.visited {
-      background: #F6F0F4;
+    .step-nav-item:hover .step-num {
+      border-color: var(--canonical-black);
+      color: var(--canonical-black);
+    }
+    .step-num {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      border: 1.5px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text-muted);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .step-title {
+      min-width: 0;
+      line-height: 1.32;
+    }
+    .step-nav-item.visited .step-num {
       border-color: var(--canonical-success);
+      background: #E7F7E9;
       color: #0E8420;
     }
-    .step-dot.active {
+    .step-nav-item.active {
+      background: #FFF3EE;
+      border-left-color: var(--canonical-orange);
+      color: var(--canonical-orange);
+      font-weight: 700;
+    }
+    .step-nav-item.active .step-num {
       background: var(--canonical-orange);
       border-color: var(--canonical-orange);
       color: #FFFFFF;
     }
-    .step-dot:focus-visible,
-    .step-jump-select:focus-visible {
+    .step-nav-item:focus-visible {
       outline: 2px solid var(--canonical-orange);
-      outline-offset: 2px;
+      outline-offset: -2px;
     }
-    .step-jump-select {
-      height: 29px;
-      padding: 0 0.55rem;
-      border-radius: 4px;
-      border: 1px solid var(--canonical-border);
-      background: var(--canonical-bg-white);
-      color: var(--canonical-text);
-      font-family: var(--font-main);
-      font-size: 0.82rem;
-      font-weight: 500;
-      cursor: pointer;
-      max-width: 100%;
+    body.sidebar-collapsed .step-nav-list {
+      padding: 0.65rem 0.25rem 5rem;
     }
-    .step-jump-select:hover {
-      border-color: var(--canonical-black);
+    body.sidebar-collapsed .step-nav-item {
+      justify-content: center;
+      padding: 0.55rem 0;
+      gap: 0;
+    }
+    body.sidebar-collapsed .step-title {
+      display: none;
     }
 
-    /* Main Layout */
-    .guide-main {
+    /* Main Content Area */
+    .main {
+      flex: 1;
+      min-width: 0;
+      padding: 24px 28px 96px;
+    }
+    .guide-content {
       max-width: 960px;
-      margin: 1rem auto 0;
-      padding: 0 1.25rem;
+      margin: 0 auto;
     }
     .step-page { display: none; }
     .step-page.active { display: block; }
@@ -483,14 +531,20 @@
     /* Footer */
     .guide-footer {
       position: fixed;
-      bottom: 0; left: 0; right: 0;
+      bottom: 0;
+      left: var(--sidebar-w);
+      right: 0;
       height: var(--footer-h);
       background: var(--canonical-bg-white);
       border-top: 1px solid var(--canonical-border);
-      z-index: 100;
+      z-index: 90;
       display: flex;
       align-items: center;
-      padding: 0 1.25rem;
+      padding: 0 28px;
+      transition: left 0.16s ease;
+    }
+    body.sidebar-collapsed .guide-footer {
+      left: var(--sidebar-rail-w);
     }
     .guide-footer-inner {
       max-width: 960px;
@@ -583,37 +637,48 @@
     @media (max-width: 780px) {
       .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
       .topbar-progress-wrap, .footer-hint { display: none; }
+      .main { padding: 18px 16px 96px; }
+      .guide-footer,
+      body.sidebar-collapsed .guide-footer {
+        left: 0;
+        padding: 0 16px;
+      }
     }
   </style>
 </head>
 <body>
   <header class="guide-topbar">
-    <div class="topbar-brand">
-      <h1>ucss-pack 新手使用教學</h1>
-      <span class="topbar-tag">11 步精簡版</span>
+    <div class="topbar-left">
+      <button id="sidebarToggleBtn" class="hamburger-btn" type="button" title="展開或收合左側步驟欄" aria-label="展開或收合左側步驟欄" aria-expanded="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </button>
+      <h1>ucss-pack 使用教學</h1>
     </div>
 
-    <div class="topbar-progress-wrap" aria-label="學習進度">
-      <div class="progress-track">
-        <div id="progressFill" class="progress-fill"></div>
+    <div class="topbar-right">
+      <div class="topbar-progress-wrap" aria-label="學習進度">
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+        <span id="progressText" class="progress-text">步驟 1 / 11</span>
       </div>
-      <span id="progressText" class="progress-text">步驟 1 / 11</span>
-    </div>
 
-    <div class="topbar-actions">
-      <button id="restartBtn" class="top-btn" type="button">從頭開始</button>
-      <a class="top-btn top-btn--primary" href="/">回主控台</a>
+      <div class="topbar-actions">
+        <button id="restartBtn" class="top-btn" type="button">從頭開始</button>
+        <button id="closeGuideTopBtn" class="top-btn top-btn--primary" type="button">關閉教學</button>
+      </div>
     </div>
   </header>
 
-  <nav class="step-nav-bar" aria-label="教學章節導覽">
-    <div class="step-nav-inner">
-      <div id="stepNavList" class="step-dots" aria-label="步驟數字導覽"></div>
-      <select id="stepJumpSelect" class="step-jump-select" aria-label="快速跳轉步驟"></select>
-    </div>
-  </nav>
+  <div class="layout">
+    <aside class="sidebar" id="guideSidebar" aria-label="教學章節導覽">
+      <nav id="stepNavList" class="step-nav-list" aria-label="步驟清單"></nav>
+    </aside>
 
-  <main class="guide-main">
+    <main class="main">
+      <div class="guide-content">
 
     <!-- 步驟 1 -->
     <section class="step-page" data-step="1">
@@ -935,7 +1000,9 @@
       </details>
     </section>
 
-  </main>
+      </div>
+    </main>
+  </div>
 
   <footer class="guide-footer">
     <div class="guide-footer-inner">
@@ -943,7 +1010,7 @@
       <span class="footer-hint">支援鍵盤 ← / → 翻頁・點圖可放大</span>
       <div style="display:flex;gap:0.5rem;align-items:center;">
         <button id="nextBtn" class="p-button p-button--positive" type="button">下一步 →</button>
-        <a id="finishLink" class="p-button p-button--positive" href="/" style="display:none;">完成教學・回主控台</a>
+        <button id="finishCloseBtn" class="p-button p-button--positive" type="button" style="display:none;">關閉教學</button>
       </div>
     </div>
   </footer>
@@ -963,15 +1030,17 @@
   <script>
     (function () {
       const STORAGE_KEY = 'ucss_guide_step';
+      const SIDEBAR_KEY = 'ucss_guide_sidebar';
       const pages = Array.from(document.querySelectorAll('.step-page'));
       const totalSteps = pages.length;
       const navList = document.getElementById('stepNavList');
-      const stepJumpSelect = document.getElementById('stepJumpSelect');
+      const sidebarToggleBtn = document.getElementById('sidebarToggleBtn');
       const progressFill = document.getElementById('progressFill');
       const progressText = document.getElementById('progressText');
       const prevBtn = document.getElementById('prevBtn');
       const nextBtn = document.getElementById('nextBtn');
-      const finishLink = document.getElementById('finishLink');
+      const finishCloseBtn = document.getElementById('finishCloseBtn');
+      const closeGuideTopBtn = document.getElementById('closeGuideTopBtn');
       const restartBtn = document.getElementById('restartBtn');
 
       const lightbox = document.getElementById('lightboxModal');
@@ -994,38 +1063,56 @@
           .replace(/>/g, '&gt;');
       }
 
+      function applySidebarState(collapsed) {
+        document.body.classList.toggle('sidebar-collapsed', collapsed);
+        sidebarToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      }
+
+      function initSidebar() {
+        let collapsed = false;
+        try {
+          const saved = localStorage.getItem(SIDEBAR_KEY);
+          if (saved === '1' || saved === '0') {
+            collapsed = saved === '1';
+          } else if (window.innerWidth <= 780) {
+            collapsed = true;
+          }
+        } catch (_) {}
+        applySidebarState(collapsed);
+
+        sidebarToggleBtn.addEventListener('click', function () {
+          const next = !document.body.classList.contains('sidebar-collapsed');
+          applySidebarState(next);
+          try {
+            localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0');
+          } catch (_) {}
+        });
+      }
+
       function buildStepNav() {
-        const dotsHtml = [];
-        const optionsHtml = [];
+        const itemsHtml = [];
 
         pages.forEach(function (page, idx) {
           const stepNum = idx + 1;
           const fullTitle = getStepTitle(page, stepNum);
-          const numberedTitle = stepNum + '. ' + fullTitle;
-          const safeTitle = escapeHtml(numberedTitle);
+          const safeText = escapeHtml(fullTitle);
+          const safeTooltip = escapeHtml(stepNum + '. ' + fullTitle);
           const safeAria = escapeHtml('步驟 ' + stepNum + '：' + fullTitle);
 
-          dotsHtml.push(
-            '<button type="button" class="step-dot" data-goto="' + stepNum + '" title="' + safeTitle + '" aria-label="' + safeAria + '">' +
-              stepNum +
+          itemsHtml.push(
+            '<button type="button" class="step-nav-item" data-goto="' + stepNum + '" title="' + safeTooltip + '" aria-label="' + safeAria + '">' +
+              '<span class="step-num">' + stepNum + '</span>' +
+              '<span class="step-title">' + safeText + '</span>' +
             '</button>'
-          );
-          optionsHtml.push(
-            '<option value="' + stepNum + '">' + safeTitle + '</option>'
           );
         });
 
-        navList.innerHTML = dotsHtml.join('');
-        stepJumpSelect.innerHTML = optionsHtml.join('');
+        navList.innerHTML = itemsHtml.join('');
 
-        navList.querySelectorAll('.step-dot').forEach(function (btn) {
+        navList.querySelectorAll('.step-nav-item').forEach(function (btn) {
           btn.addEventListener('click', function () {
             goToStep(Number(btn.dataset.goto), true);
           });
-        });
-
-        stepJumpSelect.addEventListener('change', function () {
-          goToStep(Number(stepJumpSelect.value), true);
         });
       }
 
@@ -1040,19 +1127,22 @@
           page.classList.toggle('active', Number(page.dataset.step) === clamped);
         });
 
-        navList.querySelectorAll('.step-dot').forEach(function (dot) {
-          const s = Number(dot.dataset.goto);
-          dot.classList.toggle('active', s === clamped);
-          dot.classList.toggle('visited', s < clamped);
-          if (s === clamped) {
-            dot.setAttribute('aria-current', 'step');
+        let activeBtn = null;
+        navList.querySelectorAll('.step-nav-item').forEach(function (item) {
+          const s = Number(item.dataset.goto);
+          const isActive = s === clamped;
+          item.classList.toggle('active', isActive);
+          item.classList.toggle('visited', s < clamped);
+          if (isActive) {
+            item.setAttribute('aria-current', 'step');
+            activeBtn = item;
           } else {
-            dot.removeAttribute('aria-current');
+            item.removeAttribute('aria-current');
           }
         });
 
-        if (stepJumpSelect.value !== String(clamped)) {
-          stepJumpSelect.value = String(clamped);
+        if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+          activeBtn.scrollIntoView({ block: 'nearest' });
         }
 
         const pct = Math.round((clamped / totalSteps) * 100);
@@ -1062,15 +1152,24 @@
         prevBtn.disabled = clamped === 1;
         if (clamped === totalSteps) {
           nextBtn.style.display = 'none';
-          finishLink.style.display = 'inline-flex';
+          finishCloseBtn.style.display = 'inline-flex';
         } else {
           nextBtn.style.display = 'inline-flex';
-          finishLink.style.display = 'none';
+          finishCloseBtn.style.display = 'none';
         }
 
         if (shouldScroll) {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
+      }
+
+      function closeGuideTab() {
+        window.close();
+        setTimeout(function () {
+          if (!window.closed) {
+            window.location.href = '/';
+          }
+        }, 250);
       }
 
       function openLightbox(src, altText) {
@@ -1107,6 +1206,9 @@
       restartBtn.addEventListener('click', function () {
         goToStep(1, true);
       });
+
+      closeGuideTopBtn.addEventListener('click', closeGuideTab);
+      finishCloseBtn.addEventListener('click', closeGuideTab);
 
       document.addEventListener('keydown', function (ev) {
         if (lightbox.classList.contains('open')) {
@@ -1152,6 +1254,7 @@
         return 1;
       }
 
+      initSidebar();
       buildStepNav();
       goToStep(resolveInitialStep(), false);
     })();
