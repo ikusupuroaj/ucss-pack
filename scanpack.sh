@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# ucss-pack v0.3.2
+# ucss-pack v0.3.3
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
 
-VERSION="0.3.2"
+VERSION="0.3.3"
 SKIP_WELCOME=0
 _TEMP_PATHS=()
 cleanup_temps() {
@@ -675,6 +675,10 @@ run_engine_cmd() {
   local err_log="${raw_dir}/${target_name}-${eng}.err.log"
   local rc=0
   "$@" >/dev/null 2>"$err_log" || rc=$?
+  # osv-scanner returns exit 1 when vulnerabilities are found (normal completion; exit >= 2 is an error)
+  if [ "$eng" = "osv" ] && [ "$rc" -eq 1 ]; then
+    rc=0
+  fi
   if [ "$rc" -ne 0 ]; then
     local msg="[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}，詳見 raw/${target_name}-${eng}.err.log）"
     if [ -n "${SCAN_WARN_LOG:-}" ]; then

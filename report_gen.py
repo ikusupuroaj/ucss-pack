@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.2 — report_gen.py
+ucss-pack v0.3.3 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -21,7 +21,7 @@ import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-REPORT_VERSION = "v0.3.2"
+REPORT_VERSION = "v0.3.3"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
 KIND_LABEL = {
@@ -325,17 +325,21 @@ def load_exceptions(path: str) -> list:
     return []
 
 
-def is_exception_match(exc_list: list, target: str, cve_id: str, pkg: str):
+def is_exception_match(exc_list: list, target: str, cve_id: str, pkg: str, pkg_key: str = ""):
+    pkg_low = (pkg or "").strip().lower()
+    pkey_low = (pkg_key or pkg_low).strip().lower()
     for e in exc_list:
         ecve = norm_id(str(e.get("id") or e.get("cve") or ""))
         if not ecve or ecve != cve_id:
             continue
         etgt = str(e.get("target") or "*")
-        epkg = str(e.get("package") or "*")
+        epkg = str(e.get("package") or "*").strip()
         if etgt != "*" and etgt != target:
             continue
-        if epkg != "*" and epkg != pkg:
-            continue
+        if epkg != "*":
+            epkg_low = epkg.lower()
+            if epkg_low != pkg_low and epkg_low != pkey_low and epkg_low.replace("_", "-") != pkey_low:
+                continue
         return e
     return None
 
@@ -420,6 +424,29 @@ def extract_packages_from_sbom(sbom_path: str) -> dict:
     return pkgs
 
 
+_PYTHON_ECOS = {
+    "pypi", "python", "python-pkg", "pip", "pipenv", "poetry", "uv", "wheel", "conda",
+}
+
+
+def normalize_pkg_key(pkg: str, eco: str = "") -> str:
+    """Normalize package name for cross-engine deduplication (lowercase, PEP 503 for PyPI)."""
+    k = (pkg or "").strip().lower()
+    eco_low = (eco or "").strip().lower()
+    if eco_low in _PYTHON_ECOS or "python" in eco_low or "pypi" in eco_low:
+        k = k.replace("_", "-")
+    return k
+
+
+def _is_temp_sbom_path(path: str) -> bool:
+    """Return True if path points to a temporary scanner-generated SBOM under raw/."""
+    norm = (path or "").strip().replace("\\", "/")
+    if not norm:
+        return True
+    low = norm.lower()
+    return ("/raw/" in low or low.startswith("raw/")) and low.endswith(".cdx.json")
+
+
 def _merge_finding(
     findings: dict,
     *,
@@ -437,7 +464,7 @@ def _merge_finding(
     epss: float = 0.0,
     risk: float = 0.0,
 ):
-    """Merge a scanner finding into findings keyed by (target, cid, pkg, ver)."""
+    """Merge a scanner finding into findings keyed by (target, cid, pkg_key, ver)."""
     fv = _clean_fixed_display(fixed_ver, ver)
     if fv and not is_valid_fixed(fv, ver):
         fv = ""
@@ -445,13 +472,16 @@ def _merge_finding(
     elif not fv and not is_fixed:
         is_fixed = False
 
-    key = (target, cid, pkg, ver)
+    pkg_clean = (pkg or "").strip()
+    pkg_key = normalize_pkg_key(pkg_clean, eco)
+    key = (target, cid, pkg_key, ver)
     rec = findings.get(key)
     if rec is None:
         rec = {
             "target": target,
             "id": cid,
-            "package": pkg,
+            "package": pkg_clean,
+            "pkg_key": pkg_key,
             "version": ver,
             "fixed_version": fv,
             "fixed": bool(is_fixed),
@@ -465,6 +495,8 @@ def _merge_finding(
         }
         findings[key] = rec
     else:
+        if pkg_clean and pkg_clean == pkg_clean.lower() and rec["package"] != rec["package"].lower():
+            rec["package"] = pkg_clean
         if not rec["title"] and title:
             rec["title"] = title
         if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
@@ -486,7 +518,7 @@ def _merge_finding(
     if eco:
         rec["ecos"].add(eco)
     sp = (source_path or "").strip()
-    if sp and sp not in rec["source_paths"]:
+    if sp and not _is_temp_sbom_path(sp) and sp not in rec["source_paths"]:
         rec["source_paths"].append(sp)
 
 
@@ -722,13 +754,120 @@ def summary_has_engines(doc: dict) -> bool:
     return any(isinstance(v, dict) and isinstance(v.get("engines"), list) for v in km.values())
 
 
-def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
+def _norm_cp_from_key(full_key: str) -> tuple:
+    parts = full_key.split("|", 2)
+    cid = parts[1] if len(parts) > 1 else ""
+    pkg = parts[2] if len(parts) > 2 else ""
+    return (cid, pkg.strip().lower())
+
+
+def _build_cp_map(active_keys: list, target_name: str, meta_dict: dict, eng_filter: str = "") -> dict:
+    """Build {(cve, pkg_lower): meta} for a single target, optionally filtered by engine."""
+    prefix = target_name + "|"
+    out = {}
+    for k in active_keys or []:
+        if not k.startswith(prefix):
+            continue
+        raw_m = meta_dict.get(k)
+        if eng_filter:
+            ems = (raw_m or {}).get("engines") or []
+            if eng_filter not in ems:
+                continue
+        cp = _norm_cp_from_key(k)
+        entry = dict(raw_m) if isinstance(raw_m, dict) else {"id": cp[0], "package": cp[1]}
+        prev_entry = out.get(cp)
+        if prev_entry is None:
+            out[cp] = entry
+        else:
+            if SEV_ORDER.get(entry.get("severity", ""), 0) > SEV_ORDER.get(prev_entry.get("severity", ""), 0):
+                prev_entry["severity"] = entry.get("severity", "")
+            if entry.get("fixed"):
+                prev_entry["fixed"] = True
+            prev_entry["engines"] = sorted(set(prev_entry.get("engines") or []) | set(entry.get("engines") or []))
+    return out
+
+
+def _summarize_cp_stats(cp_keys, cp_meta_map: dict) -> dict:
+    total = 0
+    fixable = 0
+    high_fixable = 0
+    for cp in cp_keys:
+        total += 1
+        m = cp_meta_map.get(cp) or {}
+        if m.get("fixed"):
+            fixable += 1
+            if m.get("severity") in ("CRITICAL", "HIGH"):
+                high_fixable += 1
+    return {
+        "total": total,
+        "fixable": fixable,
+        "unfixable": total - fixable,
+        "high_fixable": high_fixable,
+    }
+
+
+def _compute_cp_diff_block(cur_map: dict, prev_map: dict) -> dict:
+    """Compute resolved/added/persisted counts, fixable vs unfixable breakdowns, and samples."""
+    cur_cp = set(cur_map.keys())
+    prev_cp = set(prev_map.keys())
+    added_cp = sorted(
+        cur_cp - prev_cp,
+        key=lambda cp: (
+            0 if cur_map[cp].get("fixed") else 1,
+            -SEV_ORDER.get(cur_map[cp].get("severity", ""), 0),
+            cp,
+        ),
+    )
+    resolved_cp = sorted(
+        prev_cp - cur_cp,
+        key=lambda cp: (
+            0 if prev_map[cp].get("fixed") else 1,
+            -SEV_ORDER.get(prev_map[cp].get("severity", ""), 0),
+            cp,
+        ),
+    )
+    persisted_cnt = len(cur_cp & prev_cp)
+
+    has_fix_meta = (
+        (not cur_map or any(isinstance(m.get("fixed"), bool) for m in cur_map.values()))
+        and (not prev_map or any(isinstance(m.get("fixed"), bool) for m in prev_map.values()))
+    )
+    res_st = _summarize_cp_stats(resolved_cp, prev_map)
+    add_st = _summarize_cp_stats(added_cp, cur_map)
+    prev_st = _summarize_cp_stats(prev_cp, prev_map)
+    cur_st = _summarize_cp_stats(cur_cp, cur_map)
+
+    return {
+        "resolved_count": res_st["total"],
+        "added_count": add_st["total"],
+        "persisted_count": persisted_cnt,
+        "has_fix_meta": has_fix_meta,
+        "resolved_fixable_count": res_st["fixable"],
+        "resolved_unfixable_count": res_st["unfixable"],
+        "resolved_high_fixable_count": res_st["high_fixable"],
+        "added_fixable_count": add_st["fixable"],
+        "added_unfixable_count": add_st["unfixable"],
+        "added_high_fixable_count": add_st["high_fixable"],
+        "prev_fixable": prev_st["fixable"],
+        "cur_fixable": cur_st["fixable"],
+        "prev_unfixable": prev_st["unfixable"],
+        "cur_unfixable": cur_st["unfixable"],
+        "prev_high_fixable": prev_st["high_fixable"],
+        "cur_high_fixable": cur_st["high_fixable"],
+        "resolved_sample": [prev_map[cp] for cp in resolved_cp[:120]],
+        "added_sample": [cur_map[cp] for cp in added_cp[:120]],
+    }
+
+
+def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     """
     Match each target in cur_summary against its OWN most recent previous snapshot by target_uid.
+    Returns {"matched": [...], "unmatched_current": [...], "unmatched_base": [...]}.
     prev_source may be either a single previous summary.json path OR the reports root directory.
     """
+    empty_res = {"matched": [], "unmatched_current": [], "unmatched_base": []}
     if not prev_source or not os.path.exists(prev_source):
-        return []
+        return empty_res
     cur_dir_name = cur_summary.get("report_dir") or ""
     if os.path.isdir(prev_source):
         cand_files = sorted(glob.glob(os.path.join(prev_source, "*", "summary.json")), reverse=True)
@@ -743,10 +882,19 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
         if isinstance(doc, dict):
             prev_docs.append(doc)
     if not prev_docs:
-        return []
+        return empty_res
+
+    prev_docs.sort(key=lambda d: (d.get("generated_at") or "", d.get("report_dir") or ""), reverse=True)
 
     results = []
+    unmatched_current = []
+    matched_uids = set()
+    matched_latest_names = set()
+    latest_prev = prev_docs[0]
+    latest_prev_dir = latest_prev.get("report_dir") or ""
+
     cur_meta = cur_summary.get("key_meta") or {}
+    cur_active = cur_summary.get("active_keys") or []
     cur_target_meta = cur_summary.get("target_meta") or {}
     cur_pkgs_all = cur_summary.get("packages") or {}
 
@@ -770,21 +918,30 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
             if matched_doc:
                 break
         if not matched_doc:
+            cur_host_map = _build_cp_map(cur_active, tname, cur_meta)
+            cur_host_st = _summarize_cp_stats(cur_host_map.keys(), cur_host_map)
+            unmatched_current.append({
+                "target": tname,
+                "target_uid": uid,
+                "kind": tinfo.get("kind") or "",
+                "image_id": tinfo.get("image_id") or "",
+                "active_total": cur_host_st["total"],
+                "fixable_total": cur_host_st["fixable"],
+                "high_fixable": cur_host_st["high_fixable"],
+            })
             continue
 
-        # CVE diff strictly scoped to THIS host
-        cur_keys = {k for k in (cur_summary.get("active_keys") or []) if k.startswith(tname + "|")}
-        prev_keys_raw = {k for k in (matched_doc.get("active_keys") or []) if k.startswith(matched_prev_name + "|")}
-        # Normalize key prefix to (cve, pkg) so renamed dirs with same target_uid still diff accurately
-        cur_map = {tuple(k.split("|", 2)[1:]): k for k in cur_keys}
-        prev_map = {tuple(k.split("|", 2)[1:]): k for k in prev_keys_raw}
-        cur_cp = set(cur_map.keys())
-        prev_cp = set(prev_map.keys())
-        added_cp = sorted(cur_cp - prev_cp)
-        resolved_cp = sorted(prev_cp - cur_cp)
-        persisted_cnt = len(cur_cp & prev_cp)
+        if uid:
+            matched_uids.add(uid)
+        if (matched_doc.get("report_dir") or "") == latest_prev_dir and matched_prev_name:
+            matched_latest_names.add(matched_prev_name)
 
         pmeta = matched_doc.get("key_meta") or {}
+        prev_active = matched_doc.get("active_keys") or []
+        cur_map = _build_cp_map(cur_active, tname, cur_meta)
+        prev_map = _build_cp_map(prev_active, matched_prev_name, pmeta)
+        overall_diff = _compute_cp_diff_block(cur_map, prev_map)
+
         # Package diff from Syft SBOM
         cpkgs = cur_pkgs_all.get(tname) or {}
         ppkgs = (matched_doc.get("packages") or {}).get(matched_prev_name) or {}
@@ -806,30 +963,17 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
         by_engine = {}
         if has_engine_diff:
             for eng in ("trivy", "grype", "osv"):
-                c_eng = {cp for cp, k in cur_map.items() if eng in ((cur_meta.get(k) or {}).get("engines") or [])}
-                p_eng = {cp for cp, k in prev_map.items() if eng in ((pmeta.get(k) or {}).get("engines") or [])}
-                add_e = sorted(c_eng - p_eng)
-                res_e = sorted(p_eng - c_eng)
-                per_e = len(c_eng & p_eng)
-                by_engine[eng] = {
-                    "resolved_count": len(res_e),
-                    "added_count": len(add_e),
-                    "persisted_count": per_e,
-                    "resolved_sample": [pmeta.get(prev_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in res_e[:120]],
-                    "added_sample": [cur_meta.get(cur_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in add_e[:120]],
-                }
-        results.append({
+                c_eng_map = _build_cp_map(cur_active, tname, cur_meta, eng)
+                p_eng_map = _build_cp_map(prev_active, matched_prev_name, pmeta, eng)
+                by_engine[eng] = _compute_cp_diff_block(c_eng_map, p_eng_map)
+
+        entry = {
             "target": tname,
             "target_uid": uid,
             "base_dir": matched_doc.get("report_dir") or "",
             "base_time": matched_doc.get("generated_at") or "",
             "prev_image_id": prev_img,
             "cur_image_id": cur_img,
-            "resolved_count": len(resolved_cp),
-            "added_count": len(added_cp),
-            "persisted_count": persisted_cnt,
-            "resolved_sample": [pmeta.get(prev_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in resolved_cp[:120]],
-            "added_sample": [cur_meta.get(cur_map[cp]) or {"id": cp[0], "package": cp[1]} for cp in added_cp[:120]],
             "has_engine_diff": has_engine_diff,
             "by_engine": by_engine,
             "pkg_diff_available": bool(cpkgs and ppkgs),
@@ -839,8 +983,61 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> list:
             "pkg_added_total": len(pkg_added),
             "pkg_removed": pkg_removed[:80],
             "pkg_removed_total": len(pkg_removed),
-        })
-    return results
+        }
+        entry.update(overall_diff)
+        results.append(entry)
+
+    # Collect hosts from latest_prev that did not match any target in cur_summary
+    unmatched_base = []
+    lptm = latest_prev.get("target_meta") or {}
+    lp_meta = latest_prev.get("key_meta") or {}
+    lp_active = latest_prev.get("active_keys") or []
+    if lptm:
+        for pname, pinfo in lptm.items():
+            puid = (pinfo or {}).get("target_uid") or ""
+            if (puid and puid in matched_uids) or (pname in matched_latest_names):
+                continue
+            p_map = _build_cp_map(lp_active, pname, lp_meta)
+            p_st = _summarize_cp_stats(p_map.keys(), p_map)
+            unmatched_base.append({
+                "target": pname,
+                "target_uid": puid,
+                "kind": (pinfo or {}).get("kind") or "",
+                "base_dir": latest_prev_dir,
+                "base_time": latest_prev.get("generated_at") or "",
+                "active_total": p_st["total"],
+                "fixable_total": p_st["fixable"],
+                "high_fixable": p_st["high_fixable"],
+            })
+    else:
+        for pname in latest_prev.get("targets") or []:
+            if pname in matched_latest_names:
+                continue
+            p_map = _build_cp_map(lp_active, pname, lp_meta)
+            p_st = _summarize_cp_stats(p_map.keys(), p_map)
+            unmatched_base.append({
+                "target": pname,
+                "target_uid": "",
+                "kind": "",
+                "base_dir": latest_prev_dir,
+                "base_time": latest_prev.get("generated_at") or "",
+                "active_total": p_st["total"],
+                "fixable_total": p_st["fixable"],
+                "high_fixable": p_st["high_fixable"],
+            })
+
+    cur_unmatched_names = {u["target"] for u in unmatched_current}
+    base_unmatched_names = {u["target"] for u in unmatched_base}
+    for u in unmatched_current:
+        u["same_name_in_base"] = u["target"] in base_unmatched_names
+    for u in unmatched_base:
+        u["same_name_in_current"] = u["target"] in cur_unmatched_names
+
+    return {
+        "matched": results,
+        "unmatched_current": unmatched_current,
+        "unmatched_base": unmatched_base,
+    }
 
 
 def update_reports_index(reports_root: str):
@@ -896,12 +1093,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     rows = []
     exc_hit_count = 0
     for rec in findings.values():
-        exc = is_exception_match(exc_list, rec["target"], rec["id"], rec["package"])
+        exc = is_exception_match(exc_list, rec["target"], rec["id"], rec["package"], rec.get("pkg_key", ""))
         eng_list = sorted(rec["engines"])
         item = {
             "target": rec["target"],
             "id": rec["id"],
             "package": rec["package"],
+            "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"]),
             "version": rec["version"],
             "fixed_version": rec["fixed_version"],
             "fixed": rec["fixed"],
@@ -1024,13 +1222,20 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
                 blindspots.append(f"{name}：{', '.join(zero_engines)} 回報 0 筆，但其他工具最多找到 {other_max} 筆{reason}")
 
         if t_hi_fix > 0:
-            level, label = "crit", "先處理"
+            level = "crit"
+            label = "先處理（已過 EOL）" if rt["eol"] else "先處理"
             host_health["crit"] += 1
-        elif rt["reboot_required"] or rt["eol"]:
-            level, label = "warn", "排程處理"
+        elif rt["eol"]:
+            level = "eol"
+            label = "已過 EOL，需汰換或納管 Pro ESM"
+            host_health["eol"] += 1
+        elif rt["reboot_required"]:
+            level = "warn"
+            label = "排程處理"
             host_health["warn"] += 1
         else:
-            level, label = "ok", "正常"
+            level = "ok"
+            label = "正常"
             host_health["ok"] += 1
 
         target_meta[name] = {
@@ -1079,14 +1284,29 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "modules": rt["modules"],
         })
 
-    # Balanced priority actions across targets
-    action_groups = defaultdict(lambda: {"count": 0, "max_sev": 0, "max_eng": 0, "fixed_ver": "", "cves": set(), "max_risk": 0.0})
+    target_cards.sort(key=lambda c: (
+        -int(c.get("high_fixable") or 0),
+        0 if c.get("eol") else 1,
+        -int(c.get("fixable_total") or 0),
+        str(c.get("name") or ""),
+    ))
+
+    # Priority actions sorted by high_fixable -> total fixable -> max_sev -> max_eng
+    action_groups = defaultdict(lambda: {
+        "package": "", "count": 0, "high_fixable": 0, "max_sev": 0,
+        "max_eng": 0, "fixed_ver": "", "cves": set(), "max_risk": 0.0,
+    })
     for r in active_rows:
         if not r["fixed"]:
             continue
-        k = (r["target"], r["package"], r["version"])
+        pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"])
+        k = (r["target"], pkg_key, r["version"])
         ag = action_groups[k]
+        if not ag["package"] or (r["package"] == r["package"].lower() and ag["package"] != ag["package"].lower()):
+            ag["package"] = r["package"]
         ag["count"] += 1
+        if r["severity"] in ("CRITICAL", "HIGH"):
+            ag["high_fixable"] += 1
         ag["max_sev"] = max(ag["max_sev"], SEV_ORDER.get(r["severity"], 0))
         ag["max_eng"] = max(ag["max_eng"], r["engine_count"])
         ag["max_risk"] = max(ag["max_risk"], r["risk"])
@@ -1096,44 +1316,45 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
 
     sorted_actions = sorted(
         action_groups.items(),
-        key=lambda kv: (-kv[1]["max_eng"], -kv[1]["max_sev"], -kv[1]["count"], -kv[1]["max_risk"]),
+        key=lambda kv: (
+            -kv[1]["high_fixable"],
+            -kv[1]["count"],
+            -kv[1]["max_sev"],
+            -kv[1]["max_eng"],
+            -kv[1]["max_risk"],
+            kv[0][0],
+            kv[0][1],
+        ),
     )
-    top_actions, seen_targets, used_keys = [], set(), set()
-    for k, ag in sorted_actions:
-        if k[0] not in seen_targets:
-            seen_targets.add(k[0])
-            used_keys.add(k)
-            top_actions.append({
-                "target": k[0], "package": k[1], "from_ver": k[2],
-                "to_ver": ag["fixed_ver"] or "最新版", "count": ag["count"],
-                "max_eng": ag["max_eng"], "cves": sorted(ag["cves"])[:3],
-            })
-        if len(top_actions) >= 6:
-            break
-    if len(top_actions) < 6:
-        for k, ag in sorted_actions:
-            if k in used_keys:
-                continue
-            top_actions.append({
-                "target": k[0], "package": k[1], "from_ver": k[2],
-                "to_ver": ag["fixed_ver"] or "最新版", "count": ag["count"],
-                "max_eng": ag["max_eng"], "cves": sorted(ag["cves"])[:3],
-            })
-            if len(top_actions) >= 6:
-                break
+    top_actions = [
+        {
+            "target": k[0],
+            "package": ag["package"] or k[1],
+            "from_ver": k[2],
+            "to_ver": ag["fixed_ver"] or "最新版",
+            "count": ag["count"],
+            "high_fixable": ag["high_fixable"],
+            "max_sev": ag["max_sev"],
+            "max_eng": ag["max_eng"],
+            "cves": sorted(ag["cves"])[:3],
+        }
+        for k, ag in sorted_actions[:6]
+    ]
 
     db_metadata = collect_db_metadata()
     scan_mode = get_scan_mode()
 
     key_meta = {}
     for r in active_rows:
-        km_key = f"{r['target']}|{r['id']}|{r['package']}"
+        pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"])
+        km_key = f"{r['target']}|{r['id']}|{pkg_key}"
         existing = key_meta.get(km_key)
         if existing is None:
             key_meta[km_key] = {
                 "target": r["target"],
                 "id": r["id"],
                 "package": r["package"],
+                "pkg_key": pkg_key,
                 "severity": r["severity"],
                 "fixed": r["fixed"],
                 "fixed_version": r["fixed_version"],
@@ -1185,7 +1406,12 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     index_dir = prev_source if (prev_source and os.path.isdir(prev_source)) else os.path.dirname(os.path.abspath(report_dir))
     update_reports_index(index_dir)
 
-    host_diffs = build_per_host_diff(summary, prev_source)
+    diff_res = build_per_host_diff(summary, prev_source)
+    host_diffs = diff_res["matched"]
+    diff_unmatched = {
+        "unmatched_current": diff_res["unmatched_current"],
+        "unmatched_base": diff_res["unmatched_base"],
+    }
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
 
     payload = json.dumps({
@@ -1202,6 +1428,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "top_actions": top_actions,
         "blindspots": blindspots,
         "host_diffs": host_diffs,
+        "diff_unmatched": diff_unmatched,
         "rows": embedded_rows,
         "rows_total": len(rows),
     }, ensure_ascii=False).replace("</", "<\\/")
@@ -1253,6 +1480,7 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .host-acc { border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:6px; margin-bottom:10px; background:#fff; overflow:hidden; }
 .host-acc.crit { border-left-color:var(--crit); }
 .host-acc.warn { border-left-color:var(--warn); }
+.host-acc.eol { border-left-color:var(--orange); }
 .host-acc summary { list-style:none; padding:12px 16px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
 .host-acc summary::-webkit-details-marker { display:none; }
 .host-acc summary:hover { background:#FAFAFA; }
@@ -1260,7 +1488,12 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .kv b { color:var(--muted); font-weight:500; font-size:11.5px; display:block; }
 .pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; font-weight:600; white-space:nowrap; }
 .pill.crit { background:var(--crit); } .pill.warn { background:var(--warn); } .pill.ok { background:var(--ok); }
-.pill.eol { background:#5E2750; } .pill.eng { background:var(--aub2); } .pill.exc { background:#666; }
+.pill.eol { background:#5E2750; } .pill.eol-alert { background:var(--orange); } .pill.eng { background:var(--aub2); } .pill.exc { background:#666; }
+.diff-unmatched-card { border:1px solid #F2C4AE; border-left:4px solid var(--orange); background:#FFF7F3; border-radius:8px; padding:12px 16px; margin-bottom:14px; }
+.diff-unmatched-card h3 { margin:0 0 8px; font-size:14px; color:#9E330B; }
+.diff-unmatched-list { list-style:none; padding:0; margin:0; display:grid; gap:6px; font-size:12.5px; }
+.diff-unmatched-list li { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.diff-fix-summary { background:#F7F5F6; border:1px solid #E5DFE3; border-radius:6px; padding:8px 12px; margin-bottom:10px; font-size:12.5px; display:flex; flex-wrap:wrap; gap:12px; }
 .sev { display:inline-block; font-size:11px; padding:2px 7px; border-radius:4px; font-weight:600; white-space:nowrap; }
 .sev.CRITICAL { background:#FDE8EA; color:#9E1122; } .sev.HIGH { background:#FFF0E5; color:#B33A0B; }
 .sev.MEDIUM { background:#FFF8DC; color:#8A6200; } .sev.LOW { background:#E6F2FF; color:#0052A3; }
@@ -1355,6 +1588,7 @@ footer a { color:var(--aub2); }
         <select id="hLevel">
           <option value="">全部狀態</option>
           <option value="crit">先處理</option>
+          <option value="eol">已過 EOL 警示</option>
           <option value="warn">排程處理</option>
           <option value="ok">正常</option>
         </select>
@@ -1574,6 +1808,7 @@ const hh = DATA.host_health || {};
 document.getElementById('chartsBox').innerHTML = [
   donutCard('主機狀態', [
     { label: '先處理', value: hh.crit || 0, color: '#C7162B' },
+    { label: '已過 EOL 警示', value: hh.eol || 0, color: '#E95420' },
     { label: '排程處理', value: hh.warn || 0, color: '#D49A00' },
     { label: '正常', value: hh.ok || 0, color: '#0E8420' },
   ]),
@@ -1612,7 +1847,7 @@ document.getElementById('actionList').innerHTML = DATA.top_actions.length
   ? DATA.top_actions.map((a,i) => `<li>
       <div><strong>#${i+1} ${esc(a.target)}</strong>　升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>
       <div class="small">涵蓋 ${a.cves.map(esc).join('、')}${a.count > a.cves.length ? `…等 ${a.count} 筆` : ''}</div></div>
-      <span class="pill eng">可解 ${a.count} 筆｜最高 ${a.max_eng}/3 工具</span>
+      <span class="pill eng">可解 ${a.count} 筆${a.high_fixable ? `（高危 ${a.high_fixable}）` : ''}｜最高 ${a.max_eng}/3 工具</span>
     </li>`).join('')
   : '<li>目前沒有可直接升級修補的套件。</li>';
 
@@ -1624,6 +1859,14 @@ function renderHosts() {
     const hay = [t.name, t.os_pretty, t.kernel_running, t.owner, t.host_addr, t.host_notes].filter(Boolean).join(' ').toLowerCase();
     if (q && !hay.includes(q)) return false;
     return true;
+  }).sort((a, b) => {
+    const dHi = (b.high_fixable || 0) - (a.high_fixable || 0);
+    if (dHi !== 0) return dHi;
+    const dEol = (b.eol ? 1 : 0) - (a.eol ? 1 : 0);
+    if (dEol !== 0) return dEol;
+    const dFix = (b.fixable_total || 0) - (a.fixable_total || 0);
+    if (dFix !== 0) return dFix;
+    return String(a.name || '').localeCompare(String(b.name || ''));
   });
   document.getElementById('hCount').textContent = `顯示 ${list.length}／${DATA.target_cards.length} 台`;
   document.getElementById('hostList').innerHTML = list.map((t, idx) => {
@@ -1633,6 +1876,7 @@ function renderHosts() {
     const hO = hc.osv || { total: t.osv || 0, fixable: 0, unfixable: 0 };
     const addrStr = t.host_addr ? (t.host_port ? `${t.host_addr}:${t.host_port}` : t.host_addr) : '';
     const hasMeta = Boolean(t.owner || addrStr || t.host_notes);
+    const pillCls = t.level === 'eol' ? 'eol-alert' : t.level;
     return `
     <details class="host-acc ${t.level}" ${list.length <= 4 && idx === 0 ? 'open' : ''}>
       <summary>
@@ -1647,7 +1891,7 @@ function renderHosts() {
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <span class="small">Trivy <strong>${hT.total}</strong>｜Grype <strong>${hG.total}</strong>｜OSV <strong>${hO.total}</strong></span>
           <span class="small">高危可修 <strong>${t.high_fixable}</strong>／總數 ${t.active_total}</span>
-          <span class="pill ${t.level}">${esc(t.label)}</span>
+          <span class="pill ${pillCls}">${esc(t.label)}</span>
         </div>
       </summary>
       <div class="host-body">
@@ -1860,19 +2104,50 @@ function summaryHasEngines(doc) {
   return vals.some(m => m && Array.isArray(m.engines));
 }
 
-function renderDiffList(diffs, emptyMsg, engineFallback) {
+const JS_SEV_ORDER = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, NEGLIGIBLE: 0, UNKNOWN: 0 };
+
+function renderUnmatchedCard(unmatchedCur, unmatchedBase) {
+  const cur = Array.isArray(unmatchedCur) ? unmatchedCur : [];
+  const base = Array.isArray(unmatchedBase) ? unmatchedBase : [];
+  if (!cur.length && !base.length) return '';
+  const curItems = cur.map(u => {
+    const note = u.same_name_in_base ? '（基準報告有同名主機但識別碼不同，可能為重建更換 machine-id）' : '（本次新納入或識別碼變更）';
+    return `<li><span class="pill eol-alert">未配對／新增主機</span><strong>${esc(u.target)}</strong> <span class="mono small">(${esc(u.target_uid || '-')})</span> <span class="small">待修 ${u.active_total ?? 0} 筆｜高危可修 ${u.high_fixable ?? 0} 筆 ${esc(note)}</span></li>`;
+  }).join('');
+  const baseItems = base.map(u => {
+    const note = u.same_name_in_current ? '（本次有同名主機但識別碼不同）' : '（本次掃描未包含）';
+    return `<li><span class="pill exc">基準主機未出現</span><strong>${esc(u.target)}</strong> <span class="mono small">(${esc(u.target_uid || '-')})</span> <span class="small">基準：${esc(u.base_dir || '-')}｜原待修 ${u.active_total ?? 0} 筆 ${esc(note)}</span></li>`;
+  }).join('');
+  return `<div class="diff-unmatched-card">
+    <h3>未配對／新增主機（可能為重建更換 machine-id 或本次新納入）</h3>
+    <ul class="diff-unmatched-list">${curItems}${baseItems}</ul>
+  </div>`;
+}
+
+function renderFixLabel(item, hasFixMeta) {
+  if (hasFixMeta === false || typeof item.fixed !== 'boolean') return '<span class="small">-</span>';
+  return item.fixed ? '<span class="pill ok">可修補</span>' : '<span class="pill exc">暫無修補</span>';
+}
+
+function renderDiffList(diffData, emptyMsg, engineFallback) {
+  const isArr = Array.isArray(diffData);
+  const diffs = isArr ? diffData : ((diffData && diffData.matched) || []);
+  const unmatchedCur = isArr ? [] : ((diffData && diffData.unmatched_current) || []);
+  const unmatchedBase = isArr ? [] : ((diffData && diffData.unmatched_base) || []);
   const notice = engineFallback
     ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
     : '';
+  const unmatchedHtml = renderUnmatchedCard(unmatchedCur, unmatchedBase);
   if (!diffs || !diffs.length) {
-    diffBox.innerHTML = notice + `<div class="small">${esc(emptyMsg)}</div>`;
+    diffBox.innerHTML = notice + unmatchedHtml + `<div class="small">${esc(emptyMsg)}</div>`;
     return;
   }
-  diffBox.innerHTML = notice + diffs.map((hd, idx) => {
+  diffBox.innerHTML = notice + unmatchedHtml + diffs.map((hd, idx) => {
+    const hasFix = hd.has_fix_meta !== false;
     const cveRows = [
-      ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
-      ...(hd.added_sample || []).map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td></tr>`),
-    ].join('') || '<tr><td colspan="4">漏洞無變化。</td></tr>';
+      ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td></tr>`),
+      ...(hd.added_sample || []).map(x => `<tr><td><span class="pill crit">新增</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td></tr>`),
+    ].join('') || '<tr><td colspan="5">漏洞無變化。</td></tr>';
 
     let pkgHtml = '';
     if (hd.pkg_diff_available) {
@@ -1888,21 +2163,38 @@ function renderDiffList(diffs, emptyMsg, engineFallback) {
       pkgHtml = '<div class="small" style="margin-top:8px;">前一份報告尚未記錄套件清冊（需由 Syft SBOM 產生），下次掃描起會自動比較套件變化。</div>';
     }
 
-    return `<details class="host-acc ${hd.added_count > 0 ? 'warn' : 'ok'}" ${idx === 0 ? 'open' : ''}>
+    const fixPills = hasFix ? `
+      <span class="pill ${hd.added_fixable_count > 0 ? 'warn' : 'ok'}">可修補 -${hd.resolved_fixable_count} / +${hd.added_fixable_count}</span>
+      <span class="pill ${(hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0) ? 'crit' : 'eng'}">高危可修 ${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</span>
+      <span class="pill exc">暫無修補 ${hd.resolved_unfixable_count > 0 ? `-${hd.resolved_unfixable_count} / ` : ''}+${hd.added_unfixable_count}</span>
+    ` : '';
+    const fixSummaryBanner = hasFix ? `
+      <div class="diff-fix-summary">
+        <span><strong>可修補變化：</strong>已解決 <strong>${hd.resolved_fixable_count}</strong>／新增 <strong>${hd.added_fixable_count}</strong>（高危可修 <strong>${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</strong>）</span>
+        <span><strong>暫無修補變化：</strong>已解決 <strong>${hd.resolved_unfixable_count}</strong>／新增 <strong>${hd.added_unfixable_count}</strong></span>
+      </div>
+    ` : '';
+    const accLevel = hasFix
+      ? ((hd.added_fixable_count > 0 || (hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0)) ? 'warn' : 'ok')
+      : (hd.added_count > 0 ? 'warn' : 'ok');
+
+    return `<details class="host-acc ${accLevel}" ${idx === 0 ? 'open' : ''}>
       <summary>
         <div><strong>${esc(hd.target)}</strong> <span class="mono small">(${esc(hd.target_uid)})</span>
           <span class="small" style="margin-left:8px;">基準：${esc(hd.base_dir)}</span></div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <span class="pill ok">-${hd.resolved_count}</span>
           <span class="pill crit">+${hd.added_count}</span>
           <span class="small">持續 ${hd.persisted_count}</span>
+          ${fixPills}
         </div>
       </summary>
       <div style="padding:12px 16px;border-top:1px solid #EFEFEF;">
         ${(hd.prev_image_id || hd.cur_image_id) ? `<div class="small" style="margin-bottom:8px;">映像指紋：<span class="mono">${esc(hd.prev_image_id || '-')}</span> → <span class="mono">${esc(hd.cur_image_id || '-')}</span></div>` : ''}
+        ${fixSummaryBanner}
         <h3>漏洞變化（已解決 ${hd.resolved_count}｜新增 ${hd.added_count}｜持續 ${hd.persisted_count}）</h3>
-        <table><colgroup><col style="width:14%"><col style="width:26%"><col style="width:42%"><col style="width:18%"></colgroup>
-        <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead><tbody>${cveRows}</tbody></table>
+        <table><colgroup><col style="width:12%"><col style="width:24%"><col style="width:36%"><col style="width:14%"><col style="width:14%"></colgroup>
+        <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th></tr></thead><tbody>${cveRows}</tbody></table>
         ${pkgHtml}
       </div>
     </details>`;
@@ -1911,7 +2203,11 @@ function renderDiffList(diffs, emptyMsg, engineFallback) {
 
 function cvePkgKey(fullKey) {
   const i1 = fullKey.indexOf('|');
-  return i1 < 0 ? fullKey : fullKey.slice(i1 + 1);
+  if (i1 < 0) return fullKey;
+  const rest = fullKey.slice(i1 + 1);
+  const i2 = rest.indexOf('|');
+  if (i2 < 0) return rest;
+  return rest.slice(0, i2) + '|' + rest.slice(i2 + 1).trim().toLowerCase();
 }
 
 function parseCvePkg(cp) {
@@ -1920,9 +2216,51 @@ function parseCvePkg(cp) {
   return { id: cp.slice(0, i1), package: cp.slice(i1 + 1) };
 }
 
+function buildJsCpMap(activeKeys, targetName, metaDict, engFilter, canFilterByEngine) {
+  const out = new Map();
+  const prefix = targetName + '|';
+  for (const k of (activeKeys || [])) {
+    if (!k.startsWith(prefix)) continue;
+    const rawM = metaDict[k];
+    if (engFilter && canFilterByEngine) {
+      const em = rawM && rawM.engines;
+      if (!Array.isArray(em) || !em.includes(engFilter)) continue;
+    }
+    const cp = cvePkgKey(k);
+    const entry = rawM ? Object.assign({}, rawM) : parseCvePkg(cp);
+    const prevEntry = out.get(cp);
+    if (!prevEntry) {
+      out.set(cp, entry);
+    } else {
+      if ((JS_SEV_ORDER[entry.severity] || 0) > (JS_SEV_ORDER[prevEntry.severity] || 0)) {
+        prevEntry.severity = entry.severity;
+      }
+      if (entry.fixed) prevEntry.fixed = true;
+    }
+  }
+  return out;
+}
+
+function summarizeJsCpStats(cpList, cpMap) {
+  let total = 0, fixable = 0, highFixable = 0;
+  for (const cp of cpList) {
+    total++;
+    const m = cpMap.get(cp) || {};
+    if (m.fixed) {
+      fixable++;
+      if (m.severity === 'CRITICAL' || m.severity === 'HIGH') highFixable++;
+    }
+  }
+  return { total, fixable, unfixable: total - fixable, high_fixable: highFixable };
+}
+
 function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
-  if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return [];
+  const emptyRes = { matched: [], unmatched_current: [], unmatched_base: [], engine_fallback: false };
+  if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return emptyRes;
   const results = [];
+  const unmatchedCurrent = [];
+  const matchedPrevNames = new Set();
+  const matchedUids = new Set();
   const curMeta = curSummary.key_meta || {};
   const curTargetMeta = curSummary.target_meta || {};
   const curPkgsAll = curSummary.packages || {};
@@ -1938,7 +2276,7 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
   const engineFallback = Boolean(eng && !canFilterByEngine);
 
   for (const [tname, tinfo] of Object.entries(curTargetMeta)) {
-    const uid = tinfo.target_uid || '';
+    const uid = (tinfo && tinfo.target_uid) || '';
     let matchedPrevName = null;
     if (uid) {
       for (const [pname, pinfo] of Object.entries(prevTargetMeta)) {
@@ -1951,28 +2289,26 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     if (!matchedPrevName && !hasPrevMeta && prevTargets.includes(tname)) {
       matchedPrevName = tname;
     }
-    if (!matchedPrevName) continue;
+    if (!matchedPrevName) {
+      const cMap = buildJsCpMap(curActive, tname, curMeta, eng, canFilterByEngine);
+      const cSt = summarizeJsCpStats(Array.from(cMap.keys()), cMap);
+      unmatchedCurrent.push({
+        target: tname,
+        target_uid: uid,
+        kind: (tinfo && tinfo.kind) || '',
+        image_id: (tinfo && tinfo.image_id) || '',
+        active_total: cSt.total,
+        fixable_total: cSt.fixable,
+        high_fixable: cSt.high_fixable,
+      });
+      continue;
+    }
 
-    const curMap = new Map();
-    const curPrefix = tname + '|';
-    for (const k of curActive) {
-      if (!k.startsWith(curPrefix)) continue;
-      if (eng && canFilterByEngine) {
-        const em = curMeta[k] && curMeta[k].engines;
-        if (!Array.isArray(em) || !em.includes(eng)) continue;
-      }
-      curMap.set(cvePkgKey(k), k);
-    }
-    const prevMap = new Map();
-    const prevPrefix = matchedPrevName + '|';
-    for (const k of prevActive) {
-      if (!k.startsWith(prevPrefix)) continue;
-      if (eng && canFilterByEngine) {
-        const em = prevMeta[k] && prevMeta[k].engines;
-        if (!Array.isArray(em) || !em.includes(eng)) continue;
-      }
-      prevMap.set(cvePkgKey(k), k);
-    }
+    if (uid) matchedUids.add(uid);
+    matchedPrevNames.add(matchedPrevName);
+
+    const curMap = buildJsCpMap(curActive, tname, curMeta, eng, canFilterByEngine);
+    const prevMap = buildJsCpMap(prevActive, matchedPrevName, prevMeta, eng, canFilterByEngine);
 
     const addedCp = [];
     const resolvedCp = [];
@@ -1984,8 +2320,25 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     for (const cp of prevMap.keys()) {
       if (!curMap.has(cp)) resolvedCp.push(cp);
     }
-    addedCp.sort();
-    resolvedCp.sort();
+    const sortByImpact = map => (a, b) => {
+      const ma = map.get(a) || {}, mb = map.get(b) || {};
+      const df = (mb.fixed ? 1 : 0) - (ma.fixed ? 1 : 0);
+      if (df !== 0) return df;
+      const ds = (JS_SEV_ORDER[mb.severity] || 0) - (JS_SEV_ORDER[ma.severity] || 0);
+      if (ds !== 0) return ds;
+      return a.localeCompare(b);
+    };
+    addedCp.sort(sortByImpact(curMap));
+    resolvedCp.sort(sortByImpact(prevMap));
+
+    const curVals = Array.from(curMap.values());
+    const prevVals = Array.from(prevMap.values());
+    const hasFixMeta = (curVals.length === 0 || curVals.some(m => typeof m.fixed === 'boolean'))
+      && (prevVals.length === 0 || prevVals.some(m => typeof m.fixed === 'boolean'));
+    const resSt = summarizeJsCpStats(resolvedCp, prevMap);
+    const addSt = summarizeJsCpStats(addedCp, curMap);
+    const prevSt = summarizeJsCpStats(Array.from(prevMap.keys()), prevMap);
+    const curSt = summarizeJsCpStats(Array.from(curMap.keys()), curMap);
 
     const cpkgs = curPkgsAll[tname] || {};
     const ppkgs = prevPkgsAll[matchedPrevName] || {};
@@ -2003,7 +2356,7 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     }
 
     const prevImg = (prevTargetMeta[matchedPrevName] && prevTargetMeta[matchedPrevName].image_id) || '';
-    const curImg = tinfo.image_id || '';
+    const curImg = (tinfo && tinfo.image_id) || '';
     results.push({
       target: tname,
       target_uid: uid,
@@ -2011,11 +2364,24 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       base_time: prevDoc.generated_at || '',
       prev_image_id: prevImg,
       cur_image_id: curImg,
-      resolved_count: resolvedCp.length,
-      added_count: addedCp.length,
+      resolved_count: resSt.total,
+      added_count: addSt.total,
       persisted_count: persistedCnt,
-      resolved_sample: resolvedCp.slice(0, 120).map(cp => prevMeta[prevMap.get(cp)] || parseCvePkg(cp)),
-      added_sample: addedCp.slice(0, 120).map(cp => curMeta[curMap.get(cp)] || parseCvePkg(cp)),
+      has_fix_meta: hasFixMeta,
+      resolved_fixable_count: resSt.fixable,
+      resolved_unfixable_count: resSt.unfixable,
+      resolved_high_fixable_count: resSt.high_fixable,
+      added_fixable_count: addSt.fixable,
+      added_unfixable_count: addSt.unfixable,
+      added_high_fixable_count: addSt.high_fixable,
+      prev_fixable: prevSt.fixable,
+      cur_fixable: curSt.fixable,
+      prev_unfixable: prevSt.unfixable,
+      cur_unfixable: curSt.unfixable,
+      prev_high_fixable: prevSt.high_fixable,
+      cur_high_fixable: curSt.high_fixable,
+      resolved_sample: resolvedCp.slice(0, 120).map(cp => prevMap.get(cp) || parseCvePkg(cp)),
+      added_sample: addedCp.slice(0, 120).map(cp => curMap.get(cp) || parseCvePkg(cp)),
       engine_fallback: engineFallback,
       pkg_diff_available: pkgDiffAvailable,
       pkg_upgraded: pkgUpgraded.slice(0, 120),
@@ -2026,7 +2392,54 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       pkg_removed_total: pkgRemoved.length,
     });
   }
-  return results;
+
+  const unmatchedBase = [];
+  if (hasPrevMeta) {
+    for (const [pname, pinfo] of Object.entries(prevTargetMeta)) {
+      const puid = (pinfo && pinfo.target_uid) || '';
+      if ((puid && matchedUids.has(puid)) || matchedPrevNames.has(pname)) continue;
+      const pMap = buildJsCpMap(prevActive, pname, prevMeta, eng, canFilterByEngine);
+      const pSt = summarizeJsCpStats(Array.from(pMap.keys()), pMap);
+      unmatchedBase.push({
+        target: pname,
+        target_uid: puid,
+        kind: (pinfo && pinfo.kind) || '',
+        base_dir: prevDoc.report_dir || '(匯入檔案)',
+        base_time: prevDoc.generated_at || '',
+        active_total: pSt.total,
+        fixable_total: pSt.fixable,
+        high_fixable: pSt.high_fixable,
+      });
+    }
+  } else {
+    for (const pname of prevTargets) {
+      if (matchedPrevNames.has(pname)) continue;
+      const pMap = buildJsCpMap(prevActive, pname, prevMeta, eng, canFilterByEngine);
+      const pSt = summarizeJsCpStats(Array.from(pMap.keys()), pMap);
+      unmatchedBase.push({
+        target: pname,
+        target_uid: '',
+        kind: '',
+        base_dir: prevDoc.report_dir || '(匯入檔案)',
+        base_time: prevDoc.generated_at || '',
+        active_total: pSt.total,
+        fixable_total: pSt.fixable,
+        high_fixable: pSt.high_fixable,
+      });
+    }
+  }
+
+  const curUnmatchedNames = new Set(unmatchedCurrent.map(u => u.target));
+  const baseUnmatchedNames = new Set(unmatchedBase.map(u => u.target));
+  unmatchedCurrent.forEach(u => { u.same_name_in_base = baseUnmatchedNames.has(u.target); });
+  unmatchedBase.forEach(u => { u.same_name_in_current = curUnmatchedNames.has(u.target); });
+
+  return {
+    matched: results,
+    unmatched_current: unmatchedCurrent,
+    unmatched_base: unmatchedBase,
+    engine_fallback: engineFallback,
+  };
 }
 
 async function getCurSummary() {
@@ -2042,33 +2455,31 @@ async function getCurSummary() {
 }
 
 function getDefaultDiffsForEngine(eng) {
-  if (!eng) return { diffs: DATA.host_diffs, fallback: false };
+  const unm = DATA.diff_unmatched || {};
+  const baseRes = {
+    unmatched_current: unm.unmatched_current || [],
+    unmatched_base: unm.unmatched_base || [],
+  };
+  if (!eng) return Object.assign({ matched: DATA.host_diffs || [], fallback: false }, baseRes);
   let fallback = false;
   const mapped = (DATA.host_diffs || []).map(hd => {
     if (hd.has_engine_diff === false || !hd.by_engine || !hd.by_engine[eng]) {
       fallback = true;
       return hd;
     }
-    const sub = hd.by_engine[eng];
-    return Object.assign({}, hd, {
-      resolved_count: sub.resolved_count,
-      added_count: sub.added_count,
-      persisted_count: sub.persisted_count,
-      resolved_sample: sub.resolved_sample,
-      added_sample: sub.added_sample,
-    });
+    return Object.assign({}, hd, hd.by_engine[eng]);
   });
-  return { diffs: mapped, fallback };
+  return Object.assign({ matched: mapped, fallback }, baseRes);
 }
 
 function showDefaultDiff() {
   selectedBaseDoc = null;
   selectedBaseLabel = '';
   const eng = diffEng.value;
-  const { diffs, fallback } = getDefaultDiffsForEngine(eng);
+  const diffRes = getDefaultDiffsForEngine(eng);
   const engText = eng ? `｜工具：${eng.toUpperCase()}` : '';
   diffStatus.textContent = `目前比較基準：預設（自動配對各主機最近一次歷史紀錄${engText}）。`;
-  renderDiffList(diffs, DEFAULT_DIFF_EMPTY, fallback);
+  renderDiffList(diffRes, DEFAULT_DIFF_EMPTY, diffRes.fallback);
 }
 
 function applyBaselineSummary(prevDoc, label, curDoc) {
@@ -2078,12 +2489,12 @@ function applyBaselineSummary(prevDoc, label, curDoc) {
     return;
   }
   const eng = diffEng.value;
-  const diffs = computeHostDiffs(curDoc, prevDoc, eng);
+  const diffRes = computeHostDiffs(curDoc, prevDoc, eng);
   const fallback = Boolean(eng && (!summaryHasEngines(curDoc) || !summaryHasEngines(prevDoc)));
   const baseLabel = label || prevDoc.report_dir || '所選報告';
   const engText = eng && !fallback ? `｜工具：${eng.toUpperCase()}` : '';
   diffStatus.textContent = `目前比較基準：${baseLabel}${prevDoc.generated_at ? `（${prevDoc.generated_at}）` : ''}${engText}`;
-  renderDiffList(diffs, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`, fallback);
+  renderDiffList(diffRes, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`, fallback);
 }
 
 showDefaultDiff();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ucss-pack v0.3.2 — Web Console</title>
+  <title>ucss-pack v0.3.3 — Web Console</title>
   <style>
     :root {
       /* Canonical 品牌色彩 */
@@ -816,6 +816,12 @@
     }
     .hosts-table td { word-break: break-word; }
     .hosts-table th:last-child, .hosts-table td:last-child { white-space: nowrap; }
+    .reports-table { table-layout: fixed; }
+    .reports-table th, .reports-table td { padding: 0.5rem 0.45rem; }
+    .reports-table td { word-break: break-word; overflow-wrap: anywhere; }
+    .reports-table th:last-child, .reports-table td:last-child { white-space: nowrap; }
+    .reports-actions { display: inline-flex; flex-wrap: nowrap; gap: 0.3rem; align-items: center; }
+    .reports-actions .p-button--sm { padding: 0.2rem 0.45rem; font-size: 0.76rem; white-space: nowrap; }
 
     .text-muted { color: var(--canonical-text-muted); }
     .small { font-size: 0.8125rem; }
@@ -834,7 +840,7 @@
         </svg>
       </button>
       <span class="brand-title">ucss-pack</span>
-      <span id="versionBadge" class="brand-ver">v0.3.2</span>
+      <span id="versionBadge" class="brand-ver">v0.3.3</span>
     </div>
     <div class="topbar-right">
       <span id="modeBadge" class="top-pill top-pill--online" title="目前網路與掃描模式（階段 3 離線包支援預留）">Online 模式</span>
@@ -1210,7 +1216,7 @@
           <div class="page-header">
             <div>
               <h1>歷史報告檢視</h1>
-              <p class="page-subtitle">點選「內嵌預覽」在下方開啟，或按「另開新視窗」並排比對多份報告（5 頁籤與延遲載入 Diff 皆可正常運作）。</p>
+              <p class="page-subtitle">點選「預覽」在下方開啟，或按「另開 ↗」並排比對多份報告（5 頁籤與延遲載入 Diff 皆可正常運作）。</p>
             </div>
             <div class="btn-row">
               <button class="p-button" type="button" onclick="loadReports()">重新整理清單</button>
@@ -1219,15 +1225,15 @@
 
           <div class="p-card">
             <div class="table-wrap">
-              <table>
+              <table class="reports-table">
                 <thead>
                   <tr>
-                    <th>報告時間戳</th>
-                    <th>模式</th>
+                    <th style="width:176px;">報告／產出時間</th>
+                    <th style="width:70px;">模式</th>
                     <th>目標主機／映像</th>
-                    <th>活躍漏洞</th>
-                    <th>可修補高風險</th>
-                    <th style="width:295px;">操作</th>
+                    <th style="width:76px;">活躍漏洞</th>
+                    <th style="width:96px;">可修補高風險</th>
+                    <th style="width:218px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="reportsTableBody">
@@ -1765,7 +1771,7 @@
       const st = await api('/api/status');
       state.status = st;
 
-      const ver = String(st.version || '0.3.2').replace(/^v/i, '');
+      const ver = String(st.version || '0.3.3').replace(/^v/i, '');
       const commit = st.git_commit ? ` (${st.git_commit})` : '';
       document.title = `ucss-pack v${ver} — Web Console`;
       document.getElementById('versionBadge').textContent = `v${ver}`;
@@ -2356,18 +2362,20 @@
           ? '<span class="p-badge p-badge--warning">Offline</span>'
           : '<span class="p-badge p-badge--info">Online</span>';
         const dirArg = JSON.stringify(dir).replace(/"/g, '&quot;');
+        const genAt = String(r.generated_at || '');
+        const genCompact = genAt.replace(/\s*CST\s*\(\+0800\)$/, '');
         return `<tr>
-          <td><strong class="mono">${esc(dir)}</strong><div class="small text-muted">${esc(r.generated_at || '')}</div></td>
+          <td title="${esc(genAt || dir)}"><strong class="mono">${esc(dir)}</strong>${genCompact ? `<div class="small text-muted">${esc(genCompact)}</div>` : ''}</td>
           <td>${modeBadge}</td>
           <td class="small">${esc(hostsStr)}</td>
           <td class="mono">${r.active_count ?? 0}</td>
           <td class="mono">${r.high_fixable ?? 0}</td>
           <td>
-            <div class="btn-row">
-              <button class="p-button p-button--sm p-button--positive" type="button" onclick="openReportInViewer(${dirArg})">內嵌預覽</button>
-              <a class="p-button p-button--sm" href="${url}" target="_blank" rel="noopener">另開新視窗 ↗</a>
-              <a class="p-button p-button--sm" href="${csvUrl}" download>下載 CSV</a>
-              <button class="p-button p-button--sm p-button--danger" type="button" onclick="deleteReport(${dirArg})">刪除</button>
+            <div class="reports-actions">
+              <button class="p-button p-button--sm p-button--positive" type="button" title="在下方內嵌預覽報告" onclick="openReportInViewer(${dirArg})">預覽</button>
+              <a class="p-button p-button--sm" href="${url}" target="_blank" rel="noopener" title="在新視窗開啟完整報告">另開 ↗</a>
+              <a class="p-button p-button--sm" href="${csvUrl}" download title="下載 findings.csv">CSV</a>
+              <button class="p-button p-button--sm p-button--danger" type="button" title="刪除此報告" onclick="deleteReport(${dirArg})">刪除</button>
             </div>
           </td>
         </tr>`;

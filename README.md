@@ -1,4 +1,4 @@
-# ucss-pack v0.3.2 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.3 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -54,7 +54,7 @@ chmod +x scanpack.sh collector.py report_gen.py web_console.py
 ./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
 ./scanpack.sh --skip-welcome   # Jump straight to the main menu
 ./scanpack.sh --help           # Show CLI help without entering TUI
-./scanpack.sh --version        # Print ucss-pack v0.3.1
+./scanpack.sh --version        # Print ucss-pack v0.3.3
 ```
 
 Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
@@ -103,7 +103,7 @@ python3 collector.py collect
 Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
 
 - `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
-- `scanpack.sh --version` — Print `ucss-pack v0.3.1` and exit 0
+- `scanpack.sh --version` — Print `ucss-pack v0.3.3` and exit 0
 - `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
