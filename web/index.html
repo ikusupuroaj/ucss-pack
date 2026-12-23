@@ -51,6 +51,16 @@
       overflow-x: hidden;
     }
 
+    /* Auth-locked pre-check state prevents background flicker */
+    body.auth-locked .topbar,
+    body.auth-locked .shell,
+    body.auth-locked .log-drawer {
+      display: none;
+    }
+    body.auth-locked #authModalBackdrop.open {
+      background: rgba(44, 0, 30, 0.94);
+    }
+
     a { color: var(--canonical-info); text-decoration: none; }
     a:hover { color: var(--canonical-orange); text-decoration: underline; }
     code, pre, .mono { font-family: var(--font-mono); }
@@ -504,6 +514,7 @@
     .p-badge--warning { background: #FFF8E1; color: #8F6B00; border: 1px solid var(--canonical-warning); }
     .p-badge--danger  { background: #FDF0F0; color: #900; border: 1px solid var(--canonical-danger); }
     .p-badge--info    { background: #EBF4FD; color: #004E9E; border: 1px solid var(--canonical-info); }
+    .p-badge--orange  { background: #FFF3EE; color: #C74415; border: 1px solid var(--canonical-orange); }
     .p-badge--muted   { background: var(--canonical-bg-paper); color: var(--canonical-text-muted); border: 1px solid var(--canonical-border); }
     .p-badge--pro     { background: var(--canonical-aubergine-dark); color: #FFFFFF; }
 
@@ -701,28 +712,110 @@
       margin-top: 0.5rem;
     }
 
-    /* Toast */
+    /* Toast (bottom center above status bar, never covering top-right CTA buttons) */
     .toast-wrap {
       position: fixed;
-      top: calc(var(--topbar-h) + 0.75rem);
-      right: 1rem;
+      bottom: 68px;
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 250;
       display: flex;
       flex-direction: column;
+      align-items: center;
       gap: 0.5rem;
-      max-width: 380px;
+      max-width: min(560px, calc(100vw - 2rem));
+      pointer-events: none;
     }
     .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      min-width: 260px;
       background: var(--canonical-aubergine-dark);
       color: #FFFFFF;
       border-left: 4px solid var(--canonical-orange);
       border-radius: 3px;
       padding: 0.65rem 0.9rem;
       font-size: 0.85rem;
-      box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+      box-shadow: 0 4px 16px rgba(0,0,0,0.24);
     }
     .toast--err { border-left-color: var(--canonical-danger); }
     .toast--ok { border-left-color: var(--canonical-success); }
+    .toast-close {
+      background: transparent;
+      border: none;
+      color: rgba(255,255,255,0.78);
+      font-size: 1.15rem;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0 0.2rem;
+      flex-shrink: 0;
+    }
+    .toast-close:hover { color: #FFFFFF; }
+
+    /* Advanced collapsible & inline SSH test result */
+    .adv-details {
+      margin-top: 0.9rem;
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      background: var(--canonical-bg-paper);
+      padding: 0.55rem 0.85rem;
+    }
+    .adv-details summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--canonical-text);
+      user-select: none;
+    }
+    .adv-details[open] summary {
+      margin-bottom: 0.75rem;
+      padding-bottom: 0.45rem;
+      border-bottom: 1px solid var(--canonical-border-light);
+    }
+    .adhoc-result {
+      display: none;
+      margin-top: 0.85rem;
+      padding: 0.65rem 0.85rem;
+      border-radius: 3px;
+      border: 1px solid var(--canonical-border);
+      border-left: 4px solid var(--canonical-info);
+      background: var(--canonical-bg-paper);
+      font-size: 0.84rem;
+    }
+    .adhoc-result.open { display: block; }
+    .adhoc-result--ok { border-left-color: var(--canonical-success); background: #F2FBF4; color: #0E5C1A; }
+    .adhoc-result--err { border-left-color: var(--canonical-danger); background: #FDF0F0; color: #900; }
+    .scan-mode-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.65rem;
+    }
+    @media (max-width: 900px) { .scan-mode-list { grid-template-columns: 1fr; } }
+    .scan-mode-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      padding: 0.65rem 0.8rem;
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      background: var(--canonical-bg-white);
+      cursor: pointer;
+    }
+    .scan-mode-card:has(input:checked) {
+      border-color: var(--canonical-orange);
+      background: #FFF8F5;
+    }
+    .scan-mode-sub {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--canonical-text-muted);
+      margin-top: 0.1rem;
+    }
+    .hosts-table td { word-break: break-word; }
+    .hosts-table th:last-child, .hosts-table td:last-child { white-space: nowrap; }
 
     .text-muted { color: var(--canonical-text-muted); }
     .small { font-size: 0.8125rem; }
@@ -731,7 +824,7 @@
     .mb-1 { margin-bottom: 0.5rem; }
   </style>
 </head>
-<body>
+<body class="auth-locked">
   <!-- Top Bar -->
   <header class="topbar">
     <div class="topbar-left">
@@ -844,11 +937,25 @@
             </div>
           </div>
 
+          <div class="notice notice--orange" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+            <div>
+              <strong>建議順序：</strong>
+              到「<a href="#hosts" onclick="event.preventDefault();switchView('hosts')">被掃描機器</a>」抓清單 →
+              到「<a href="#reports" onclick="event.preventDefault();switchView('reports')">歷史報告</a>」檢視優先修補清單
+            </div>
+            <span id="dashEnginesSummaryPill" class="p-badge p-badge--info">掃描引擎檢查中</span>
+          </div>
+
           <div class="kpi-grid">
+            <div class="kpi-card kpi-card--danger">
+              <div class="kpi-label">高危且可修補</div>
+              <div id="kpiHighFixableVal" class="kpi-value">-</div>
+              <div id="kpiHighFixableNote" class="kpi-note">尚無報告</div>
+            </div>
             <div class="kpi-card kpi-card--orange">
-              <div class="kpi-label">已安裝引擎</div>
-              <div id="kpiEnginesVal" class="kpi-value">-</div>
-              <div id="kpiEnginesNote" class="kpi-note">Trivy / Syft+Grype / OSV</div>
+              <div class="kpi-label">可修補漏洞</div>
+              <div id="kpiFixableVal" class="kpi-value">-</div>
+              <div id="kpiFixableNote" class="kpi-note">尚無報告</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">納管主機數</div>
@@ -859,11 +966,6 @@
               <div class="kpi-label">歷史報告數</div>
               <div id="kpiReportsVal" class="kpi-value">-</div>
               <div id="kpiReportsNote" class="kpi-note">尚未產出報告</div>
-            </div>
-            <div class="kpi-card kpi-card--danger">
-              <div class="kpi-label">最新報告可修補漏洞</div>
-              <div id="kpiFixableVal" class="kpi-value">-</div>
-              <div id="kpiFixableNote" class="kpi-note">高風險／重大：-</div>
             </div>
           </div>
 
@@ -991,23 +1093,20 @@
             </div>
 
             <div class="table-wrap">
-              <table>
+              <table class="hosts-table">
                 <thead>
                   <tr>
                     <th style="width:36px;"><input id="hostsSelectAll" type="checkbox" aria-label="全選主機"></th>
-                    <th>別名 (Alias)</th>
-                    <th>連線目標</th>
-                    <th>Port</th>
-                    <th>跳板機 (ProxyJump)</th>
-                    <th>SSH 金鑰</th>
-                    <th>OS 類型</th>
-                    <th>狀態</th>
-                    <th>額外路徑</th>
-                    <th style="width:140px;">操作</th>
+                    <th>別名</th>
+                    <th>負責人</th>
+                    <th>連線位址</th>
+                    <th style="width:82px;">系統</th>
+                    <th style="width:68px;">狀態</th>
+                    <th style="width:128px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="hostsTableBody">
-                  <tr><td colspan="10" class="text-muted">載入中...</td></tr>
+                  <tr><td colspan="7" class="text-muted">載入中...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1049,10 +1148,28 @@
             <div class="form-grid">
               <div class="form-field form-field--full">
                 <label>掃描模式</label>
-                <div class="btn-row">
-                  <label class="check-row"><input type="radio" name="scanMode" value="collected" checked onchange="onScanModeChange()"><span>離線採集資料夾（collected/）</span></label>
-                  <label class="check-row"><input type="radio" name="scanMode" value="image" onchange="onScanModeChange()"><span>容器映像 .tar（images/）</span></label>
-                  <label class="check-row"><input type="radio" name="scanMode" value="local" onchange="onScanModeChange()"><span>本機唯讀掃描（/）</span></label>
+                <div class="scan-mode-list">
+                  <label class="scan-mode-card">
+                    <input type="radio" name="scanMode" value="collected" checked onchange="onScanModeChange()">
+                    <span>
+                      <strong>掃描已抓回的主機資料（推薦）</strong>
+                      <span class="scan-mode-sub">讀取 <code>collected/</code> 批次資料夾</span>
+                    </span>
+                  </label>
+                  <label class="scan-mode-card">
+                    <input type="radio" name="scanMode" value="local" onchange="onScanModeChange()">
+                    <span>
+                      <strong>掃描本機系統</strong>
+                      <span class="scan-mode-sub">唯讀檢查目前這台機器（<code>/</code>）</span>
+                    </span>
+                  </label>
+                  <label class="scan-mode-card">
+                    <input type="radio" name="scanMode" value="image" onchange="onScanModeChange()">
+                    <span>
+                      <strong>掃描容器打包檔（.tar）</strong>
+                      <span class="scan-mode-sub">讀取 <code>images/</code> 內的容器映像檔</span>
+                    </span>
+                  </label>
                 </div>
               </div>
 
@@ -1073,9 +1190,12 @@
 
               <div class="form-field form-field--full">
                 <label class="check-row">
-                  <input id="scanOfflineChk" type="checkbox">
+                  <input id="scanOfflineChk" type="checkbox" onchange="updateOfflineOsvWarning()">
                   <span>以純離線模式（<code>--offline</code>）執行並標記報告</span>
                 </label>
+                <div id="scanOfflineOsvWarn" class="notice notice--warn small mt-1" style="display:none;margin-bottom:0;">
+                  提醒：目前 OSV-Scanner 尚未建立本機快取，純離線掃描時僅會比對既有快取，OS 漏洞改由 Trivy 與 Grype 涵蓋。
+                </div>
               </div>
             </div>
 
@@ -1107,7 +1227,7 @@
                     <th>目標主機／映像</th>
                     <th>活躍漏洞</th>
                     <th>可修補高風險</th>
-                    <th style="width:210px;">操作</th>
+                    <th style="width:295px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="reportsTableBody">
@@ -1137,12 +1257,15 @@
           <div class="page-header">
             <div>
               <h1>例外與風險接受清單</h1>
-              <p class="page-subtitle">寫入 <code>exceptions/ignore.json</code>，掃描產出報告時會將符合條件的項目歸類至「已接受例外」。</p>
+              <p class="page-subtitle">將確認已緩解或暫時接受風險的漏洞加入清單，之後產生報告時會自動歸類至「已接受例外」，不重複列入待修補項目。</p>
             </div>
           </div>
 
           <div class="p-card p-card--highlight">
             <h2>新增例外規則</h2>
+            <div id="excPrefillNotice" class="notice notice--orange small" style="display:none;">
+              已從報告帶入，填寫理由後按新增即可。
+            </div>
             <form id="exceptionForm" onsubmit="submitException(event)">
               <div class="form-grid">
                 <div class="form-field">
@@ -1151,7 +1274,10 @@
                 </div>
                 <div class="form-field">
                   <label for="excTarget">適用目標（主機或映像）</label>
-                  <input id="excTarget" type="text" value="*" placeholder="* 代表全部">
+                  <input id="excTarget" type="text" list="exceptionHostList" value="*" placeholder="* 代表全部主機">
+                  <datalist id="exceptionHostList">
+                    <option value="*">全部主機（*）</option>
+                  </datalist>
                 </div>
                 <div class="form-field">
                   <label for="excPackage">適用套件名稱</label>
@@ -1214,11 +1340,21 @@
               <div id="cleanSizeWork" class="kpi-value mt-1 mb-1" style="font-size:1.35rem;">-</div>
               <button class="p-button p-button--danger" type="button" onclick="confirmClean('work', '暫存工作區 (work/)')">清空 work/</button>
             </div>
-            <div class="p-card">
+            <div class="p-card p-card--highlight">
               <h3>歷史報告 (<code>reports/</code>)</h3>
               <p class="small text-muted">過去產出的 HTML、CSV 與 JSON 報告。</p>
               <div id="cleanSizeReports" class="kpi-value mt-1 mb-1" style="font-size:1.35rem;">-</div>
-              <button class="p-button p-button--danger" type="button" onclick="confirmClean('reports', '歷史報告 (reports/)')">清空 reports/</button>
+              <div class="btn-row mb-1" style="align-items:center;">
+                <span class="small">只保留最近</span>
+                <input id="cleanReportsKeepInput" type="number" min="1" max="100" value="5" aria-label="保留最近幾份報告" style="width:68px;padding:0.25rem 0.4rem;text-align:center;">
+                <span class="small">份報告</span>
+              </div>
+              <div class="btn-row">
+                <button class="p-button p-button--positive p-button--sm" type="button" onclick="confirmCleanReportsKeep()">保留最近 N 份（刪更早舊報告）</button>
+              </div>
+              <div style="border-top:1px solid var(--canonical-border-light);margin-top:0.85rem;padding-top:0.75rem;">
+                <button class="p-button p-button--danger p-button--sm" type="button" onclick="confirmClean('reports', '全部歷史報告 (reports/)')">清空全部 reports/</button>
+              </div>
             </div>
             <div class="p-card">
               <h3>資料庫快取 (<code>cache/</code>)</h3>
@@ -1243,7 +1379,7 @@
       </div>
       <div class="btn-row">
         <span id="drawerTimeInfo" class="small mono" style="color:#BBB;"></span>
-        <span id="drawerChevron" style="color:#FFF;">▴</span>
+        <span id="drawerChevron" style="color:#FFF;">展開日誌 ▴</span>
       </div>
     </div>
     <div class="log-drawer-body">
@@ -1259,66 +1395,84 @@
         <h2 id="hostModalTitle">新增主機</h2>
         <button class="p-button p-button--sm" type="button" onclick="closeHostModal()">關閉</button>
       </div>
-      <div class="notice notice--orange small">
-        <strong>驗證規範：</strong>僅支援 SSH Key 驗證（含 <code>~/.ssh/config</code> 與 <code>ProxyJump</code> 跳板機），不接受也不儲存任何登入密碼。
+      <div class="notice notice--orange small" style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+        <div><strong>僅支援 SSH Key 驗證：</strong>不接受也不儲存密碼。</div>
+        <a href="/guide?step=6" target="_blank" rel="noopener" style="font-weight:700;white-space:nowrap;">不知道怎麼填？開啟「問 IT 的 4 句話」 ↗</a>
       </div>
       <form id="hostForm" onsubmit="submitHostForm(event)">
         <input id="hostEditOriginalAlias" type="hidden">
         <div class="form-grid">
           <div class="form-field">
-            <label for="fAlias">主機別名 (alias) *</label>
+            <label for="fAlias">主機別名 *</label>
             <input id="fAlias" type="text" required placeholder="例如 web-prod-01">
             <span class="form-hint">僅允許英數字、<code>.</code>、<code>_</code> 與 <code>-</code>。</span>
           </div>
           <div class="form-field">
-            <label for="fOsFamily">OS 類型</label>
-            <select id="fOsFamily">
-              <option value="auto">auto（自動偵測）</option>
-              <option value="debian">debian（Ubuntu / Debian）</option>
-              <option value="rhel">rhel（RHEL / Rocky / Alma）</option>
-              <option value="alpine">alpine（Alpine Linux）</option>
-            </select>
+            <label for="fHost">主機 IP 或網址 *</label>
+            <input id="fHost" type="text" placeholder="例如 192.0.2.10 或 web01.internal">
           </div>
           <div class="form-field">
-            <label for="fHost">主機 IP 或 FQDN</label>
-            <input id="fHost" type="text" placeholder="若改填 ssh_config_host 可留空">
+            <label for="fUser">登入帳號 *</label>
+            <input id="fUser" type="text" placeholder="例如 ubuntu">
           </div>
           <div class="form-field">
             <label for="fPort">SSH Port</label>
             <input id="fPort" type="number" min="1" max="65535" value="22">
-            <span class="form-hint">非預設 22 port 請直接修改（1–65535）。</span>
-          </div>
-          <div class="form-field">
-            <label for="fUser">SSH 使用者名稱</label>
-            <input id="fUser" type="text" placeholder="例如 ubuntu">
-          </div>
-          <div class="form-field">
-            <label for="fKeyPath">SSH 私鑰路徑</label>
-            <input id="fKeyPath" type="text" value="~/.ssh/id_ed25519" placeholder="~/.ssh/id_ed25519">
-          </div>
-          <div class="form-field">
-            <label for="fSshConfig">ssh_config_host（選填）</label>
-            <input id="fSshConfig" type="text" placeholder="對應 ~/.ssh/config 的 Host 別名">
-          </div>
-          <div class="form-field">
-            <label for="fProxyJump">ProxyJump 跳板機（選填）</label>
-            <input id="fProxyJump" type="text" placeholder="例如 jumpuser@bastion.example.com">
+            <span class="form-hint">預設 22；若有自訂埠號請直接修改。</span>
           </div>
           <div class="form-field form-field--full">
-            <label for="fAppPaths">額外應用程式相依路徑（選填，逗號或換行分隔絕對路徑）</label>
-            <textarea id="fAppPaths" rows="2" placeholder="例如 /opt/app/requirements.txt, /srv/web/package-lock.json"></textarea>
-          </div>
-          <div class="form-field form-field--full">
-            <label for="fNotes">備註（選填）</label>
-            <input id="fNotes" type="text" placeholder="主機用途或環境說明">
+            <label for="fOwner">負責人／維運團隊（選填，直接帶進報告）</label>
+            <input id="fOwner" type="text" maxlength="120" placeholder="例如 SRE 團隊 / 王小明">
           </div>
           <div class="form-field form-field--full">
             <label class="check-row"><input id="fEnabled" type="checkbox" checked><span>啟用此主機（納入全部測試與批次採集）</span></label>
           </div>
         </div>
-        <div class="btn-row mt-2" style="justify-content:flex-end;">
-          <button class="p-button" type="button" onclick="closeHostModal()">取消</button>
-          <button class="p-button p-button--positive" type="submit">儲存主機</button>
+
+        <details id="hostAdvancedDetails" class="adv-details">
+          <summary>進階設定（SSH 私鑰、跳板機、SSH 設定別名、額外路徑與備註）</summary>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="fKeyPath">SSH 私鑰路徑</label>
+              <input id="fKeyPath" type="text" value="~/.ssh/id_ed25519" placeholder="~/.ssh/id_ed25519">
+            </div>
+            <div class="form-field">
+              <label for="fSshConfig">SSH 設定別名（ssh_config_host，選填）</label>
+              <input id="fSshConfig" type="text" placeholder="對應 ~/.ssh/config 的 Host 別名">
+            </div>
+            <div class="form-field">
+              <label for="fProxyJump">跳板機（ProxyJump，選填）</label>
+              <input id="fProxyJump" type="text" placeholder="例如 jumpuser@bastion.example.com">
+              <span class="form-hint">格式：<code>帳號@跳板機IP</code>（例如 <code>ops@10.0.0.5</code>）。</span>
+            </div>
+            <div class="form-field">
+              <label for="fOsFamily">作業系統類型</label>
+              <select id="fOsFamily">
+                <option value="auto">auto（自動偵測）</option>
+                <option value="debian">debian（Ubuntu / Debian）</option>
+                <option value="rhel">rhel（RHEL / Rocky / Alma）</option>
+                <option value="alpine">alpine（Alpine Linux）</option>
+              </select>
+            </div>
+            <div class="form-field form-field--full">
+              <label for="fAppPaths">額外應用程式路徑（選填）</label>
+              <textarea id="fAppPaths" rows="2" placeholder="選填，逗號或換行分隔絕對路徑，例如 /opt/app/requirements.txt, /srv/web/package-lock.json"></textarea>
+            </div>
+            <div class="form-field form-field--full">
+              <label for="fNotes">備註（選填）</label>
+              <input id="fNotes" type="text" placeholder="主機用途或環境說明">
+            </div>
+          </div>
+        </details>
+
+        <div id="adhocTestResult" class="adhoc-result"></div>
+
+        <div class="btn-row mt-2" style="justify-content:space-between;">
+          <button id="testAdhocHostBtn" class="p-button" type="button" onclick="testAdhocHost()">先測試連線</button>
+          <div class="btn-row">
+            <button class="p-button" type="button" onclick="closeHostModal()">取消</button>
+            <button class="p-button p-button--positive" type="submit">儲存主機</button>
+          </div>
         </div>
       </form>
     </div>
@@ -1344,13 +1498,13 @@
   <div id="authModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-box modal-box--sm">
       <div class="modal-head">
-        <h2>需要 Token 驗證</h2>
+        <h2>請輸入 6 碼登入憑證（Token）</h2>
       </div>
-      <p class="small text-muted mb-1">目前 Web Console 已啟用存取驗證。請貼上啟動終端機輸出的 <code>ACCESS_TOKEN</code>（或透過 <code>--token</code> 指定的金鑰）：</p>
+      <p class="small text-muted mb-1">請輸入啟動畫面顯示的 6 碼小寫英數，或向系統管理員索取。</p>
       <form onsubmit="submitLogin(event)">
         <div class="form-field">
-          <label for="loginTokenInput">存取 Token</label>
-          <input id="loginTokenInput" type="text" required inputmode="latin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="請輸入 6 碼小寫英數 Token">
+          <label for="loginTokenInput">登入憑證</label>
+          <input id="loginTokenInput" type="text" required inputmode="latin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="請輸入 6 碼小寫英數">
         </div>
         <div id="loginErrorMsg" class="small mt-1" style="color:var(--canonical-danger);display:none;"></div>
         <div class="btn-row mt-2" style="justify-content:flex-end;">
@@ -1376,7 +1530,9 @@
       pollTimer: null,
       lastPolledJobStatus: null,
       cleanTargetPending: null,
+      cleanKeepPending: null,
       activeReportDir: null,
+      urlQueryApplied: false,
     };
 
     function esc(s) {
@@ -1400,9 +1556,18 @@
       const wrap = document.getElementById('toastWrap');
       const div = document.createElement('div');
       div.className = 'toast' + (kind === 'err' ? ' toast--err' : kind === 'ok' ? ' toast--ok' : '');
-      div.textContent = msg;
+      const textSpan = document.createElement('span');
+      textSpan.textContent = msg;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'toast-close';
+      closeBtn.setAttribute('aria-label', '關閉通知');
+      closeBtn.textContent = '×';
+      closeBtn.addEventListener('click', () => div.remove());
+      div.appendChild(textSpan);
+      div.appendChild(closeBtn);
       wrap.appendChild(div);
-      setTimeout(() => { div.remove(); }, 4500);
+      setTimeout(() => { if (div.isConnected) div.remove(); }, 4500);
     }
 
     async function api(url, opts = {}) {
@@ -1458,7 +1623,10 @@
       document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.view === viewId);
       });
-      if (viewId === 'scan') loadBrowseTargets();
+      if (viewId === 'scan') {
+        loadBrowseTargets();
+        updateOfflineOsvWarning();
+      }
       if (viewId === 'hosts') loadHosts();
       if (viewId === 'reports') loadReports();
       if (viewId === 'exceptions') loadExceptions();
@@ -1470,10 +1638,12 @@
       const backdrop = document.getElementById('authModalBackdrop');
       const logoutBtn = document.getElementById('logoutBtn');
       if (st.auth_required && !st.authenticated) {
+        document.body.classList.add('auth-locked');
         backdrop.classList.add('open');
         logoutBtn.style.display = 'none';
         return false;
       }
+      document.body.classList.remove('auth-locked');
       backdrop.classList.remove('open');
       logoutBtn.style.display = st.auth_required ? 'inline-flex' : 'none';
       return true;
@@ -1523,10 +1693,12 @@
       try {
         await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ token: tok }) });
         document.getElementById('loginTokenInput').value = '';
+        document.body.classList.remove('auth-locked');
         document.getElementById('authModalBackdrop').classList.remove('open');
         document.getElementById('logoutBtn').style.display = 'inline-flex';
         showToast('登入成功', 'ok');
         await refreshAll();
+        applyUrlQueryPrefill();
       } catch (e) {
         errBox.textContent = e.message;
         errBox.style.display = 'block';
@@ -1561,28 +1733,44 @@
         modeBadge.textContent = 'Online 模式';
       }
 
+      const tools = st.tools || {};
       const enginesMeta = (st.db_metadata && st.db_metadata.engines) || {};
-      const presentDbs = Object.values(enginesMeta).filter(x => x && x.present);
       const dbBadge = document.getElementById('dbFreshBadge');
-      if (presentDbs.length === 0) {
+      const installedOffline = [];
+      if (tools.trivy && tools.trivy.installed) installedOffline.push('trivy');
+      if (tools.grype && tools.grype.installed) installedOffline.push('grype');
+
+      if (installedOffline.length > 0) {
+        const missingOfflineDb = installedOffline.some(k => !(enginesMeta[k] && enginesMeta[k].present));
+        if (missingOfflineDb) {
+          dbBadge.className = 'top-pill top-pill--db-warn';
+          dbBadge.textContent = 'DB：待更新';
+        } else {
+          const maxAge = Math.max(...installedOffline.map(k => Number(enginesMeta[k].age_days || 0)));
+          dbBadge.className = maxAge > 7 ? 'top-pill top-pill--db-warn' : 'top-pill top-pill--db-ok';
+          dbBadge.textContent = maxAge === 0 ? 'DB：今日已更新' : `DB：${maxAge} 天前更新`;
+        }
+      } else if (tools.osv && tools.osv.installed) {
+        dbBadge.className = 'top-pill top-pill--db-ok';
+        dbBadge.textContent = (enginesMeta.osv && enginesMeta.osv.present) ? 'DB：OSV 已快取' : 'DB：OSV 隨掃隨用';
+      } else {
         dbBadge.className = 'top-pill top-pill--db-warn';
         dbBadge.textContent = 'DB：尚無快取';
-      } else {
-        const maxAge = Math.max(...presentDbs.map(x => Number(x.age_days || 0)));
-        dbBadge.className = maxAge > 7 ? 'top-pill top-pill--db-warn' : 'top-pill top-pill--db-ok';
-        dbBadge.textContent = maxAge === 0 ? 'DB：今日已更新' : `DB：${maxAge} 天前更新`;
       }
 
-      // KPI 1: installed engines
-      const tools = st.tools || {};
       const installedNames = [];
       if (tools.trivy && tools.trivy.installed) installedNames.push('Trivy');
       if (tools.grype && tools.grype.installed) installedNames.push('Syft+Grype');
       if (tools.osv && tools.osv.installed) installedNames.push('OSV');
-      document.getElementById('kpiEnginesVal').textContent = `${installedNames.length} / 3`;
-      document.getElementById('kpiEnginesNote').textContent = installedNames.length ? installedNames.join(' · ') : '尚未安裝任何引擎';
+      const engPill = document.getElementById('dashEnginesSummaryPill');
+      if (engPill) {
+        engPill.className = installedNames.length ? 'p-badge p-badge--info' : 'p-badge p-badge--warning';
+        engPill.textContent = installedNames.length
+          ? `已安裝 ${installedNames.length}/3 引擎（${installedNames.join(' · ')}）`
+          : '尚未安裝掃描引擎';
+      }
 
-      // KPI 2: hosts
+      // KPI: hosts
       document.getElementById('kpiHostsVal').textContent = String(st.hosts_count ?? 0);
 
       // Clean sizes
@@ -1593,6 +1781,7 @@
 
       renderToolsTables(tools, enginesMeta);
       syncScanEngineCheckboxes(tools);
+      updateOfflineOsvWarning();
 
       if (st.active_job && st.active_job.id && !state.activeJobId) {
         attachJob(st.active_job.id, false);
@@ -1618,9 +1807,15 @@
             dbAt = esc(r.db.updated_at || r.db.updated_date || '');
             const d = Number(r.db.age_days || 0);
             dbAge = d === 0 ? '<span class="p-badge p-badge--success">今日更新</span>' : `<span class="p-badge ${d > 7 ? 'p-badge--warning' : 'p-badge--info'}">${d} 天前</span>`;
-          } else {
+          } else if (r.key === 'osv' && inst) {
+            dbAt = '隨掃隨用';
+            dbAge = '<span class="p-badge p-badge--info">隨掃隨用（OS 走線上 API；掃 Python/Node 時自動建輕量庫）</span>';
+          } else if (inst) {
             dbAt = '尚未下載';
-            dbAge = '<span class="p-badge p-badge--muted">無快取</span>';
+            dbAge = '<span class="p-badge p-badge--warning">待更新</span>';
+          } else {
+            dbAt = '—';
+            dbAge = '<span class="p-badge p-badge--muted">未安裝</span>';
           }
         }
         return `<tr>
@@ -1640,7 +1835,14 @@
       document.getElementById('toolsTableBody').innerHTML = updateGroups.map(g => {
         const inst = g.tool && g.tool.installed;
         const ver = g.verText || ((g.tool && g.tool.version) || '未安裝');
-        const dbStr = (g.db && g.db.present) ? esc(g.db.updated_date || g.db.updated_at) : '無本機快取';
+        let dbStr = '';
+        if (g.db && g.db.present) {
+          dbStr = esc(g.db.updated_date || g.db.updated_at);
+        } else if (g.val === 'osv' && inst) {
+          dbStr = '<span class="p-badge p-badge--info">隨掃隨用（OS 走線上 API；掃 Python/Node 時自動建輕量庫）</span>';
+        } else {
+          dbStr = inst ? '尚未下載離線資料庫' : '尚未安裝';
+        }
         return `<tr>
           <td><input type="checkbox" name="updateEng" value="${g.val}" checked></td>
           <td><strong>${esc(g.label)}</strong></td>
@@ -1692,40 +1894,66 @@
     }
 
     // Hosts
+    function populateExceptionHostDatalist() {
+      const dl = document.getElementById('exceptionHostList');
+      if (!dl) return;
+      const opts = ['<option value="*">全部主機（*）</option>'];
+      state.hosts.forEach(h => {
+        if (h && h.alias) {
+          opts.push(`<option value="${esc(h.alias)}">${esc(h.alias)}${h.owner ? ' · ' + esc(h.owner) : ''}</option>`);
+        }
+      });
+      dl.innerHTML = opts.join('');
+    }
+
     async function loadHosts() {
+      const prevSelected = new Set(getSelectedHostAliases());
       const res = await api('/api/hosts');
       state.hosts = res.hosts || [];
+      populateExceptionHostDatalist();
+
       const enabledCount = state.hosts.filter(h => h.enabled !== false).length;
       document.getElementById('kpiHostsVal').textContent = String(state.hosts.length);
       document.getElementById('kpiHostsNote').textContent = `已啟用 ${enabledCount} 台 · 僅 SSH Key`;
 
       const tbody = document.getElementById('hostsTableBody');
       if (!state.hosts.length) {
-        tbody.innerHTML = '<tr><td colspan="10" class="text-muted">目前尚無納管主機，請點選右上角「+ 新增主機」。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="text-muted">目前尚無納管主機，請點選右上角「+ 新增主機」。</td></tr>';
+        document.getElementById('hostsSelectAll').checked = false;
         return;
       }
       tbody.innerHTML = state.hosts.map(h => {
         const portNum = Number(h.port || 22);
-        const target = h.ssh_config_host
+        const baseTarget = h.ssh_config_host
           ? `ssh_config:${h.ssh_config_host}`
-          : `${h.user ? h.user + '@' : ''}${h.host || ''}`;
-        const portCell = portNum !== 22
-          ? `${esc(portNum)} <span class="p-badge p-badge--info">自訂</span>`
-          : esc(portNum);
+          : `${h.user ? h.user + '@' : ''}${h.host || ''}${portNum !== 22 ? ':' + portNum : ''}`;
+        const portBadge = portNum !== 22
+          ? ` <span class="p-badge p-badge--orange">自訂埠 ${esc(portNum)}</span>`
+          : '';
+        const metaSubs = [];
+        if (h.proxy_jump) metaSubs.push(`跳板: ${h.proxy_jump}`);
+        if (h.ssh_key_path) metaSubs.push(`金鑰: ${h.ssh_key_path}`);
+        if (Array.isArray(h.app_paths) && h.app_paths.length) metaSubs.push(`額外路徑 ${h.app_paths.length} 個`);
+        const fullTitle = [
+          h.ssh_key_path ? `SSH 私鑰：${h.ssh_key_path}` : '',
+          h.proxy_jump ? `跳板機：${h.proxy_jump}` : '',
+          Array.isArray(h.app_paths) && h.app_paths.length ? `額外路徑：\n${h.app_paths.join('\n')}` : '',
+          h.notes ? `備註：${h.notes}` : '',
+        ].filter(Boolean).join('\n');
         const enabledBadge = h.enabled !== false
           ? '<span class="p-badge p-badge--success">啟用</span>'
           : '<span class="p-badge p-badge--muted">停用</span>';
-        const apps = Array.isArray(h.app_paths) && h.app_paths.length ? `${h.app_paths.length} 個路徑` : '—';
+        const isChecked = prevSelected.has(h.alias) ? 'checked' : '';
         return `<tr>
-          <td><input type="checkbox" class="host-row-chk" value="${esc(h.alias)}"></td>
+          <td><input type="checkbox" class="host-row-chk" value="${esc(h.alias)}" ${isChecked}></td>
           <td><strong>${esc(h.alias)}</strong>${h.notes ? `<div class="small text-muted">${esc(h.notes)}</div>` : ''}</td>
-          <td class="mono small">${esc(target)}</td>
-          <td class="mono small">${portCell}</td>
-          <td class="mono small">${esc(h.proxy_jump || '—')}</td>
-          <td class="mono small">${esc(h.ssh_key_path || '（依 ssh_config）')}</td>
+          <td class="small">${esc(h.owner || '—')}</td>
+          <td title="${esc(fullTitle)}">
+            <div class="mono small">${esc(baseTarget)}${portBadge}</div>
+            ${metaSubs.length ? `<div class="small text-muted mono">${esc(metaSubs.join(' · '))}</div>` : ''}
+          </td>
           <td><span class="p-badge p-badge--info">${esc(h.os_family || 'auto')}</span></td>
           <td>${enabledBadge}</td>
-          <td class="small" title="${esc((h.app_paths || []).join('\n'))}">${esc(apps)}</td>
           <td>
             <div class="btn-row">
               <button class="p-button p-button--sm" type="button" onclick="openHostModal(${JSON.stringify(h.alias).replace(/"/g, '&quot;')})">編輯</button>
@@ -1734,6 +1962,8 @@
           </td>
         </tr>`;
       }).join('');
+
+      document.getElementById('hostsSelectAll').checked = state.hosts.length > 0 && state.hosts.every(h => prevSelected.has(h.alias));
     }
 
     document.getElementById('hostsSelectAll').addEventListener('change', (ev) => {
@@ -1747,8 +1977,15 @@
     function openHostModal(alias = null) {
       const modal = document.getElementById('hostModalBackdrop');
       const title = document.getElementById('hostModalTitle');
+      const advDetails = document.getElementById('hostAdvancedDetails');
+      const adhocBox = document.getElementById('adhocTestResult');
       document.getElementById('hostForm').reset();
       document.getElementById('hostEditOriginalAlias').value = alias || '';
+      if (advDetails) advDetails.open = false;
+      if (adhocBox) {
+        adhocBox.className = 'adhoc-result';
+        adhocBox.textContent = '';
+      }
       if (alias) {
         const h = state.hosts.find(x => x.alias === alias);
         if (!h) return;
@@ -1758,6 +1995,7 @@
         document.getElementById('fHost').value = h.host || '';
         document.getElementById('fPort').value = h.port || 22;
         document.getElementById('fUser').value = h.user || '';
+        document.getElementById('fOwner').value = h.owner || '';
         document.getElementById('fKeyPath').value = h.ssh_key_path || '';
         document.getElementById('fSshConfig').value = h.ssh_config_host || '';
         document.getElementById('fProxyJump').value = h.proxy_jump || '';
@@ -1769,6 +2007,7 @@
         document.getElementById('fPort').value = '22';
         document.getElementById('fKeyPath').value = '~/.ssh/id_ed25519';
         document.getElementById('fOsFamily').value = 'auto';
+        document.getElementById('fOwner').value = '';
         document.getElementById('fEnabled').checked = true;
       }
       modal.classList.add('open');
@@ -1778,14 +2017,11 @@
       document.getElementById('hostModalBackdrop').classList.remove('open');
     }
 
-    async function submitHostForm(ev) {
-      ev.preventDefault();
-      const origAlias = document.getElementById('hostEditOriginalAlias').value;
+    function buildHostPayloadFromForm() {
       const rawPort = document.getElementById('fPort').value.trim();
       const portNum = rawPort === '' ? 22 : Number(rawPort);
       if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-        showToast('SSH Port 必須為 1 至 65535 之間的整數', 'err');
-        return;
+        throw new Error('SSH Port 必須為 1 至 65535 之間的整數');
       }
       const payload = {
         alias: document.getElementById('fAlias').value.trim(),
@@ -1793,6 +2029,7 @@
         host: document.getElementById('fHost').value.trim(),
         port: portNum,
         user: document.getElementById('fUser').value.trim(),
+        owner: document.getElementById('fOwner').value.trim(),
         ssh_key_path: document.getElementById('fKeyPath').value.trim(),
         ssh_config_host: document.getElementById('fSshConfig').value.trim(),
         proxy_jump: document.getElementById('fProxyJump').value.trim(),
@@ -1800,6 +2037,55 @@
         notes: document.getElementById('fNotes').value.trim(),
         enabled: document.getElementById('fEnabled').checked,
       };
+      if (!payload.host && !payload.ssh_config_host) {
+        document.getElementById('fHost').focus();
+        throw new Error('請填寫「主機 IP 或網址」（或在進階設定填寫 ssh_config_host）');
+      }
+      return payload;
+    }
+
+    async function testAdhocHost() {
+      const btn = document.getElementById('testAdhocHostBtn');
+      const box = document.getElementById('adhocTestResult');
+      let payload;
+      try {
+        payload = buildHostPayloadFromForm();
+      } catch (e) {
+        box.className = 'adhoc-result open adhoc-result--err';
+        box.textContent = e.message;
+        return;
+      }
+      btn.disabled = true;
+      box.className = 'adhoc-result open';
+      box.textContent = '正在測試 SSH 連線，請稍候...';
+      try {
+        const res = await api('/api/hosts/test-adhoc', { method: 'POST', body: JSON.stringify(payload) });
+        const r = res.result || {};
+        if (r.ok) {
+          box.className = 'adhoc-result open adhoc-result--ok';
+          box.textContent = `連線成功（${r.duration_ms || 0} ms）· 偵測系統：${r.os_pretty || r.os_detected || '未知'} · Kernel：${r.kernel || '-'}`;
+        } else {
+          box.className = 'adhoc-result open adhoc-result--err';
+          box.textContent = `連線失敗：${r.error || '無法建立 SSH 連線'}${r.duration_ms ? `（${r.duration_ms} ms）` : ''}`;
+        }
+      } catch (e) {
+        box.className = 'adhoc-result open adhoc-result--err';
+        box.textContent = `測試失敗：${e.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function submitHostForm(ev) {
+      ev.preventDefault();
+      const origAlias = document.getElementById('hostEditOriginalAlias').value;
+      let payload;
+      try {
+        payload = buildHostPayloadFromForm();
+      } catch (e) {
+        showToast(e.message, 'err');
+        return;
+      }
       try {
         if (origAlias) {
           await api(`/api/hosts/${encodeURIComponent(origAlias)}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -1828,8 +2114,9 @@
 
     async function runHostsTest(aliases) {
       try {
+        toggleLogDrawer(false);
         const res = await api('/api/hosts/test', { method: 'POST', body: JSON.stringify({ aliases }) });
-        attachJob(res.job.id, true);
+        attachJob(res.job.id, false);
       } catch (e) {
         showToast(e.message, 'err');
       }
@@ -1876,6 +2163,15 @@
     }
 
     // Browse & Scan
+    function updateOfflineOsvWarning() {
+      const warnEl = document.getElementById('scanOfflineOsvWarn');
+      const chk = document.getElementById('scanOfflineChk');
+      if (!warnEl || !chk) return;
+      const osvMeta = state.status && state.status.db_metadata && state.status.db_metadata.engines && state.status.db_metadata.engines.osv;
+      const osvHasCache = !!(osvMeta && osvMeta.present);
+      warnEl.style.display = (chk.checked && !osvHasCache) ? 'block' : 'none';
+    }
+
     function syncScanEngineCheckboxes(tools) {
       const map = {
         trivy: !!(tools.trivy && tools.trivy.installed),
@@ -1912,9 +2208,15 @@
         if (!items.length) {
           sel.innerHTML = '<option value="">（collected/ 目前為空，請先執行 SSH 採集或放入採集目錄）</option>';
         } else {
-          sel.innerHTML = items.map((it, idx) =>
-            `<option value="${esc(it.name)}" ${idx === 0 ? 'selected' : ''}>${esc(it.name)}（${it.host_count} 台主機 · ${esc(it.mtime)}）</option>`
-          ).join('');
+          sel.innerHTML = items.map((it, idx) => {
+            const names = Array.isArray(it.host_names) ? it.host_names : (Array.isArray(it.hosts) ? it.hosts : []);
+            const count = Number(it.host_count ?? names.length);
+            const namesPreview = names.length > 6 ? `${names.slice(0, 6).join(', ')} 等` : names.join(', ');
+            const label = names.length
+              ? `${it.name}（${count} 台：${namesPreview}）`
+              : `${it.name}（${count} 台主機 · ${it.mtime}）`;
+            return `<option value="${esc(it.name)}" ${idx === 0 ? 'selected' : ''}>${esc(label)}</option>`;
+          }).join('');
         }
       } else {
         const items = state.browse.images || [];
@@ -1966,15 +2268,27 @@
       const latest = state.reports[0];
       const latestBtn = document.getElementById('dashOpenLatestBtn');
       if (latest) {
+        const activeTotal = Number(latest.active_count ?? 0);
+        const highFixable = Number(latest.high_fixable ?? 0);
+        const fixableTotal = latest.fixable_total !== undefined ? Number(latest.fixable_total) : highFixable;
+        document.getElementById('kpiHighFixableVal').textContent = String(highFixable);
+        document.getElementById('kpiHighFixableNote').textContent = `最新報告最優先項目 · 來自 ${Array.isArray(latest.hosts) ? latest.hosts.length : 0} 個目標`;
+        document.getElementById('kpiFixableVal').textContent = String(fixableTotal);
+        if (activeTotal > fixableTotal) {
+          document.getElementById('kpiFixableNote').textContent = `總計 ${activeTotal.toLocaleString()} 筆，多數暫無官方修補`;
+        } else if (activeTotal > 0) {
+          document.getElementById('kpiFixableNote').textContent = `總計 ${activeTotal.toLocaleString()} 筆，皆已有官方修補`;
+        } else {
+          document.getElementById('kpiFixableNote').textContent = '目前無活躍漏洞';
+        }
         document.getElementById('kpiReportsNote').textContent = `最新：${latest.generated_at || latest.dir}`;
-        const fixable = latest.fixable_total !== undefined ? latest.fixable_total : (latest.high_fixable ?? '-');
-        document.getElementById('kpiFixableVal').textContent = String(fixable);
-        document.getElementById('kpiFixableNote').textContent = `高風險／重大可修補：${latest.high_fixable ?? 0} · 活躍：${latest.active_count ?? 0}`;
         latestBtn.disabled = false;
       } else {
-        document.getElementById('kpiReportsNote').textContent = '尚未產出報告';
+        document.getElementById('kpiHighFixableVal').textContent = '-';
+        document.getElementById('kpiHighFixableNote').textContent = '尚無報告';
         document.getElementById('kpiFixableVal').textContent = '-';
-        document.getElementById('kpiFixableNote').textContent = '高風險／重大：-';
+        document.getElementById('kpiFixableNote').textContent = '尚無報告';
+        document.getElementById('kpiReportsNote').textContent = '尚未產出報告';
         latestBtn.disabled = true;
       }
 
@@ -1987,11 +2301,14 @@
       }
       tbody.innerHTML = state.reports.map(r => {
         const dir = r.dir;
-        const url = `/reports/${encodeURIComponent(dir)}/report.html`;
+        const encodedDir = encodeURIComponent(dir);
+        const url = `/reports/${encodedDir}/report.html`;
+        const csvUrl = `/reports/${encodedDir}/findings.csv`;
         const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '—';
         const modeBadge = r.scan_mode === 'offline'
           ? '<span class="p-badge p-badge--warning">Offline</span>'
           : '<span class="p-badge p-badge--info">Online</span>';
+        const dirArg = JSON.stringify(dir).replace(/"/g, '&quot;');
         return `<tr>
           <td><strong class="mono">${esc(dir)}</strong><div class="small text-muted">${esc(r.generated_at || '')}</div></td>
           <td>${modeBadge}</td>
@@ -2000,12 +2317,28 @@
           <td class="mono">${r.high_fixable ?? 0}</td>
           <td>
             <div class="btn-row">
-              <button class="p-button p-button--sm p-button--positive" type="button" onclick="openReportInViewer(${JSON.stringify(dir).replace(/"/g, '&quot;')})">內嵌預覽</button>
+              <button class="p-button p-button--sm p-button--positive" type="button" onclick="openReportInViewer(${dirArg})">內嵌預覽</button>
               <a class="p-button p-button--sm" href="${url}" target="_blank" rel="noopener">另開新視窗 ↗</a>
+              <a class="p-button p-button--sm" href="${csvUrl}" download>下載 CSV</a>
+              <button class="p-button p-button--sm p-button--danger" type="button" onclick="deleteReport(${dirArg})">刪除</button>
             </div>
           </td>
         </tr>`;
       }).join('');
+    }
+
+    async function deleteReport(dir) {
+      if (!confirm(`確定要刪除報告「${dir}」嗎？刪除後無法復原。`)) return;
+      try {
+        await api(`/api/reports/${encodeURIComponent(dir)}`, { method: 'DELETE' });
+        if (state.activeReportDir === dir) {
+          closeReportViewer();
+        }
+        showToast(`已刪除報告 ${dir}`, 'ok');
+        await Promise.all([loadReports(), loadStatus()]);
+      } catch (e) {
+        showToast(e.message, 'err');
+      }
     }
 
     function renderSidebarReports() {
@@ -2090,6 +2423,8 @@
         document.getElementById('excId').value = '';
         document.getElementById('excReason').value = '';
         document.getElementById('excExpires').value = '';
+        const prefillNotice = document.getElementById('excPrefillNotice');
+        if (prefillNotice) prefillNotice.style.display = 'none';
         showToast('已新增例外紀錄', 'ok');
         await loadExceptions();
       } catch (e) {
@@ -2110,22 +2445,46 @@
     // Safe Clean
     function confirmClean(target, label) {
       state.cleanTargetPending = target;
+      state.cleanKeepPending = null;
       document.getElementById('cleanModalMsg').innerHTML = `確定要清空 <strong>${esc(label)}</strong> 內的全部檔案嗎？`;
+      document.getElementById('cleanConfirmBtn').textContent = '確認清空';
+      document.getElementById('cleanModalBackdrop').classList.add('open');
+    }
+
+    function confirmCleanReportsKeep() {
+      const raw = document.getElementById('cleanReportsKeepInput').value.trim();
+      const keep = Number(raw);
+      if (!Number.isInteger(keep) || keep < 1 || keep > 100) {
+        showToast('保留份數必須為 1 至 100 的整數', 'err');
+        return;
+      }
+      state.cleanTargetPending = 'reports_keep';
+      state.cleanKeepPending = keep;
+      document.getElementById('cleanModalMsg').innerHTML = `確定只保留最近 <strong>${keep}</strong> 份報告，並刪除更早的舊報告嗎？`;
+      document.getElementById('cleanConfirmBtn').textContent = `保留最近 ${keep} 份`;
       document.getElementById('cleanModalBackdrop').classList.add('open');
     }
 
     function closeCleanModal() {
       state.cleanTargetPending = null;
+      state.cleanKeepPending = null;
       document.getElementById('cleanModalBackdrop').classList.remove('open');
     }
 
     document.getElementById('cleanConfirmBtn').addEventListener('click', async () => {
       const target = state.cleanTargetPending;
+      const keep = state.cleanKeepPending;
       closeCleanModal();
       if (!target) return;
       try {
-        const res = await api('/api/clean', { method: 'POST', body: JSON.stringify({ target }) });
-        attachJob(res.job.id, true);
+        const body = target === 'reports_keep' ? { target, keep } : { target };
+        const res = await api('/api/clean', { method: 'POST', body: JSON.stringify(body) });
+        if (target === 'reports_keep') {
+          showToast(`已清理舊報告：刪除 ${res.deleted_count ?? 0} 份，保留 ${res.kept_count ?? 0} 份`, 'ok');
+          await Promise.all([loadReports(), loadStatus()]);
+        } else if (res.job && res.job.id) {
+          attachJob(res.job.id, true);
+        }
       } catch (e) {
         showToast(e.message, 'err');
       }
@@ -2136,7 +2495,7 @@
       const drawer = document.getElementById('logDrawer');
       const open = forceState !== null ? forceState : !drawer.classList.contains('open');
       drawer.classList.toggle('open', open);
-      document.getElementById('drawerChevron').textContent = open ? '▾' : '▴';
+      document.getElementById('drawerChevron').textContent = open ? '收合日誌 ▾' : '展開日誌 ▴';
     }
     document.getElementById('logToggleTopBtn').addEventListener('click', () => toggleLogDrawer());
 
@@ -2240,12 +2599,37 @@
       }
     }
 
+    function applyUrlQueryPrefill() {
+      if (state.urlQueryApplied) return;
+      state.urlQueryApplied = true;
+      const params = new URLSearchParams(window.location.search);
+      const tab = (params.get('tab') || '').trim();
+      const validTabs = new Set(['dashboard', 'tools', 'hosts', 'scan', 'reports', 'exceptions', 'clean']);
+      if (tab && validTabs.has(tab)) {
+        switchView(tab);
+      }
+      if (tab === 'exceptions') {
+        const cve = (params.get('cve') || '').trim();
+        const target = (params.get('target') || '').trim();
+        const pkg = (params.get('pkg') || '').trim();
+        if (cve) document.getElementById('excId').value = cve;
+        if (target) document.getElementById('excTarget').value = target;
+        if (pkg) document.getElementById('excPackage').value = pkg;
+        const notice = document.getElementById('excPrefillNotice');
+        if (notice && (cve || target || pkg)) {
+          notice.style.display = 'block';
+          document.getElementById('excReason').focus();
+        }
+      }
+    }
+
     (async function boot() {
       initSidebar();
       initTokenInputNormalization();
       const ok = await checkAuthStatus();
       if (ok) {
         await refreshAll();
+        applyUrlQueryPrefill();
       }
     })();
   </script>

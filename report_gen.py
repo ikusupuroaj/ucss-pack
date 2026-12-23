@@ -19,6 +19,7 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
+REPORT_VERSION = "v0.3.0"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
 KIND_LABEL = {
@@ -196,14 +197,45 @@ def is_exception_match(exc_list: list, target: str, cve_id: str, pkg: str):
     return None
 
 
-def parse_runtime(rt_path: str, fallback_name: str, kind: str) -> dict:
+def _load_host_info(rt_path: str, fallback_name: str, target_src: str = "") -> dict:
+    candidates = []
+    if rt_path:
+        rt_dir = os.path.dirname(os.path.abspath(rt_path))
+        candidates.extend([
+            os.path.join(rt_dir, f"{fallback_name}-host_info.json"),
+            os.path.join(rt_dir, "host_info.json"),
+            os.path.join(rt_dir, "meta", "host_info.json"),
+        ])
+    if target_src:
+        candidates.extend([
+            os.path.join(target_src, "meta", "host_info.json"),
+            os.path.join(target_src, "host_info.json"),
+        ])
+    for cp in candidates:
+        loaded = load_json_safe(cp)
+        if isinstance(loaded, dict):
+            return loaded
+    return {}
+
+
+def parse_runtime(rt_path: str, fallback_name: str, kind: str, target_src: str = "") -> dict:
     data = load_json_safe(rt_path)
     if not isinstance(data, dict):
         data = {}
+    host_info = _load_host_info(rt_path, fallback_name, target_src)
     uid = str(data.get("target_uid") or "").strip()
     if not uid:
         seed = f"{kind}:{fallback_name}"
         uid = "name-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+    raw_port = data.get("host_port")
+    if raw_port in (None, ""):
+        raw_port = host_info.get("port")
+    host_port = None
+    if raw_port not in (None, "") and not isinstance(raw_port, bool):
+        try:
+            host_port = int(raw_port)
+        except (TypeError, ValueError):
+            host_port = None
     return {
         "target_uid": uid,
         "image_id": str(data.get("image_id") or "").strip(),
@@ -216,6 +248,11 @@ def parse_runtime(rt_path: str, fallback_name: str, kind: str) -> dict:
         "eol": bool(data.get("eol")),
         "eol_note": data.get("eol_note") or "",
         "modules": data.get("modules") or [],
+        "host_owner": str(data.get("host_owner") or host_info.get("owner") or "").strip(),
+        "host_addr": str(data.get("host_addr") or host_info.get("host") or "").strip(),
+        "host_port": host_port,
+        "host_user": str(data.get("host_user") or host_info.get("user") or "").strip(),
+        "host_notes": str(data.get("host_notes") or host_info.get("notes") or "").strip(),
     }
 
 
@@ -604,7 +641,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
     for t in targets:
         name = t["name"]
         kind = t.get("kind") or "host-collected"
-        runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind)
+        runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind, t.get("src") or "")
         runtimes[name]["kind"] = kind
         packages_by_target[name] = extract_packages_from_sbom(os.path.join(raw_dir, f"{name}.cdx.json"))
         parse_trivy(os.path.join(raw_dir, f"{name}-trivy.json"), name, findings, engine_counts, raw_totals)
@@ -683,6 +720,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
 
     target_cards = []
     target_meta = {}
+    hosts_summary = {}
     host_engine_counts = {}
     blindspots = []
     reboot_count = 0
@@ -742,6 +780,16 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "image_id": rt["image_id"],
             "container_id": rt["container_id"],
         }
+        hosts_summary[name] = {
+            "name": name,
+            "target_uid": rt["target_uid"],
+            "kind": rt["kind"],
+            "owner": rt["host_owner"],
+            "host": rt["host_addr"],
+            "port": rt["host_port"],
+            "user": rt["host_user"],
+            "notes": rt["host_notes"],
+        }
         target_cards.append({
             "name": name,
             "target_uid": rt["target_uid"],
@@ -756,6 +804,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
             "livepatch": rt["livepatch"],
             "eol": rt["eol"],
             "eol_note": rt["eol_note"],
+            "owner": rt["host_owner"],
+            "host_addr": rt["host_addr"],
+            "host_port": rt["host_port"],
+            "host_user": rt["host_user"],
+            "host_notes": rt["host_notes"],
             "active_total": len(t_rows),
             "fixable_total": t_fix,
             "high_fixable": t_hi_fix,
@@ -821,6 +874,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = ""):
         "tool_versions": tool_versions,
         "targets": [t["name"] for t in targets],
         "target_meta": target_meta,
+        "hosts": hosts_summary,
         "packages": packages_by_target,
         "kpis": {
             "target_count": len(targets),
@@ -954,6 +1008,8 @@ tr.detail-row td { background:#F9F9F9; font-size:12.5px; color:#333; padding:10p
 .pager { display:flex; gap:8px; align-items:center; justify-content:flex-end; margin-top:12px; font-size:12.5px; }
 .pager button, .btn-link { padding:5px 12px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; font-family:inherit; font-size:12px; }
 .pager button:disabled { opacity:.45; cursor:default; }
+.btn-csv { display:inline-block; padding:5px 12px; border:1px solid var(--orange); background:var(--orange); color:#fff; border-radius:4px; text-decoration:none; font-size:12px; font-weight:600; white-space:nowrap; }
+.btn-csv:hover { background:#C74415; border-color:#C74415; }
 .eng-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
 .eng-card { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:#FAFAFA; }
 .eng-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
@@ -982,7 +1038,10 @@ footer a { color:var(--aub2); }
       <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span></div>
       <div class="ver-strip" id="toolVerStrip"></div>
     </div>
-    <span class="badge-ver">v0.2.3 單檔離線版</span>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <a class="btn-csv" href="./findings.csv" download="findings.csv">下載完整清單（CSV）</a>
+      <span class="badge-ver">__REPORT_VERSION__ 單檔離線版</span>
+    </div>
   </div>
   <nav class="tabs" id="tabNav">
     <button data-tab="overview" class="active">總覽</button>
@@ -1094,6 +1153,7 @@ footer a { color:var(--aub2); }
         </select>
         <label class="small"><input type="checkbox" id="fFixed"> 只看可修補</label>
         <label class="small"><input type="checkbox" id="fExc"> 顯示已接受例外</label>
+        <a class="btn-csv" href="./findings.csv" download="findings.csv">下載完整清單（CSV）</a>
         <span class="row-count" id="rowCount"></span>
       </div>
       <div style="overflow-x:auto;">
@@ -1150,7 +1210,7 @@ footer a { color:var(--aub2); }
   </section>
 </main>
 <footer>
-  ucss-pack v0.2.3｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
+  ucss-pack __REPORT_VERSION__｜相關參考：<a href="https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program" target="_blank" rel="noopener">Canonical Certified Security Scanner Program</a>
 </footer>
 <script>
 const DATA = __PAYLOAD__;
@@ -1267,7 +1327,8 @@ function renderHosts() {
   const lv = document.getElementById('hLevel').value;
   const list = DATA.target_cards.filter(t => {
     if (lv && t.level !== lv) return false;
-    if (q && !(t.name + ' ' + t.os_pretty + ' ' + t.kernel_running).toLowerCase().includes(q)) return false;
+    const hay = [t.name, t.os_pretty, t.kernel_running, t.owner, t.host_addr, t.host_notes].filter(Boolean).join(' ').toLowerCase();
+    if (q && !hay.includes(q)) return false;
     return true;
   });
   document.getElementById('hCount').textContent = `顯示 ${list.length}／${DATA.target_cards.length} 台`;
@@ -1276,12 +1337,16 @@ function renderHosts() {
     const hT = hc.trivy || { total: t.trivy || 0, fixable: 0, unfixable: 0 };
     const hG = hc.grype || { total: t.grype || 0, fixable: 0, unfixable: 0 };
     const hO = hc.osv || { total: t.osv || 0, fixable: 0, unfixable: 0 };
+    const addrStr = t.host_addr ? (t.host_port ? `${t.host_addr}:${t.host_port}` : t.host_addr) : '';
+    const hasMeta = Boolean(t.owner || addrStr || t.host_notes);
     return `
     <details class="host-acc ${t.level}" ${list.length <= 4 && idx === 0 ? 'open' : ''}>
       <summary>
         <div>
           <strong>${esc(t.name)}</strong>
           <span class="small" style="margin-left:8px;">${esc(t.os_pretty)}</span>
+          ${t.owner ? `<span class="small" style="margin-left:8px;">負責人：<strong>${esc(t.owner)}</strong></span>` : ''}
+          ${addrStr ? `<span class="mono small" style="margin-left:8px;color:var(--muted);">${esc(addrStr)}</span>` : ''}
           ${t.eol ? '<span class="pill eol" style="margin-left:6px;">已過支援 EOL</span>' : ''}
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
         </div>
@@ -1294,6 +1359,8 @@ function renderHosts() {
       <div class="host-body">
         <div class="kv"><b>識別碼（雜湊）</b><span class="mono">${esc(t.target_uid)}</span></div>
         <div class="kv"><b>採集方式</b>${esc(t.kind_label)}</div>
+        <div class="kv"><b>負責人</b>${t.owner ? esc(t.owner) : '<span class="small">未指定</span>'}</div>
+        ${addrStr ? `<div class="kv"><b>主機位址</b><span class="mono">${esc(addrStr)}</span></div>` : ''}
         <div class="kv"><b>執行中核心</b><span class="mono">${esc(t.kernel_running)}</span></div>
         <div class="kv"><b>待重開機</b>${t.reboot_required ? '<strong style="color:#C7162B">是</strong>' : '否'}</div>
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
@@ -1302,6 +1369,7 @@ function renderHosts() {
         <div class="kv"><b>Trivy</b>總計 ${hT.total}（可修 ${hT.fixable}／無修 ${hT.unfixable}）</div>
         <div class="kv"><b>Grype</b>總計 ${hG.total}（可修 ${hG.fixable}／無修 ${hG.unfixable}）</div>
         <div class="kv"><b>OSV-Scanner</b>總計 ${hO.total}（可修 ${hO.fixable}／無修 ${hO.unfixable}）</div>
+        ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
       </div>
@@ -1380,11 +1448,55 @@ function renderTable() {
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
       ${r.excepted ? `<div style="margin-top:4px;"><strong>例外理由：</strong>${esc(r.exception_reason)} ${r.exception_expires ? `（到期：${esc(r.exception_expires)}）` : ''}</div>` : ''}
+      <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.package)}">加入例外</button>
+        <span class="small exc-feedback" style="color:var(--ok);"></span>
+      </div>
     </td></tr>`).join('');
   tb.querySelectorAll('tr.data-row').forEach(tr => {
     tr.addEventListener('click', () => {
       const det = document.getElementById('det-' + tr.dataset.idx);
       det.style.display = det.style.display === 'none' ? '' : 'none';
+    });
+  });
+  tb.querySelectorAll('.btn-add-exc').forEach(btn => {
+    btn.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const tgt = btn.dataset.target || '';
+      const cve = btn.dataset.cve || '';
+      const pkg = btn.dataset.pkg || '';
+      const fb = btn.parentElement.querySelector('.exc-feedback');
+      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+        const url = `/?tab=exceptions&target=${encodeURIComponent(tgt)}&cve=${encodeURIComponent(cve)}&pkg=${encodeURIComponent(pkg)}`;
+        window.open(url, '_blank', 'noopener');
+        if (fb) fb.textContent = '已於新分頁開啟 Web Console 例外設定表單。';
+        return;
+      }
+      const clipText = `${tgt} / ${cve} / ${pkg}`;
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(clipText);
+          copied = true;
+        }
+      } catch (_) {}
+      if (!copied) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = clipText;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (_) {}
+      }
+      if (fb) {
+        fb.textContent = copied
+          ? `已複製（${clipText}），請貼至 Web Console 例外清單。`
+          : `離線模式請手動複製：${clipText}`;
+      }
     });
   });
 }
@@ -1788,7 +1900,7 @@ diffReset.addEventListener('click', () => {
 </script>
 </body>
 </html>"""
-    html_doc = html_template.replace("__PAYLOAD__", payload)
+    html_doc = html_template.replace("__REPORT_VERSION__", REPORT_VERSION).replace("__PAYLOAD__", payload)
     html_path = os.path.join(report_dir, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(html_doc)

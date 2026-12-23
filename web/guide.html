@@ -634,6 +634,59 @@
 
     .muted-note { font-size: 0.84rem; color: var(--canonical-text-muted); margin-top: 0.45rem; }
 
+    kbd {
+      display: inline-block;
+      padding: 0.08rem 0.38rem;
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      font-weight: 700;
+      color: var(--canonical-black);
+      background: var(--canonical-bg-paper);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+    }
+
+    /* Close Guide Fallback Dialog */
+    .close-fallback-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(17, 17, 17, 0.72);
+      z-index: 220;
+      align-items: center;
+      justify-content: center;
+      padding: 1.25rem;
+    }
+    .close-fallback-backdrop.open { display: flex; }
+    .close-fallback-dialog {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-top: 3px solid var(--canonical-orange);
+      border-radius: 3px;
+      max-width: 460px;
+      width: 100%;
+      padding: 1.2rem 1.3rem;
+    }
+    .close-fallback-dialog h3 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--canonical-black);
+      margin-bottom: 0.5rem;
+    }
+    .close-fallback-dialog p {
+      font-size: 0.92rem;
+      color: var(--canonical-text);
+      line-height: 1.6;
+      margin-bottom: 1rem;
+    }
+    .close-fallback-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.55rem;
+    }
+
     @media (max-width: 780px) {
       .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
       .topbar-progress-wrap, .footer-hint { display: none; }
@@ -684,21 +737,37 @@
     <section class="step-page" data-step="1">
       <div class="step-header">
         <div class="step-eyebrow">步驟 1 / 11</div>
-        <h2>登入：拿 6 碼入場券（Token）</h2>
+        <h2>登入：拿 6 碼入場券</h2>
       </div>
       <div class="p-card">
-        <ul class="key-list">
-          <li><strong>本機開啟免登入</strong>：用同一台電腦開瀏覽器通常直接進。</li>
-          <li><strong>區網或遠端要 Token</strong>：看終端機 <code>ACCESS_TOKEN</code>（6 碼小寫英數），或向 IT 索取。</li>
-          <li><strong>自動轉半形小寫</strong>：開到大寫或全形也沒關係，貼上就能進。</li>
-        </ul>
+        <p class="lead-line">同一台電腦本機開啟通常免登入；若是從別台電腦連進來，只要 3 步就能進場：</p>
       </div>
-      <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動 Web Console（0.0.0.0）後顯示 6 碼一次性存取 Token 與 ssh -L 連線指令">
-          <img src="/assets/step-token.png" alt="圖 1：啟動 Web Console（0.0.0.0）後，藍白畫面會顯示 6 碼「一次性存取 Token」與 ssh -L 連線指令">
-          <span class="shot-zoom-badge">點圖可放大</span>
-        </button>
-      </figure>
+      <div class="grid-3">
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">1</span>拿 6 碼小寫英數憑證</strong>
+          <p>向 IT 索取 6 碼小寫英數憑證，或看自己啟動工具時印出的畫面。</p>
+        </div>
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">2</span>貼進網頁登入框</strong>
+          <p>直接貼上就好，就算打成大寫或全形字，系統也會自動轉好。</p>
+        </div>
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">3</span>點登入進總覽</strong>
+          <p>確認後立即進入儀表板，全程不用記任何指令。</p>
+        </div>
+      </div>
+      <details class="ref-box">
+        <summary>我是自己啟動工具的？點這裡看藍白畫面哪裡找 6 碼 Token</summary>
+        <div class="ref-body">
+          <p class="muted-note" style="margin-top:0;margin-bottom:0.6rem;">自己在主機啟動時，藍白畫面會顯示 6 碼「一次性存取 Token」（小寫英數）與遠端連線提示：</p>
+          <figure class="shot-figure" style="margin-bottom:0;">
+            <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動 Web Console（0.0.0.0）後顯示 6 碼一次性存取 Token 與 ssh -L 連線指令">
+              <img src="/assets/step-token.png" alt="圖 1：啟動 Web Console（0.0.0.0）後，藍白畫面會顯示 6 碼「一次性存取 Token」與 ssh -L 連線指令">
+              <span class="shot-zoom-badge">點圖可放大</span>
+            </button>
+          </figure>
+        </div>
+      </details>
     </section>
 
     <!-- 步驟 2 -->
@@ -767,11 +836,11 @@
             </thead>
             <tbody>
               <tr><td><strong>Trivy</strong></td><td>Linux 系統套件與容器映像，速度快</td><td>約 <code>1.9 GB</code></td></tr>
-              <tr><td><strong>Syft + Grype</strong></td><td>產生 SBOM 並做深度漏洞比對</td><td>約 <code>4.1 GB</code></td></tr>
+              <tr><td><strong>Syft + Grype</strong></td><td>整理套件清單（SBOM）並做深度漏洞比對</td><td>約 <code>4.1 GB</code></td></tr>
               <tr><td><strong>OSV-Scanner</strong></td><td>Python、Node.js 等程式相依套件</td><td>約 <code>253 MB</code></td></tr>
             </tbody>
           </table>
-          <p class="muted-note"><strong>斷網環境</strong>：先在有網路的機器按一次更新，把 <code>bin/</code> 與 <code>cache/</code> 整包拷進離線機房，掃描時改勾「純離線模式」即可。</p>
+          <p class="muted-note"><strong>斷網環境</strong>：先在有網路的機器按一次更新，把工具（<code>bin/</code>）與漏洞庫（<code>cache/</code>）整包拷進離線機房，掃描時改勾「純離線模式」即可。</p>
         </div>
       </details>
     </section>
@@ -809,18 +878,19 @@
           <p>如 <code>192.0.2.10</code> 或網域</p>
         </div>
         <div class="mini-card">
-          <strong>Port ＝ 幾號門（預設 22）</strong>
-          <p>有改門號（如 <code>2222</code>）再修改</p>
-        </div>
-        <div class="mini-card">
           <strong>SSH 私鑰 ＝ 掃描機上的門禁卡</strong>
           <p>填掃描機路徑，如 <code>~/.ssh/id_ed25519</code></p>
         </div>
         <div class="mini-card">
-          <strong>跳板機 ＝ 警衛室（選填）</strong>
-          <p>需轉跳才填 <code>帳號@IP</code>，否則留空</p>
+          <strong>負責人 ＝ 聯絡追蹤人</strong>
+          <p>填寫後會直接顯示在報告裡，方便指派修補</p>
+        </div>
+        <div class="mini-card">
+          <strong>進階欄位已收合</strong>
+          <p>門號（Port 預設 22）、跳板機等少用欄位先收起，需要再點開</p>
         </div>
       </div>
+      <p class="muted-note" style="margin-bottom:0.85rem;">提示：新增表單裡直接有「<strong>先測試連線</strong>」按鈕，資料填好先測過綠燈再儲存，省去來回重改。</p>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-hosts.png" data-zoom-alt="被掃描機器清單畫面">
           <img src="/assets/step-hosts.png" alt="ucss-pack 被掃描機器清單">
@@ -862,7 +932,7 @@
         </div>
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">3</span>按橘色「執行唯讀採集」</strong>
-          <p>把系統與套件清單抄回本機 <code>collected/</code>。</p>
+          <p>把系統與套件清單抄回掃描機，存成這次的採集資料。</p>
         </div>
       </div>
       <p class="muted-note" style="margin-bottom:0.85rem;">提示：按鈕位置就在上一步「被掃描機器」畫面表格上方。</p>
@@ -895,8 +965,8 @@
       </div>
       <div class="p-card">
         <ul class="key-list">
-          <li><strong>手動重掃挑資料夾即可</strong>：進「啟動掃描」選已抓回的 <code>collected/</code> 批次。</li>
-          <li><strong>容器 <code>.tar</code> 一般人可略過</strong>：只有掃 Docker / Podman 映像檔時才用。</li>
+          <li><strong>手動重掃挑批次即可</strong>：進「啟動掃描」選已經抓回來的採集資料批次。</li>
+          <li><strong>「映像檔打包檔」一般人可略過</strong>：只有要檢查容器（Docker / Podman）映像檔時才用到。</li>
         </ul>
       </div>
       <figure class="shot-figure">
@@ -939,10 +1009,10 @@
           <table class="ref-table">
             <tbody>
               <tr><th>1. 總覽</th><td>整體 6 張 KPI 卡、風險圓餅圖與三工具對照。</td></tr>
-              <tr><th>2. 主機清單</th><td>逐台紅綠燈狀態、Kernel 版本與 EOL 提醒。</td></tr>
+              <tr><th>2. 主機清單</th><td>逐台紅綠燈狀態、核心版本（Kernel）與停止維護（EOL）提醒。</td></tr>
               <tr><th>3. 工具比較</th><td>比較 Trivy、Grype、OSV 的涵蓋差異。</td></tr>
-              <tr><th>4. 漏洞明細與搜尋</th><td>勾「只看可修補」＋「三工具共識」，直接查要修哪個套件。</td></tr>
-              <tr><th>5. 與上次比較</th><td>自動列出這次新增與已修掉的 CVE 差異。</td></tr>
+              <tr><th>4. 漏洞明細與搜尋</th><td>勾「只看可修補」＋「三工具共識」，直接查要修哪個套件，也能點「加入例外」。</td></tr>
+              <tr><th>5. 與上次比較</th><td>自動列出這次新增與已修掉的漏洞（CVE）差異。</td></tr>
             </tbody>
           </table>
         </div>
@@ -958,8 +1028,9 @@
       <div class="p-card">
         <ul class="key-list">
           <li>點 <code>↗</code> 另開多視窗，就能把新舊報告放左右並排比較。</li>
-          <li>報告第 5 頁籤「與上次比較」，直接看修補前後少了幾筆。</li>
-          <li>在報告頁按 <code>Ctrl+S</code> / <code>Cmd+S</code>，存成單檔 HTML 直接寄主管。</li>
+          <li>報告可直接下載完整試算表 <code>findings.csv</code>，方便用 Excel 篩選或彙整。</li>
+          <li>在報告明細看到確定不影響的項目，直接點該列的「<strong>加入例外</strong>」就能建檔。</li>
+          <li>在報告頁按 <code>Ctrl+S</code> / <code>Cmd+S</code>，存成單檔網頁直接寄給主管。</li>
         </ul>
       </div>
       <figure class="shot-figure">
@@ -990,11 +1061,11 @@
       <div class="grid-2">
         <div class="mini-card mini-card--aubergine">
           <strong>例外清單</strong>
-          <p>記下團隊已確認暫時不修的 CVE 與理由，並設好到期日，到期前報告不會一直亮紅燈。</p>
+          <p>在報告明細直接點「加入例外」，或到這頁記下暫時不修的漏洞與到期日，到期前報告不會一直亮紅燈。</p>
         </div>
         <div class="mini-card mini-card--accent">
           <strong>安全清理</strong>
-          <p>只清空 <code>work/</code>、<code>reports/</code>、<code>cache/</code> 釋放空間，絕不刪主機清單、例外紀錄與採集資料。</p>
+          <p>只清暫存檔、舊報告或資料庫快取，還能選擇「保留最近 N 份報告」；絕不刪主機清單、例外紀錄與採集資料。</p>
         </div>
       </div>
       <figure class="shot-figure">
@@ -1006,7 +1077,7 @@
 
       <details class="ref-box">
         <summary>Q1：公司機房完全斷網怎麼辦？</summary>
-        <div class="ref-body">先找一台能連網的電腦跑一次「工具與更新」，把 <code>bin/</code> 和 <code>cache/</code> 整包複製進離線機房；掃描時勾選「純離線模式」，就能直接比對並產出報告。</div>
+        <div class="ref-body">先找一台能連網的電腦跑一次「工具與更新」，把工具（<code>bin/</code>）和漏洞庫（<code>cache/</code>）整包複製進離線機房；掃描時勾選「純離線模式」，就能直接比對並產出報告。</div>
       </details>
       <details class="ref-box">
         <summary>Q2：掃描會不會拖慢線上主機？</summary>
@@ -1045,6 +1116,17 @@
     </div>
   </div>
 
+  <div id="closeFallbackModal" class="close-fallback-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="closeFallbackTitle" aria-describedby="closeFallbackDesc">
+    <div class="close-fallback-dialog">
+      <h3 id="closeFallbackTitle">無法自動關閉分頁</h3>
+      <p id="closeFallbackDesc"><strong>瀏覽器限制網頁自動關閉分頁：請直接按 <kbd>Ctrl+W</kbd>（Mac 按 <kbd>Cmd+W</kbd>）關閉此分頁，或點下方按鈕回到主控台。</strong></p>
+      <div class="close-fallback-actions">
+        <button id="closeFallbackDismissBtn" class="p-button" type="button">繼續看教學</button>
+        <a id="closeFallbackHomeLink" class="p-button p-button--positive" href="/">直接前往主控台</a>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       const STORAGE_KEY = 'ucss_guide_step';
@@ -1065,6 +1147,10 @@
       const lightboxImg = document.getElementById('lightboxImg');
       const lightboxTitle = document.getElementById('lightboxTitle');
       const lightboxCloseBtn = document.getElementById('lightboxCloseBtn');
+      const closeFallbackModal = document.getElementById('closeFallbackModal');
+      const closeFallbackDismissBtn = document.getElementById('closeFallbackDismissBtn');
+      const closeFallbackHomeLink = document.getElementById('closeFallbackHomeLink');
+      let closeFallbackTimer = null;
 
       let currentStep = 1;
 
@@ -1181,13 +1267,31 @@
         }
       }
 
+      function showCloseFallbackModal() {
+        closeFallbackModal.classList.add('open');
+        if (closeFallbackHomeLink && typeof closeFallbackHomeLink.focus === 'function') {
+          closeFallbackHomeLink.focus();
+        }
+      }
+
+      function hideCloseFallbackModal() {
+        closeFallbackModal.classList.remove('open');
+      }
+
       function closeGuideTab() {
-        window.close();
-        setTimeout(function () {
+        if (closeFallbackTimer) {
+          clearTimeout(closeFallbackTimer);
+          closeFallbackTimer = null;
+        }
+        try {
+          window.close();
+        } catch (_) {}
+        closeFallbackTimer = window.setTimeout(function () {
+          closeFallbackTimer = null;
           if (!window.closed) {
-            window.location.href = '/';
+            showCloseFallbackModal();
           }
-        }, 250);
+        }, 120);
       }
 
       function openLightbox(src, altText) {
@@ -1227,8 +1331,19 @@
 
       closeGuideTopBtn.addEventListener('click', closeGuideTab);
       finishCloseBtn.addEventListener('click', closeGuideTab);
+      closeFallbackDismissBtn.addEventListener('click', hideCloseFallbackModal);
+      closeFallbackModal.addEventListener('click', function (ev) {
+        if (ev.target === closeFallbackModal) hideCloseFallbackModal();
+      });
 
       document.addEventListener('keydown', function (ev) {
+        if (closeFallbackModal.classList.contains('open')) {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            hideCloseFallbackModal();
+          }
+          return;
+        }
         if (lightbox.classList.contains('open')) {
           if (ev.key === 'Escape') {
             ev.preventDefault();

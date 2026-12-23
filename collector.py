@@ -84,6 +84,20 @@ def _check_safe_token(value: str, field_name: str, allow_spaces: bool = False) -
     return s
 
 
+def _clean_owner(raw) -> str:
+    """Sanitize optional host owner/team string: strip control chars/newlines, max 120 chars."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValidationError("owner 必須為字串。")
+    cleaned = "".join(
+        " " if ch in ("\r", "\n", "\t") else ("" if (ord(ch) < 32 or ord(ch) == 127) else ch)
+        for ch in raw
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:120].strip()
+
+
 def validate_alias(alias: str) -> str:
     a = str(alias or "").strip()
     if not a:
@@ -188,6 +202,7 @@ def validate_host_entry(
         enabled = bool(raw_enabled)
 
     notes = str(entry.get("notes") or "").strip()
+    owner = _clean_owner(entry.get("owner"))
 
     if existing_hosts:
         for h in existing_hosts:
@@ -208,6 +223,7 @@ def validate_host_entry(
         "ssh_config_host": ssh_config_host,
         "proxy_jump": proxy_jump,
         "os_family": os_family,
+        "owner": owner,
         "app_paths": app_paths,
         "enabled": enabled,
         "notes": notes,
@@ -540,6 +556,12 @@ def test_host(host_entry: dict, timeout: int = TEST_CMD_TIMEOUT) -> dict:
         "duration_ms": dur_ms,
         "error": "",
     }
+
+
+def test_host_adhoc(raw_entry: dict, timeout: int = TEST_CMD_TIMEOUT) -> dict:
+    """Validate an unsaved/editing host payload strictly (without duplicate alias check) and test SSH."""
+    validated = validate_host_entry(raw_entry, existing_hosts=None)
+    return test_host(validated, timeout=timeout)
 
 
 def _select_target_hosts(aliases: list[str] | None, path: str | None = None) -> tuple[list[dict], list[dict]]:
@@ -922,6 +944,18 @@ def _collect_single_host(host_entry: dict, batch_dir: str) -> dict:
     if os_detected == "unknown" and cfg_os != "auto":
         os_detected = cfg_os
 
+    host_info = {
+        "alias": alias,
+        "host": str(host_entry.get("host") or "").strip() or str(host_entry.get("ssh_config_host") or "").strip(),
+        "port": int(host_entry.get("port") or 22),
+        "user": str(host_entry.get("user") or "").strip(),
+        "owner": _clean_owner(host_entry.get("owner")),
+        "notes": str(host_entry.get("notes") or "").strip(),
+        "os_family": cfg_os or "auto",
+    }
+    _write_meta_file(host_dir, "meta/host_info.json", json.dumps(host_info, ensure_ascii=False, indent=2) + "\n")
+    files_count += 1
+
     return {
         "alias": alias,
         "ok": True,
@@ -1014,6 +1048,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_add.add_argument("--ssh-config-host", default="")
     p_add.add_argument("--proxy-jump", default="")
     p_add.add_argument("--os-family", default="auto", choices=VALID_OS_FAMILIES)
+    p_add.add_argument("--owner", default="")
     p_add.add_argument("--app-paths", default="")
     p_add.add_argument("--disabled", action="store_true")
     p_add.add_argument("--notes", default="")
@@ -1030,6 +1065,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_upd.add_argument("--ssh-config-host", default=None)
     p_upd.add_argument("--proxy-jump", default=None)
     p_upd.add_argument("--os-family", default=None, choices=VALID_OS_FAMILIES)
+    p_upd.add_argument("--owner", default=None)
     p_upd.add_argument("--app-paths", default=None)
     grp_en = p_upd.add_mutually_exclusive_group()
     grp_en.add_argument("--enabled", action="store_true", default=None)
@@ -1083,6 +1119,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
                 "ssh_config_host": args.ssh_config_host,
                 "proxy_jump": args.proxy_jump,
                 "os_family": args.os_family,
+                "owner": args.owner,
                 "app_paths": args.app_paths,
                 "enabled": not args.disabled,
                 "notes": args.notes,
@@ -1100,7 +1137,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "update":
             patch = {}
-            for fld in ("alias", "host", "port", "user", "ssh_key_path", "ssh_config_host", "proxy_jump", "os_family", "app_paths", "notes"):
+            for fld in ("alias", "host", "port", "user", "ssh_key_path", "ssh_config_host", "proxy_jump", "os_family", "owner", "app_paths", "notes"):
                 val = getattr(args, fld)
                 if val is not None:
                     patch[fld] = val

@@ -16,6 +16,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -40,7 +41,8 @@ import report_gen  # noqa: E402
 
 TZ_TPE = timezone(timedelta(hours=8))
 VALID_ENGINES = ("trivy", "grype", "osv")
-VALID_CLEAN_TARGETS = ("work", "reports", "cache")
+VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache")
+SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
 COOKIE_NAME = "ucss_token"
 SAFE_TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -526,7 +528,7 @@ class ConsoleContext:
                     continue
                 host_names = []
                 try:
-                    for sub in sorted(entry.iterdir()):
+                    for sub in sorted(entry.iterdir(), key=lambda p: p.name):
                         if not sub.name.startswith(".") and sub.is_dir():
                             host_names.append(sub.name)
                 except OSError:
@@ -537,6 +539,7 @@ class ConsoleContext:
                     "mtime_epoch": int(mtime),
                     "host_count": len(host_names),
                     "hosts": host_names[:10],
+                    "host_names": host_names,
                 })
         collected_items.sort(key=lambda x: (x["mtime_epoch"], x["name"]), reverse=True)
 
@@ -884,6 +887,48 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
             return
 
+        if path.startswith("/api/reports/"):
+            raw_ts = unquote(path[len("/api/reports/"):])
+            if (
+                not raw_ts
+                or "/" in raw_ts
+                or "\\" in raw_ts
+                or "\x00" in raw_ts
+                or raw_ts in (".", "..")
+                or ".." in raw_ts
+                or not SAFE_REPORT_NAME_RE.match(raw_ts)
+            ):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "無效的報告目錄名稱。"})
+                return
+            reports_base = self.ctx.reports_dir.resolve()
+            candidate = reports_base / raw_ts
+            if candidate.is_symlink():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "拒絕刪除符號連結報告目錄。"})
+                return
+            target_dir = candidate.resolve()
+            if target_dir.parent != reports_base:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "報告路徑超出允許範圍。"})
+                return
+            if not target_dir.exists() or not target_dir.is_dir():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"找不到報告目錄：{raw_ts}"})
+                return
+            active = self.ctx.jobs.active_write_job()
+            if active:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "ok": False,
+                        "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
+                        "job_id": active["id"],
+                        "active_job_id": active["id"],
+                    },
+                )
+                return
+            shutil.rmtree(target_dir)
+            report_gen.update_reports_index(str(self.ctx.reports_dir))
+            self._send_json(HTTPStatus.OK, {"ok": True, "deleted": raw_ts})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定 API 路徑。"})
 
     def _serve_asset_file(self, raw_rel: str) -> None:
@@ -1075,6 +1120,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
+        if path == "/api/hosts/test-adhoc":
+            try:
+                res = collector.test_host_adhoc(body)
+            except collector.ValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
+            return
+
         if path == "/api/hosts/test":
             raw_aliases = body.get("aliases")
             aliases: list[str] | None = None
@@ -1218,7 +1272,75 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if target not in VALID_CLEAN_TARGETS:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": "無效的清理目標，僅允許 work、reports 或 cache。"},
+                    {"ok": False, "error": "無效的清理目標，僅允許 work、reports、reports_keep 或 cache。"},
+                )
+                return
+            if target == "reports_keep":
+                raw_keep = body.get("keep", 5)
+                if raw_keep in (None, ""):
+                    keep = 5
+                elif isinstance(raw_keep, bool) or isinstance(raw_keep, float):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "keep 必須為 1 至 100 的整數。"})
+                    return
+                else:
+                    try:
+                        if isinstance(raw_keep, str) and not raw_keep.strip().lstrip("+-").isdigit():
+                            raise ValueError("not int")
+                        keep = int(raw_keep)
+                    except (TypeError, ValueError):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "keep 必須為 1 至 100 的整數。"})
+                        return
+                if keep < 1 or keep > 100:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "keep 必須介於 1 至 100 之間。"})
+                    return
+                active = self.ctx.jobs.active_write_job()
+                if active:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "ok": False,
+                            "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
+                            "job_id": active["id"],
+                            "active_job_id": active["id"],
+                        },
+                    )
+                    return
+                reports_base = self.ctx.reports_dir.resolve()
+                report_entries: list[tuple[str, str, Path]] = []
+                if reports_base.is_dir():
+                    for entry in reports_base.iterdir():
+                        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
+                            continue
+                        if not (
+                            (entry / "summary.json").is_file()
+                            or (entry / "report.html").is_file()
+                            or (entry / "diff.html").is_file()
+                        ):
+                            continue
+                        gen_at = ""
+                        if (entry / "summary.json").is_file():
+                            doc = report_gen.load_json_safe(str(entry / "summary.json"))
+                            if isinstance(doc, dict):
+                                gen_at = str(doc.get("generated_at") or "")
+                        report_entries.append((gen_at, entry.name, entry))
+                report_entries.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                kept_entries = report_entries[:keep]
+                to_delete = report_entries[keep:]
+                deleted_names: list[str] = []
+                for _gen, dname, dpath in to_delete:
+                    resolved_d = dpath.resolve()
+                    if resolved_d.parent == reports_base:
+                        shutil.rmtree(resolved_d)
+                        deleted_names.append(dname)
+                report_gen.update_reports_index(str(self.ctx.reports_dir))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "deleted_count": len(deleted_names),
+                        "kept_count": len(kept_entries),
+                        "deleted": deleted_names,
+                    },
                 )
                 return
             self._start_write_subprocess_job(

@@ -601,6 +601,21 @@ if os.path.exists(lp_file):
     lp_txt = open(lp_file, errors="replace").read().strip()
     if lp_txt:
         lp = lp_txt.splitlines()[0][:80]
+host_info = {}
+for hpath in (os.path.join(src, "meta/host_info.json"), os.path.join(src, "host_info.json")):
+    if os.path.isfile(hpath):
+        try:
+            loaded_hi = json.load(open(hpath, encoding="utf-8", errors="replace"))
+            if isinstance(loaded_hi, dict):
+                host_info = loaded_hi
+                break
+        except Exception:
+            pass
+raw_port = host_info.get("port")
+try:
+    host_port = int(raw_port) if raw_port not in (None, "") else None
+except (TypeError, ValueError):
+    host_port = None
 data = {
     "target_uid": target_uid,
     "os_pretty": os_pretty,
@@ -611,6 +626,11 @@ data = {
     "eol": ("20.04" in os_pretty),
     "eol_note": "已過標準支援，建議規劃升級或評估 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
     "modules": mods,
+    "host_owner": str(host_info.get("owner") or "").strip(),
+    "host_addr": str(host_info.get("host") or "").strip(),
+    "host_port": host_port,
+    "host_user": str(host_info.get("user") or "").strip(),
+    "host_notes": str(host_info.get("notes") or "").strip(),
 }
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
@@ -619,6 +639,11 @@ PY
 scan_rootfs_target() {
   local name="$1" src_dir="$2" raw_dir="$3" engines="$4"
   collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json"
+  if [ -f "${src_dir}/meta/host_info.json" ]; then
+    cp -f "${src_dir}/meta/host_info.json" "${raw_dir}/${name}-host_info.json" || true
+  elif [ -f "${src_dir}/host_info.json" ]; then
+    cp -f "${src_dir}/host_info.json" "${raw_dir}/${name}-host_info.json" || true
+  fi
   if [[ "$engines" == *"trivy"* ]] && [ -x "${BIN_DIR}/trivy" ]; then
     "${BIN_DIR}/trivy" rootfs "$src_dir" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q || true
   fi
