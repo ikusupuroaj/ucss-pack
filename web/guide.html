@@ -155,53 +155,76 @@
     .step-nav-bar {
       background: var(--canonical-bg-white);
       border-bottom: 1px solid var(--canonical-border);
-      padding: 0.48rem 1rem;
+      padding: 0.45rem 1rem;
     }
     .step-nav-inner {
-      max-width: 1080px;
+      max-width: 960px;
       margin: 0 auto;
       display: flex;
-      gap: 0.35rem;
-      overflow-x: auto;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
     }
-    .step-pill {
+    .step-dots {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.32rem;
+      flex-wrap: wrap;
+    }
+    .step-dot {
+      width: 29px;
+      height: 29px;
+      padding: 0;
       display: inline-flex;
       align-items: center;
-      gap: 0.3rem;
-      padding: 0.28rem 0.56rem;
-      border-radius: 3px;
+      justify-content: center;
+      border-radius: 4px;
+      border: 1px solid var(--canonical-border);
+      background: var(--canonical-bg-white);
+      color: var(--canonical-text-muted);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+    .step-dot:hover {
+      border-color: var(--canonical-black);
+      background: var(--canonical-bg-paper);
+      color: var(--canonical-black);
+    }
+    .step-dot.visited {
+      background: #F6F0F4;
+      border-color: var(--canonical-success);
+      color: #0E8420;
+    }
+    .step-dot.active {
+      background: var(--canonical-orange);
+      border-color: var(--canonical-orange);
+      color: #FFFFFF;
+    }
+    .step-dot:focus-visible,
+    .step-jump-select:focus-visible {
+      outline: 2px solid var(--canonical-orange);
+      outline-offset: 2px;
+    }
+    .step-jump-select {
+      height: 29px;
+      padding: 0 0.55rem;
+      border-radius: 4px;
       border: 1px solid var(--canonical-border);
       background: var(--canonical-bg-white);
       color: var(--canonical-text);
       font-family: var(--font-main);
-      font-size: 0.78rem;
+      font-size: 0.82rem;
       font-weight: 500;
       cursor: pointer;
-      white-space: nowrap;
+      max-width: 100%;
     }
-    .step-pill:hover { border-color: var(--canonical-black); background: var(--canonical-bg-paper); }
-    .step-pill .step-num {
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      font-weight: 700;
-      padding: 0.04rem 0.3rem;
-      border-radius: 2px;
-      background: var(--canonical-bg-paper);
-      color: var(--canonical-text-muted);
-    }
-    .step-pill.visited .step-num {
-      background: #E7F7E9;
-      color: #0E8420;
-    }
-    .step-pill.active {
-      background: #FFF3EE;
-      border-color: var(--canonical-orange);
-      color: var(--canonical-orange);
-      font-weight: 700;
-    }
-    .step-pill.active .step-num {
-      background: var(--canonical-orange);
-      color: #FFFFFF;
+    .step-jump-select:hover {
+      border-color: var(--canonical-black);
     }
 
     /* Main Layout */
@@ -584,7 +607,10 @@
   </header>
 
   <nav class="step-nav-bar" aria-label="教學章節導覽">
-    <div id="stepNavList" class="step-nav-inner"></div>
+    <div class="step-nav-inner">
+      <div id="stepNavList" class="step-dots" aria-label="步驟數字導覽"></div>
+      <select id="stepJumpSelect" class="step-jump-select" aria-label="快速跳轉步驟"></select>
+    </div>
   </nav>
 
   <main class="guide-main">
@@ -940,6 +966,7 @@
       const pages = Array.from(document.querySelectorAll('.step-page'));
       const totalSteps = pages.length;
       const navList = document.getElementById('stepNavList');
+      const stepJumpSelect = document.getElementById('stepJumpSelect');
       const progressFill = document.getElementById('progressFill');
       const progressText = document.getElementById('progressText');
       const prevBtn = document.getElementById('prevBtn');
@@ -953,34 +980,52 @@
       const lightboxCloseBtn = document.getElementById('lightboxCloseBtn');
 
       let currentStep = 1;
-      const shortLabels = [
-        '登入Token',
-        '完整流程',
-        '環境總覽',
-        '工具更新',
-        '唯讀安全',
-        '登記主機',
-        '測連線採集',
-        '啟動掃描',
-        '看懂報告',
-        '比較與寄信',
-        '管理與Q&A'
-      ];
+
+      function getStepTitle(page, stepNum) {
+        const heading = page.querySelector('.step-header h2');
+        return heading ? heading.textContent.trim() : ('步驟 ' + stepNum);
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/"/g, '&quot;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
 
       function buildStepNav() {
-        navList.innerHTML = pages.map(function (page, idx) {
-          const stepNum = idx + 1;
-          const label = shortLabels[idx] || ('步驟 ' + stepNum);
-          return '<button type="button" class="step-pill" data-goto="' + stepNum + '">' +
-            '<span class="step-num">' + stepNum + '</span>' +
-            '<span>' + label + '</span>' +
-          '</button>';
-        }).join('');
+        const dotsHtml = [];
+        const optionsHtml = [];
 
-        navList.querySelectorAll('.step-pill').forEach(function (btn) {
+        pages.forEach(function (page, idx) {
+          const stepNum = idx + 1;
+          const fullTitle = getStepTitle(page, stepNum);
+          const numberedTitle = stepNum + '. ' + fullTitle;
+          const safeTitle = escapeHtml(numberedTitle);
+          const safeAria = escapeHtml('步驟 ' + stepNum + '：' + fullTitle);
+
+          dotsHtml.push(
+            '<button type="button" class="step-dot" data-goto="' + stepNum + '" title="' + safeTitle + '" aria-label="' + safeAria + '">' +
+              stepNum +
+            '</button>'
+          );
+          optionsHtml.push(
+            '<option value="' + stepNum + '">' + safeTitle + '</option>'
+          );
+        });
+
+        navList.innerHTML = dotsHtml.join('');
+        stepJumpSelect.innerHTML = optionsHtml.join('');
+
+        navList.querySelectorAll('.step-dot').forEach(function (btn) {
           btn.addEventListener('click', function () {
             goToStep(Number(btn.dataset.goto), true);
           });
+        });
+
+        stepJumpSelect.addEventListener('change', function () {
+          goToStep(Number(stepJumpSelect.value), true);
         });
       }
 
@@ -995,16 +1040,20 @@
           page.classList.toggle('active', Number(page.dataset.step) === clamped);
         });
 
-        navList.querySelectorAll('.step-pill').forEach(function (pill) {
-          const s = Number(pill.dataset.goto);
-          pill.classList.toggle('active', s === clamped);
-          pill.classList.toggle('visited', s < clamped);
+        navList.querySelectorAll('.step-dot').forEach(function (dot) {
+          const s = Number(dot.dataset.goto);
+          dot.classList.toggle('active', s === clamped);
+          dot.classList.toggle('visited', s < clamped);
           if (s === clamped) {
-            pill.setAttribute('aria-current', 'step');
+            dot.setAttribute('aria-current', 'step');
           } else {
-            pill.removeAttribute('aria-current');
+            dot.removeAttribute('aria-current');
           }
         });
+
+        if (stepJumpSelect.value !== String(clamped)) {
+          stepJumpSelect.value = String(clamped);
+        }
 
         const pct = Math.round((clamped / totalSteps) * 100);
         progressFill.style.width = pct + '%';
@@ -1017,11 +1066,6 @@
         } else {
           nextBtn.style.display = 'inline-flex';
           finishLink.style.display = 'none';
-        }
-
-        const activePill = navList.querySelector('.step-pill.active');
-        if (activePill && typeof activePill.scrollIntoView === 'function') {
-          activePill.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
         }
 
         if (shouldScroll) {
