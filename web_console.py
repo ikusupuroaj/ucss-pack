@@ -709,6 +709,7 @@ class ConsoleContext:
                         "dir": dname,
                         "generated_at": doc.get("generated_at") or "",
                         "scan_mode": doc.get("scan_mode") or "online",
+                        "schema_version": doc.get("schema_version") or 1,
                         "db_metadata": report_gen.compact_db_metadata(doc.get("db_metadata") or {}),
                         "hosts": doc.get("targets") or [],
                         "active_count": kpis.get("active_findings", 0),
@@ -728,7 +729,7 @@ class ConsoleContext:
                 if not sum_path.is_file() and not rep_html.is_file():
                     continue
                 copy_item = dict(item)
-                if "fixable_total" not in copy_item and sum_path.is_file():
+                if ("fixable_total" not in copy_item or "schema_version" not in copy_item) and sum_path.is_file():
                     doc = report_gen.load_json_safe(str(sum_path))
                     if isinstance(doc, dict):
                         kpis = doc.get("kpis") or {}
@@ -736,6 +737,7 @@ class ConsoleContext:
                         copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
                         copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
                         copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
+                        copy_item["schema_version"] = doc.get("schema_version") or 1
                 copy_item.setdefault("report_url", f"{dname}/report.html")
                 copy_item["has_report_html"] = rep_html.is_file()
                 enriched.append(copy_item)

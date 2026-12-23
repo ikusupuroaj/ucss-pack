@@ -18,10 +18,13 @@ import os
 import re
 import sys
 import tempfile
+import urllib.parse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 REPORT_VERSION = "v0.3.3"
+SCHEMA_VERSION = 2
+SCHEMA_MISMATCH_MSG = "計算方式已更新，請以新版重新掃描作為基準"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
 KIND_LABEL = {
@@ -699,15 +702,361 @@ def extract_packages_from_sbom(sbom_path: str) -> dict:
 _PYTHON_ECOS = {
     "pypi", "python", "python-pkg", "pip", "pipenv", "poetry", "uv", "wheel", "conda",
 }
+_PEP503_RE = re.compile(r"[-_.]+")
+_RPM_SRC_RE = re.compile(r"\.(?:no)?src\.rpm$", re.IGNORECASE)
+_UPSTREAM_PAREN_RE = re.compile(r"^([^\s(]+)\s*\(([^)]+)\)$")
+_UNAME_R_RE = re.compile(r"^(\d+\.\d+(?:\.\d+)?-\d+)(?:-([A-Za-z0-9][A-Za-z0-9_-]*))?$")
+_KERNEL_PKG_RE = re.compile(
+    r"^linux-(?:(?P<pfx_flavor>[a-z0-9-]+?)-)?"
+    r"(?:image(?:-unsigned)?|modules(?:-extra|-ivsc|-ipu6|-iwlwifi|-usbio|-v4l2loopback)?|headers|tools|cloud-tools|buildinfo)"
+    r"-(?P<ver>\d+\.\d+(?:\.\d+)?-\d+)"
+    r"(?:-(?P<sfx_flavor>[a-z0-9-]+))?$"
+)
+
+
+def normalize_ecosystem(raw_eco: str, purl: str = "") -> str:
+    """Normalize scanner/SBOM ecosystem into canonical group (deb, rpm, apk, pypi, npm, go, ...)."""
+    p = (purl or "").strip().lower()
+    if p.startswith("pkg:"):
+        ptype = p[4:].split("/", 1)[0].split("?", 1)[0].split("@", 1)[0]
+        if ptype == "deb":
+            return "deb"
+        if ptype == "rpm":
+            return "rpm"
+        if ptype == "apk":
+            return "apk"
+        if ptype == "pypi":
+            return "pypi"
+        if ptype == "npm":
+            return "npm"
+        if ptype in ("golang", "go"):
+            return "go"
+
+    raw_low = (raw_eco or "").strip().lower()
+    if not raw_low:
+        return "unknown"
+    if raw_low in {"deb", "dpkg", "ubuntu", "debian"} or raw_low.startswith(("ubuntu", "debian")):
+        return "deb"
+    if (
+        raw_low in {
+            "rpm", "redhat", "rhel", "rocky", "rockylinux", "alma", "almalinux",
+            "centos", "oracle", "amazon", "suse", "sles", "opensuse", "opensuse-leap",
+            "opensuse-tumbleweed", "fedora", "mariner", "azure-linux",
+        }
+        or raw_low.startswith(("red hat", "redhat", "rocky", "almalinux", "centos", "oracle", "suse", "opensuse"))
+    ):
+        return "rpm"
+    if raw_low in {"apk", "alpine"} or raw_low.startswith("alpine"):
+        return "apk"
+    if raw_low in _PYTHON_ECOS:
+        return "pypi"
+    if raw_low in {"npm", "yarn", "pnpm", "node-pkg", "node", "nodejs"}:
+        return "npm"
+    if raw_low in {"golang", "gomod", "go-module", "go"}:
+        return "go"
+    return raw_low
 
 
 def normalize_pkg_key(pkg: str, eco: str = "") -> str:
     """Normalize package name for cross-engine deduplication (lowercase, PEP 503 for PyPI)."""
     k = (pkg or "").strip().lower()
-    eco_low = (eco or "").strip().lower()
-    if eco_low in _PYTHON_ECOS or "python" in eco_low or "pypi" in eco_low:
-        k = k.replace("_", "-")
+    eco_group = normalize_ecosystem(eco)
+    if eco_group == "pypi":
+        k = _PEP503_RE.sub("-", k)
     return k
+
+
+def parse_upstream_value(val: str) -> tuple:
+    """Parse upstream string (name@ver, name (ver), name-ver-rel.src.rpm, or name) -> (name, version)."""
+    s = (val or "").strip()
+    if not s:
+        return ("", "")
+    m = _UPSTREAM_PAREN_RE.match(s)
+    if m:
+        return (m.group(1).strip(), m.group(2).strip())
+    if _RPM_SRC_RE.search(s):
+        stem = _RPM_SRC_RE.sub("", s)
+        parts = stem.rsplit("-", 2)
+        if len(parts) == 3:
+            return (parts[0].strip(), f"{parts[1]}-{parts[2]}".strip())
+        if len(parts) == 2:
+            return (parts[0].strip(), parts[1].strip())
+        return (stem.strip(), "")
+    if "@" in s:
+        name, ver = s.split("@", 1)
+        return (name.strip(), ver.strip())
+    return (s, "")
+
+
+def parse_purl_upstream(purl: str) -> tuple:
+    """Extract and URL-decode ?upstream=... from a PURL string without mangling literal '+'."""
+    s = (purl or "").strip()
+    if "?" not in s:
+        return ("", "")
+    query = s.split("?", 1)[1].split("#", 1)[0]
+    for param in query.split("&"):
+        if not param:
+            continue
+        if "=" in param:
+            k, v = param.split("=", 1)
+        else:
+            k, v = param, ""
+        if k.strip().lower() == "upstream":
+            decoded = urllib.parse.unquote(v)
+            return parse_upstream_value(decoded)
+    return ("", "")
+
+
+def parse_dpkg_status(status_path: str) -> dict:
+    """Parse var/lib/dpkg/status into source lookup map and installed package list."""
+    out = {"by_pkg": {}, "installed_pkgs": []}
+    if not status_path or not os.path.isfile(status_path):
+        return out
+    try:
+        with open(status_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    except OSError:
+        return out
+
+    for stanza in re.split(r"\r?\n\r?\n+", content):
+        if not stanza.strip():
+            continue
+        pkg_name = ""
+        pkg_ver = ""
+        source_raw = ""
+        status_val = ""
+        for line in stanza.splitlines():
+            if not line or line[0] in (" ", "\t"):
+                continue
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            kl = k.strip().lower()
+            v = v.strip()
+            if kl == "package":
+                pkg_name = v
+            elif kl == "version":
+                pkg_ver = v
+            elif kl == "source":
+                source_raw = v
+            elif kl == "status":
+                status_val = v.lower()
+        if not pkg_name:
+            continue
+        if status_val and "installed" not in status_val.split():
+            continue
+        if source_raw:
+            src_name, src_ver = parse_upstream_value(source_raw)
+            if not src_name:
+                src_name = pkg_name
+            if not src_ver:
+                src_ver = pkg_ver
+        else:
+            src_name = pkg_name
+            src_ver = pkg_ver
+        pkey = pkg_name.strip().lower()
+        out["by_pkg"][pkey] = (src_name, src_ver, pkg_ver)
+        out["installed_pkgs"].append((pkg_name, pkg_ver))
+    return out
+
+
+def parse_sbom_upstreams(sbom_path: str) -> dict:
+    """Extract upstream source mapping and installed packages from Syft CycloneDX JSON."""
+    out = {"by_exact": {}, "by_pkg": {}, "installed_pkgs": []}
+    d = load_json_safe(sbom_path)
+    if not validate_engine_output("syft", d):
+        return out
+    for comp in d.get("components") or []:
+        if not isinstance(comp, dict):
+            continue
+        ctype = comp.get("type") or ""
+        if ctype in ("file", "operating-system"):
+            continue
+        name = str(comp.get("name") or "").strip()
+        ver = str(comp.get("version") or "").strip()
+        purl = str(comp.get("purl") or "").strip()
+        if not name:
+            continue
+        eco_group = normalize_ecosystem("", purl=purl)
+        pkg_key = normalize_pkg_key(name, eco_group)
+        out["installed_pkgs"].append((name, ver, eco_group))
+        src_name, src_ver = parse_purl_upstream(purl)
+        if src_name:
+            final_ver = src_ver or ver
+            out["by_exact"][(eco_group, pkg_key, ver)] = (src_name, final_ver)
+            if (eco_group, pkg_key) not in out["by_pkg"]:
+                out["by_pkg"][(eco_group, pkg_key)] = (src_name, final_ver)
+    return out
+
+
+def is_meta_kernel_pkg(raw_source_pkg: str, pkg_name: str = "") -> bool:
+    """Return True if package originates from linux-meta / linux-meta-* (excluded from ver_cmp)."""
+    s = (raw_source_pkg or "").strip().lower()
+    p = (pkg_name or "").strip().lower()
+    return (
+        s == "linux-meta"
+        or s.startswith("linux-meta-")
+        or p == "linux-meta"
+        or p.startswith("linux-meta-")
+    )
+
+
+def normalize_source_pkg_name(raw_source_pkg: str, eco_group: str = "") -> str:
+    """Normalize source package name: PEP 503 for PyPI; merge linux-signed*/linux-meta* to linux*."""
+    s = (raw_source_pkg or "").strip().lower()
+    if not s:
+        return ""
+    if eco_group == "pypi":
+        return _PEP503_RE.sub("-", s)
+    if s == "linux-signed" or s == "linux-meta":
+        return "linux"
+    if s.startswith("linux-signed-"):
+        return "linux-" + s[len("linux-signed-"):]
+    if s.startswith("linux-meta-"):
+        return "linux-" + s[len("linux-meta-"):]
+    return s
+
+
+def parse_uname_r(uname_r: str):
+    """Parse uname -r (e.g. '6.8.0-163-generic') -> {'ver': '6.8.0-163', 'flavor': 'generic'} or None."""
+    s = (uname_r or "").strip()
+    if not s or s.upper() == "N/A" or s in ("未知", "unknown"):
+        return None
+    m = _UNAME_R_RE.match(s)
+    if not m:
+        return None
+    return {
+        "ver": m.group(1),
+        "flavor": (m.group(2) or "").lower(),
+    }
+
+
+def parse_kernel_pkg_name(pkg_name: str):
+    """Parse versioned Ubuntu/Debian kernel package name -> {'ver': ..., 'flavor': ...} or None."""
+    s = (pkg_name or "").strip().lower()
+    if not s.startswith("linux-"):
+        return None
+    m = _KERNEL_PKG_RE.match(s)
+    if not m:
+        return None
+    sfx = (m.group("sfx_flavor") or "").strip()
+    if sfx.endswith("-dbgsym"):
+        sfx = sfx[:-len("-dbgsym")]
+    pfx = (m.group("pfx_flavor") or "").strip()
+    if pfx:
+        if pfx.startswith("hwe"):
+            pfx = ""
+        else:
+            pfx = re.sub(r"-\d+\.\d+$", "", pfx)
+    flavor = sfx or pfx
+    return {
+        "ver": m.group("ver"),
+        "flavor": flavor,
+    }
+
+
+def classify_kernel_package(pkg_name: str, eco_group: str, source_ctx: dict = None) -> str:
+    """Classify package as 'normal', 'running', or 'other_kernel'."""
+    ctx = source_ctx or {}
+    if ctx.get("kind") == "container-tar":
+        return "normal"
+    if eco_group and eco_group != "deb":
+        return "normal"
+    kinfo = parse_kernel_pkg_name(pkg_name)
+    if kinfo is None:
+        return "normal"
+    run_info = ctx.get("run_info")
+    if run_info is None:
+        # uname -r unavailable (N/A): include all kernel packages as running
+        return "running"
+    if kinfo["ver"] != run_info["ver"]:
+        return "other_kernel"
+    if kinfo["flavor"] and run_info["flavor"] and kinfo["flavor"] != run_info["flavor"]:
+        return "other_kernel"
+    return "running"
+
+
+def resolve_source_package(
+    eco_group: str,
+    pkg: str,
+    pkg_key: str,
+    ver: str,
+    *,
+    purl: str = "",
+    engine_src_pkg: str = "",
+    engine_src_ver: str = "",
+    source_ctx: dict = None,
+) -> tuple:
+    """Resolve (raw_source_pkg, source_ver, source_inferred) per P0-3 priority order."""
+    ctx = source_ctx or {}
+    # 1. deb only: var/lib/dpkg/status Source: field
+    if eco_group == "deb":
+        dpkg_by_pkg = (ctx.get("dpkg_info") or {}).get("by_pkg") or {}
+        hit = dpkg_by_pkg.get(pkg_key)
+        if hit:
+            return (hit[0], hit[1] or ver, False)
+
+    # 2. SBOM purl ?upstream=... -> Grype artifact.upstreams -> Trivy SrcName / PURL upstream=
+    sbom_info = ctx.get("sbom_info") or {}
+    by_exact = sbom_info.get("by_exact") or {}
+    by_pkg = sbom_info.get("by_pkg") or {}
+    shit = by_exact.get((eco_group, pkg_key, ver)) or by_pkg.get((eco_group, pkg_key))
+    if shit and shit[0]:
+        return (shit[0], shit[1] or ver, False)
+
+    if engine_src_pkg:
+        es_name, es_ver = parse_upstream_value(engine_src_pkg) if _RPM_SRC_RE.search(engine_src_pkg) else (engine_src_pkg.strip(), "")
+        if es_name:
+            return (es_name, engine_src_ver or es_ver or ver, False)
+
+    if purl:
+        pu_name, pu_ver = parse_purl_upstream(purl)
+        if pu_name:
+            return (pu_name, pu_ver or ver, False)
+
+    # 3. Fallback: package name itself
+    return ((pkg or "").strip(), ver, True)
+
+
+def detect_installed_kernel_states(
+    kind: str,
+    run_info,
+    dpkg_info: dict,
+    sbom_info: dict,
+    raw_findings: dict,
+    target_name: str,
+) -> tuple:
+    """Return (newer_kernel_pkgs, other_kernel_pkgs) for non-container targets."""
+    if kind == "container-tar" or run_info is None:
+        return ([], [])
+    seen_pkgs = set()
+    for pname, _pver in (dpkg_info or {}).get("installed_pkgs") or ():
+        if pname:
+            seen_pkgs.add(pname.strip())
+    for pname, _pver, eco_g in (sbom_info or {}).get("installed_pkgs") or ():
+        if pname and (not eco_g or eco_g == "deb"):
+            seen_pkgs.add(pname.strip())
+    for rec in (raw_findings or {}).values():
+        if rec.get("target") == target_name and rec.get("eco_group") == "deb" and rec.get("package"):
+            seen_pkgs.add(rec["package"].strip())
+
+    newer_pkgs = []
+    other_pkgs = []
+    r_ver = run_info["ver"]
+    r_flavor = run_info["flavor"]
+    for pname in sorted(seen_pkgs, key=str.lower):
+        kinfo = parse_kernel_pkg_name(pname)
+        if kinfo is None:
+            continue
+        k_ver = kinfo["ver"]
+        k_flavor = kinfo["flavor"]
+        flavor_compatible = (not k_flavor) or (not r_flavor) or (k_flavor == r_flavor)
+        if k_ver == r_ver and flavor_compatible:
+            continue
+        other_pkgs.append(pname)
+        if flavor_compatible and ver_cmp(k_ver, r_ver) > 0:
+            newer_pkgs.append(pname)
+    return (newer_pkgs, other_pkgs)
 
 
 def _is_temp_sbom_path(path: str) -> bool:
@@ -720,7 +1069,7 @@ def _is_temp_sbom_path(path: str) -> bool:
 
 
 def _merge_finding_record(findings: dict, key: tuple, src: dict):
-    """Merge a normalized finding record dict into findings keyed by (target, cid, pkg_key, ver)."""
+    """Merge a normalized finding record dict into findings."""
     rec = findings.get(key)
     pkg_clean = src["package"]
     ver = src["version"]
@@ -730,6 +1079,7 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     epss = src["epss"]
     risk = src["risk"]
     title = src["title"]
+    is_meta = bool(src.get("is_meta"))
 
     if rec is None:
         rec = {
@@ -737,6 +1087,12 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "id": src["id"],
             "package": pkg_clean,
             "pkg_key": src["pkg_key"],
+            "eco_group": src.get("eco_group") or normalize_ecosystem(next(iter(src.get("ecos") or ()), "")),
+            "source_package": src.get("source_package") or src["pkg_key"],
+            "source_version": src.get("source_version") or ver,
+            "source_inferred": bool(src.get("source_inferred", True)),
+            "is_meta": is_meta,
+            "kernel_state": src.get("kernel_state") or "normal",
             "version": ver,
             "fixed_version": fv,
             "fixed": is_fixed,
@@ -758,14 +1114,25 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             rec["severity"] = sev
         rec["epss"] = max(rec["epss"], epss)
         rec["risk"] = max(rec["risk"], risk)
+        if not src.get("source_inferred", True) and rec.get("source_inferred", True):
+            rec["source_inferred"] = False
+            if src.get("source_package"):
+                rec["source_package"] = src["source_package"]
+            if src.get("source_version"):
+                rec["source_version"] = src["source_version"]
+        if not is_meta:
+            rec["is_meta"] = False
         if is_fixed:
             rec["fixed"] = True
             if fv:
-                rec["fixed_version"] = _clean_fixed_display(
-                    pick_best_fixed(rec["fixed_version"], fv, ver),
-                    ver,
-                )
-        if rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver):
+                if rec["is_meta"]:
+                    rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv)
+                else:
+                    rec["fixed_version"] = _clean_fixed_display(
+                        pick_best_fixed(rec["fixed_version"], fv, ver),
+                        ver,
+                    )
+        if not rec["is_meta"] and rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver):
             rec["fixed_version"] = ""
             rec["fixed"] = False
 
@@ -798,24 +1165,54 @@ def _merge_finding(
     source_path: str = "",
     epss: float = 0.0,
     risk: float = 0.0,
+    purl: str = "",
+    src_pkg: str = "",
+    src_ver: str = "",
+    source_ctx: dict = None,
 ):
-    """Merge a scanner finding into findings keyed by (target, cid, pkg_key, ver)."""
-    fv = _clean_fixed_display(fixed_ver, ver)
-    if fv and not is_valid_fixed(fv, ver):
-        fv = ""
-        is_fixed = False
-    elif not fv and not is_fixed:
-        is_fixed = False
-
+    """Merge a scanner finding into staged findings keyed by (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)."""
+    eco_group = normalize_ecosystem(eco, purl=purl)
     pkg_clean = (pkg or "").strip()
-    pkg_key = normalize_pkg_key(pkg_clean, eco)
-    key = (target, cid, pkg_key, ver)
+    pkg_key = normalize_pkg_key(pkg_clean, eco_group)
+    raw_src_pkg, resolved_src_ver, src_inferred = resolve_source_package(
+        eco_group,
+        pkg_clean,
+        pkg_key,
+        ver,
+        purl=purl,
+        engine_src_pkg=src_pkg,
+        engine_src_ver=src_ver,
+        source_ctx=source_ctx,
+    )
+    is_meta = is_meta_kernel_pkg(raw_src_pkg, pkg_clean)
+    source_package = normalize_source_pkg_name(raw_src_pkg, eco_group) or pkg_key
+    kernel_state = classify_kernel_package(pkg_clean, eco_group, source_ctx)
+
+    fv = _clean_fixed_display(fixed_ver, ver)
+    if is_meta:
+        if not fv or _is_commit_hash(fv):
+            fv = ""
+            is_fixed = False
+    else:
+        if fv and not is_valid_fixed(fv, ver):
+            fv = ""
+            is_fixed = False
+        elif not fv and not is_fixed:
+            is_fixed = False
+
+    key = (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)
     sp = (source_path or "").strip()
     src = {
         "target": target,
         "id": cid,
         "package": pkg_clean,
         "pkg_key": pkg_key,
+        "eco_group": eco_group,
+        "source_package": source_package,
+        "source_version": resolved_src_ver or ver,
+        "source_inferred": src_inferred,
+        "is_meta": is_meta,
+        "kernel_state": kernel_state,
         "version": ver,
         "fixed_version": fv,
         "fixed": bool(is_fixed),
@@ -830,7 +1227,7 @@ def _merge_finding(
     _merge_finding_record(findings, key, src)
 
 
-def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
+def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict, source_ctx: dict = None):
     d = load_json_safe(path)
     if not validate_engine_output("trivy", d):
         return
@@ -850,11 +1247,25 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
             cid = norm_id(v.get("VulnerabilityID") or "")
             pkg = v.get("PkgName") or ""
             ver = v.get("InstalledVersion") or ""
+            pkg_id = v.get("PkgIdentifier") if isinstance(v.get("PkgIdentifier"), dict) else {}
+            purl = str(pkg_id.get("PURL") or v.get("PURL") or "").strip()
+            src_name = str(v.get("SrcName") or "").strip()
+            src_ver = str(v.get("SrcVersion") or "").strip()
+            eco_g = normalize_ecosystem(res_type, purl=purl)
+            raw_src_guess, _, _ = resolve_source_package(
+                eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
+                purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
+            )
+            is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
             raw_fixed = str(v.get("FixedVersion") or "")
             fixed_ver = ""
             for cand in raw_fixed.split(","):
                 c = cand.strip()
-                if is_valid_fixed(c, ver):
+                if not c or _is_commit_hash(c):
+                    continue
+                if is_meta:
+                    fixed_ver = pick_best_fixed(fixed_ver, c)
+                elif is_valid_fixed(c, ver):
                     fixed_ver = pick_best_fixed(fixed_ver, c, ver)
             sev = norm_sev(v.get("Severity") or "")
             title = (v.get("Title") or v.get("Description") or "").strip()[:260]
@@ -871,12 +1282,16 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
                 engine="trivy",
                 title=title,
                 source_path=res_target,
+                purl=purl,
+                src_pkg=src_name,
+                src_ver=src_ver,
+                source_ctx=source_ctx,
             )
     raw_totals[(target, "trivy")] = total
     engine_counts["trivy"] += total
 
 
-def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
+def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict, source_ctx: dict = None):
     d = load_json_safe(path)
     if not validate_engine_output("grype", d):
         return
@@ -896,15 +1311,35 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
                 break
         pkg = a.get("name") or ""
         ver = a.get("version") or ""
+        purl = str(a.get("purl") or "").strip()
+        upstreams = a.get("upstreams") or []
+        src_name = ""
+        src_ver = ""
+        if isinstance(upstreams, list) and upstreams and isinstance(upstreams[0], dict):
+            src_name = str(upstreams[0].get("name") or "").strip()
+            src_ver = str(upstreams[0].get("version") or "").strip()
         locs = a.get("locations") or []
         src_path = str(locs[0].get("path") or "").strip() if (locs and isinstance(locs[0], dict)) else ""
+        eco_raw = a.get("type") or "pkg"
+        eco_g = normalize_ecosystem(eco_raw, purl=purl)
+        raw_src_guess, _, _ = resolve_source_package(
+            eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
+            purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
+        )
+        is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
         fix_obj = v.get("fix") or {}
         is_fixed = fix_obj.get("state") == "fixed"
         versions = [str(x).strip() for x in (fix_obj.get("versions") or []) if x]
-        valid_versions = [x for x in versions if is_valid_fixed(x, ver)]
-        fixed_ver = ""
-        for x in valid_versions:
-            fixed_ver = pick_best_fixed(fixed_ver, x, ver)
+        if is_meta:
+            valid_versions = [x for x in versions if x and not _is_commit_hash(x)]
+            fixed_ver = ""
+            for x in valid_versions:
+                fixed_ver = pick_best_fixed(fixed_ver, x)
+        else:
+            valid_versions = [x for x in versions if is_valid_fixed(x, ver)]
+            fixed_ver = ""
+            for x in valid_versions:
+                fixed_ver = pick_best_fixed(fixed_ver, x, ver)
         if versions and not valid_versions:
             is_fixed = False
         sev = norm_sev(v.get("severity") or "")
@@ -928,16 +1363,20 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
             fixed_ver=fixed_ver,
             is_fixed=is_fixed,
             sev=sev,
-            eco=a.get("type") or "pkg",
+            eco=eco_raw,
             engine="grype",
             title=title,
             source_path=src_path,
             epss=epss_val,
             risk=risk_val,
+            purl=purl,
+            src_pkg=src_name,
+            src_ver=src_ver,
+            source_ctx=source_ctx,
         )
 
 
-def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict):
+def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict, source_ctx: dict = None):
     d = load_json_safe(path)
     if not validate_engine_output("osv", d):
         return
@@ -957,7 +1396,14 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
             pkg = str(pm.get("name") or "").strip()
             ver = str(pm.get("version") or "").strip()
             pkg_eco = str(pm.get("ecosystem") or "").strip()
+            purl = str(pm.get("purl") or "").strip()
             eco = pkg_eco or "osv"
+            eco_g = normalize_ecosystem(eco, purl=purl)
+            raw_src_guess, _, _ = resolve_source_package(
+                eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
+                purl=purl, source_ctx=source_ctx,
+            )
+            is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
             vulns_by_id = {v.get("id"): v for v in (p.get("vulnerabilities") or []) if isinstance(v, dict) and v.get("id")}
             groups_list = p.get("groups") or []
             if not isinstance(groups_list, list):
@@ -1011,7 +1457,9 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                                 fv = str(ev.get("fixed") or "").strip()
                                 if not fv or _is_commit_hash(fv):
                                     continue
-                                if is_valid_fixed(fv, ver):
+                                if is_meta:
+                                    fixed_ver = pick_best_fixed(fixed_ver, fv)
+                                elif is_valid_fixed(fv, ver):
                                     fixed_ver = pick_best_fixed(fixed_ver, fv, ver)
                 _merge_finding(
                     findings,
@@ -1026,9 +1474,160 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                     engine="osv",
                     title=title,
                     source_path=src_path,
+                    purl=purl,
+                    source_ctx=source_ctx,
                 )
     raw_totals[(target, "osv")] = total_groups
     engine_counts["osv"] += total_groups
+
+
+def _rep_pkg_sort_key(item: dict, source_package: str, eco_group: str) -> tuple:
+    """Select representative binary package: source_package exact -> running linux-image/modules -> alphabetical."""
+    pname = (item.get("package") or "").strip()
+    plow = pname.lower()
+    pkey = normalize_pkg_key(pname, eco_group)
+    same_src = 0 if (source_package and pkey == source_package) else 1
+    kstate = item.get("kernel_state") or "normal"
+    if kstate == "running":
+        if plow.startswith("linux-image-"):
+            kprio = 0
+        elif plow.startswith("linux-modules-"):
+            kprio = 1
+        else:
+            kprio = 2
+    else:
+        kprio = 3
+    return (same_src, kprio, plow, item.get("version") or "")
+
+
+def _aggregate_by_source(raw_records: list) -> list:
+    """Aggregate staged binary-level findings by (target, cid, eco_group, source_package)."""
+    groups = defaultdict(list)
+    for rec in raw_records:
+        gkey = (
+            rec["target"],
+            rec["id"],
+            rec.get("eco_group") or "unknown",
+            rec.get("source_package") or rec.get("pkg_key") or "",
+        )
+        groups[gkey].append(rec)
+
+    merged_list = []
+    for (target, cid, eco_group, source_package), items in groups.items():
+        non_meta_items = [it for it in items if not it.get("is_meta")]
+        rep_pool = non_meta_items if non_meta_items else items
+        rep = min(rep_pool, key=lambda it: _rep_pkg_sort_key(it, source_package, eco_group))
+
+        # Deduplicate packages[] cleanly across case variants (preferring lowercase for same normalized key+version)
+        pkg_map = {}
+        for it in items:
+            pname = (it.get("package") or "").strip()
+            pver = (it.get("version") or "").strip()
+            if not pname:
+                continue
+            dedup_k = (normalize_pkg_key(pname, eco_group), pver)
+            prev_p = pkg_map.get(dedup_k)
+            if prev_p is None:
+                pkg_map[dedup_k] = {
+                    "name": pname,
+                    "version": pver,
+                    "is_meta": bool(it.get("is_meta")),
+                }
+            elif pname == pname.lower() and prev_p["name"] != prev_p["name"].lower():
+                prev_p["name"] = pname
+
+        packages_list = sorted(pkg_map.values(), key=lambda p: (p["name"].lower(), p["version"]))
+        affected_packages = sorted({p["name"] for p in packages_list if p["name"]}, key=str.lower)
+        affected_packages_str = ", ".join(
+            f"{p['name']}@{p['version']}" if p["version"] else p["name"]
+            for p in packages_list
+        )
+
+        # Kernel state of group: running if any non-meta item is running, else rep's state
+        if any(it.get("kernel_state") == "running" for it in rep_pool):
+            kernel_state = "running"
+        else:
+            kernel_state = rep.get("kernel_state") or "normal"
+
+        # Aggregate metadata across all items
+        all_engines = set()
+        all_ecos = set()
+        all_paths = []
+        best_sev = "UNKNOWN"
+        max_epss = 0.0
+        max_risk = 0.0
+        title = ""
+        src_ver = rep.get("source_version") or rep.get("version") or ""
+        src_inferred = all(bool(it.get("source_inferred", True)) for it in items)
+        merged_is_meta = not bool(non_meta_items)
+
+        for it in items:
+            all_engines.update(it.get("engines") or ())
+            all_ecos.update(it.get("ecos") or ())
+            for sp in it.get("source_paths") or ():
+                if sp and sp not in all_paths:
+                    all_paths.append(sp)
+            sev = it.get("severity") or "UNKNOWN"
+            if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(best_sev, 0):
+                best_sev = sev
+            max_epss = max(max_epss, float(it.get("epss") or 0.0))
+            max_risk = max(max_risk, float(it.get("risk") or 0.0))
+            if not title and it.get("title"):
+                title = it["title"]
+            if not it.get("is_meta") and not it.get("source_inferred", True) and it.get("source_version"):
+                src_ver = it["source_version"]
+
+        # Aggregate fixed version: prefer candidates from non-meta items if available
+        rep_ver = rep.get("version") or ""
+        fixed_ver = ""
+        is_fixed = False
+        fix_pool = non_meta_items if non_meta_items else items
+        for it in fix_pool:
+            if it.get("fixed"):
+                is_fixed = True
+                fv = (it.get("fixed_version") or "").strip()
+                if fv:
+                    if merged_is_meta:
+                        fixed_ver = pick_best_fixed(fixed_ver, fv)
+                    else:
+                        fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver), rep_ver)
+        if not fixed_ver and is_fixed:
+            # Allow fixed_ver from meta item if non-meta item lacked string but had fixed=True
+            for it in items:
+                fv = (it.get("fixed_version") or "").strip()
+                if fv and (merged_is_meta or is_valid_fixed(fv, rep_ver)):
+                    fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver), rep_ver)
+        if not merged_is_meta and fixed_ver and not is_valid_fixed(fixed_ver, rep_ver):
+            fixed_ver = ""
+            is_fixed = False
+
+        merged_list.append({
+            "target": target,
+            "id": cid,
+            "eco_group": eco_group,
+            "source_package": source_package,
+            "source_version": src_ver,
+            "source_inferred": src_inferred,
+            "is_meta": merged_is_meta,
+            "kernel_state": kernel_state,
+            "package": rep.get("package") or source_package,
+            "pkg_key": normalize_pkg_key(rep.get("package") or source_package, eco_group),
+            "version": rep_ver,
+            "fixed_version": fixed_ver,
+            "fixed": bool(is_fixed),
+            "severity": best_sev,
+            "epss": max_epss,
+            "risk": max_risk,
+            "ecos": all_ecos,
+            "engines": all_engines,
+            "title": title,
+            "source_paths": all_paths,
+            "packages": packages_list,
+            "affected_packages": affected_packages,
+            "affected_packages_str": affected_packages_str,
+        })
+
+    return merged_list
 
 
 def _round_robin_by_target(items: list, limit: int) -> list:
@@ -1084,14 +1683,19 @@ def summary_has_engines(doc: dict) -> bool:
 
 
 def _norm_cp_from_key(full_key: str) -> tuple:
-    parts = full_key.split("|", 2)
+    parts = full_key.split("|")
+    if len(parts) >= 4:
+        cid = parts[1]
+        eco = parts[2].strip().lower()
+        pkg = "|".join(parts[3:]).strip().lower()
+        return (cid, eco, pkg)
     cid = parts[1] if len(parts) > 1 else ""
     pkg = parts[2] if len(parts) > 2 else ""
-    return (cid, pkg.strip().lower())
+    return (cid, "", pkg.strip().lower())
 
 
 def _build_cp_map(active_keys: list, target_name: str, meta_dict: dict, eng_filter: str = "") -> dict:
-    """Build {(cve, pkg_lower): meta} for a single target, optionally filtered by engine."""
+    """Build {(cve, eco, pkg_lower): meta} for a single target, optionally filtered by engine."""
     prefix = target_name + "|"
     out = {}
     for k in active_keys or []:
@@ -1103,7 +1707,8 @@ def _build_cp_map(active_keys: list, target_name: str, meta_dict: dict, eng_filt
             if eng_filter not in ems:
                 continue
         cp = _norm_cp_from_key(k)
-        entry = dict(raw_m) if isinstance(raw_m, dict) else {"id": cp[0], "package": cp[1]}
+        fallback_entry = {"id": cp[0], "eco_group": cp[1], "package": cp[2]} if len(cp) >= 3 else {"id": cp[0], "package": cp[1]}
+        entry = dict(raw_m) if isinstance(raw_m, dict) else fallback_entry
         prev_entry = out.get(cp)
         if prev_entry is None:
             out[cp] = entry
@@ -1232,15 +1837,27 @@ def _compute_cp_diff_block(
 def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     """
     Match each target in cur_summary against its OWN most recent previous snapshot by target_uid.
-    Returns {"matched": [...], "unmatched_current": [...], "unmatched_base": [...]}.
+    Returns {"matched": [...], "unmatched_current": [...], "unmatched_base": [...], "schema_mismatch": bool}.
     prev_source may be either a single previous summary.json path OR the reports root directory.
     """
     cur_has_exc = isinstance(cur_summary.get("excepted_keys"), list)
-    empty_res = {"matched": [], "unmatched_current": [], "unmatched_base": [], "has_exception_diff": cur_has_exc}
+    empty_res = {
+        "matched": [],
+        "unmatched_current": [],
+        "unmatched_base": [],
+        "has_exception_diff": cur_has_exc,
+        "schema_mismatch": False,
+        "schema_mismatch_message": "",
+    }
+    if cur_summary.get("schema_version") != SCHEMA_VERSION:
+        empty_res["schema_mismatch"] = True
+        empty_res["schema_mismatch_message"] = SCHEMA_MISMATCH_MSG
+        return empty_res
     if not prev_source or not os.path.exists(prev_source):
         return empty_res
     cur_dir_name = cur_summary.get("report_dir") or ""
-    if os.path.isdir(prev_source):
+    is_dir_source = os.path.isdir(prev_source)
+    if is_dir_source:
         cand_files = sorted(glob.glob(os.path.join(prev_source, "*", "summary.json")), reverse=True)
     else:
         cand_files = [prev_source]
@@ -1256,6 +1873,15 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         return empty_res
 
     prev_docs.sort(key=lambda d: (d.get("generated_at") or "", d.get("report_dir") or ""), reverse=True)
+    if not is_dir_source and prev_docs[0].get("schema_version") != SCHEMA_VERSION:
+        return {
+            "matched": [],
+            "unmatched_current": [],
+            "unmatched_base": [],
+            "has_exception_diff": False,
+            "schema_mismatch": True,
+            "schema_mismatch_message": SCHEMA_MISMATCH_MSG,
+        }
 
     results = []
     unmatched_current = []
@@ -1263,6 +1889,7 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     matched_latest_names = set()
     latest_prev = prev_docs[0]
     latest_prev_dir = latest_prev.get("report_dir") or ""
+    schema_mismatch = False
 
     cur_meta = cur_summary.get("key_meta") or {}
     cur_active = cur_summary.get("active_keys") or []
@@ -1302,6 +1929,10 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
                 "fixable_total": cur_host_st["fixable"],
                 "high_fixable": cur_host_st["high_fixable"],
             })
+            continue
+
+        if matched_doc.get("schema_version") != SCHEMA_VERSION:
+            schema_mismatch = True
             continue
 
         if uid:
@@ -1368,44 +1999,49 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         entry.update(overall_diff)
         results.append(entry)
 
-    # Collect hosts from latest_prev that did not match any target in cur_summary
+    # Collect hosts from latest_prev (v2 only) that did not match any target in cur_summary
     unmatched_base = []
-    lptm = latest_prev.get("target_meta") or {}
-    lp_meta = latest_prev.get("key_meta") or {}
-    lp_active = latest_prev.get("active_keys") or []
-    if lptm:
-        for pname, pinfo in lptm.items():
-            puid = (pinfo or {}).get("target_uid") or ""
-            if (puid and puid in matched_uids) or (pname in matched_latest_names):
-                continue
-            p_map = _build_cp_map(lp_active, pname, lp_meta)
-            p_st = _summarize_cp_stats(p_map.keys(), p_map)
-            unmatched_base.append({
-                "target": pname,
-                "target_uid": puid,
-                "kind": (pinfo or {}).get("kind") or "",
-                "base_dir": latest_prev_dir,
-                "base_time": latest_prev.get("generated_at") or "",
-                "active_total": p_st["total"],
-                "fixable_total": p_st["fixable"],
-                "high_fixable": p_st["high_fixable"],
-            })
-    else:
-        for pname in latest_prev.get("targets") or []:
-            if pname in matched_latest_names:
-                continue
-            p_map = _build_cp_map(lp_active, pname, lp_meta)
-            p_st = _summarize_cp_stats(p_map.keys(), p_map)
-            unmatched_base.append({
-                "target": pname,
-                "target_uid": "",
-                "kind": "",
-                "base_dir": latest_prev_dir,
-                "base_time": latest_prev.get("generated_at") or "",
-                "active_total": p_st["total"],
-                "fixable_total": p_st["fixable"],
-                "high_fixable": p_st["high_fixable"],
-            })
+    if latest_prev.get("schema_version") == SCHEMA_VERSION:
+        lptm = latest_prev.get("target_meta") or {}
+        lp_meta = latest_prev.get("key_meta") or {}
+        lp_active = latest_prev.get("active_keys") or []
+        if lptm:
+            for pname, pinfo in lptm.items():
+                puid = (pinfo or {}).get("target_uid") or ""
+                if (puid and puid in matched_uids) or (pname in matched_latest_names):
+                    continue
+                p_map = _build_cp_map(lp_active, pname, lp_meta)
+                p_st = _summarize_cp_stats(p_map.keys(), p_map)
+                unmatched_base.append({
+                    "target": pname,
+                    "target_uid": puid,
+                    "kind": (pinfo or {}).get("kind") or "",
+                    "base_dir": latest_prev_dir,
+                    "base_time": latest_prev.get("generated_at") or "",
+                    "active_total": p_st["total"],
+                    "fixable_total": p_st["fixable"],
+                    "high_fixable": p_st["high_fixable"],
+                })
+        else:
+            for pname in latest_prev.get("targets") or []:
+                if pname in matched_latest_names:
+                    continue
+                p_map = _build_cp_map(lp_active, pname, lp_meta)
+                p_st = _summarize_cp_stats(p_map.keys(), p_map)
+                unmatched_base.append({
+                    "target": pname,
+                    "target_uid": "",
+                    "kind": "",
+                    "base_dir": latest_prev_dir,
+                    "base_time": latest_prev.get("generated_at") or "",
+                    "active_total": p_st["total"],
+                    "fixable_total": p_st["fixable"],
+                    "high_fixable": p_st["high_fixable"],
+                })
+
+    if schema_mismatch and not results:
+        unmatched_current = []
+        unmatched_base = []
 
     cur_unmatched_names = {u["target"] for u in unmatched_current}
     base_unmatched_names = {u["target"] for u in unmatched_base}
@@ -1419,6 +2055,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         "unmatched_current": unmatched_current,
         "unmatched_base": unmatched_base,
         "has_exception_diff": all(h["has_exception_diff"] for h in results) if results else cur_has_exc,
+        "schema_mismatch": schema_mismatch,
+        "schema_mismatch_message": SCHEMA_MISMATCH_MSG if schema_mismatch else "",
     }
 
 
@@ -1437,6 +2075,7 @@ def update_reports_index(reports_root: str):
             "dir": dname,
             "generated_at": doc.get("generated_at") or "",
             "scan_mode": doc.get("scan_mode") or "online",
+            "schema_version": doc.get("schema_version") or 1,
             "db_metadata": compact_db_metadata(doc.get("db_metadata") or {}),
             "hosts": doc.get("targets") or [],
             "active_count": kpis.get("active_findings", 0),
@@ -1479,14 +2118,33 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     runtimes = {}
     packages_by_target = {}
     target_engines = {}
+    other_kernels_by_target = {}
 
     for t in targets:
         name = t["name"]
         kind = t.get("kind") or "host-collected"
-        runtimes[name] = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind, t.get("src") or "")
-        runtimes[name]["kind"] = kind
+        tsrc = t.get("src") or ""
+        rt = parse_runtime(os.path.join(raw_dir, f"{name}-runtime.json"), name, kind, tsrc)
+        rt["kind"] = kind
+        runtimes[name] = rt
         target_engines[name] = verify_target_engines(raw_dir, name)
-        packages_by_target[name] = extract_packages_from_sbom(os.path.join(raw_dir, f"{name}.cdx.json"))
+        sbom_path = os.path.join(raw_dir, f"{name}.cdx.json")
+        packages_by_target[name] = extract_packages_from_sbom(sbom_path)
+
+        run_info = None if kind == "container-tar" else parse_uname_r(rt.get("kernel_running") or "")
+        rt["kernel_unknown"] = bool(kind != "container-tar" and run_info is None)
+        dpkg_info = {"by_pkg": {}, "installed_pkgs": []}
+        if kind != "container-tar" and tsrc:
+            dpkg_path = os.path.join(tsrc, "var", "lib", "dpkg", "status")
+            dpkg_info = parse_dpkg_status(dpkg_path)
+        sbom_info = parse_sbom_upstreams(sbom_path)
+        source_ctx = {
+            "kind": kind,
+            "run_info": run_info,
+            "dpkg_info": dpkg_info,
+            "sbom_info": sbom_info,
+        }
+
         for eng, parser_fn, raw_path in (
             ("trivy", parse_trivy, os.path.join(raw_dir, f"{name}-trivy.json")),
             ("grype", parse_grype, os.path.join(raw_dir, f"{name}-grype.json")),
@@ -1496,7 +2154,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             local_ec = Counter()
             local_rt = {}
             try:
-                parser_fn(raw_path, name, local_findings, local_ec, local_rt)
+                parser_fn(raw_path, name, local_findings, local_ec, local_rt, source_ctx=source_ctx)
             except Exception as exc:
                 te = target_engines[name]
                 prev_ec = (te["engines"].get(eng) or {}).get("exit_code")
@@ -1515,27 +2173,61 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 engine_counts.update(local_ec)
                 raw_totals.update(local_rt)
 
-    rows = []
-    exc_hit_count = 0
-    expired_exc_count = 0
-    for rec in findings.values():
-        exc_eval = evaluate_exception(
-            exc_list,
-            rec["target"],
-            rec["id"],
-            rec["package"],
-            pkg_key=rec.get("pkg_key", ""),
-            today_str=ref_today,
-            source_package=rec.get("source_package", ""),
-            affected_packages=rec.get("affected_packages"),
+        newer_kpkgs, other_kpkgs = detect_installed_kernel_states(
+            kind, run_info, dpkg_info, sbom_info, findings, name,
         )
-        exc = exc_eval["rule"] or {}
+        if newer_kpkgs:
+            rt["reboot_required"] = True
+            existing_rp = list(rt.get("reboot_pkgs") or [])
+            for npkg in newer_kpkgs:
+                if npkg not in existing_rp:
+                    existing_rp.append(npkg)
+            rt["reboot_pkgs"] = existing_rp
+        other_kernels_by_target[name] = other_kpkgs
+
+    # Strict P0-3 processing order:
+    # Step 2: Exclude other_kernel FIRST before source-package aggregation & exception evaluation
+    other_kernel_raw = [rec for rec in findings.values() if rec.get("kernel_state") == "other_kernel"]
+    active_candidate_raw = [rec for rec in findings.values() if rec.get("kernel_state") != "other_kernel"]
+
+    # Step 3: Aggregate by (target, cid, eco_group, source_package)
+    other_kernel_merged = _aggregate_by_source(other_kernel_raw)
+    merged_candidates = _aggregate_by_source(active_candidate_raw)
+
+    def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
+        if eval_exc:
+            exc_eval = evaluate_exception(
+                exc_list,
+                rec["target"],
+                rec["id"],
+                rec["package"],
+                pkg_key=rec.get("pkg_key", ""),
+                today_str=ref_today,
+                source_package=rec.get("source_package", ""),
+                affected_packages=rec.get("affected_packages"),
+            )
+            exc = exc_eval["rule"] or {}
+        else:
+            exc_eval = {
+                "excepted": False,
+                "expired_exception": False,
+                "invalid_exception_date": False,
+                "in_triage": False,
+                "partial_exception": "",
+            }
+            exc = {}
         eng_list = sorted(rec["engines"])
-        item = {
+        return {
             "target": rec["target"],
             "id": rec["id"],
+            "eco_group": rec.get("eco_group") or "unknown",
+            "source_package": rec.get("source_package") or rec["pkg_key"],
+            "source_version": rec.get("source_version") or rec["version"],
+            "source_inferred": bool(rec.get("source_inferred", True)),
+            "is_meta": bool(rec.get("is_meta", False)),
+            "kernel_state": rec.get("kernel_state") or "normal",
             "package": rec["package"],
-            "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"]),
+            "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"], rec.get("eco_group", "")),
             "version": rec["version"],
             "fixed_version": rec["fixed_version"],
             "fixed": rec["fixed"],
@@ -1547,6 +2239,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "engine_count": len(eng_list),
             "title": rec["title"],
             "source_path": ", ".join(rec.get("source_paths") or []),
+            "packages": rec.get("packages") or [{"name": rec["package"], "version": rec["version"], "is_meta": bool(rec.get("is_meta"))}],
+            "affected_packages": rec.get("affected_packages") or [rec["package"]],
+            "affected_packages_str": rec.get("affected_packages_str") or (f"{rec['package']}@{rec['version']}" if rec["version"] else rec["package"]),
             "excepted": bool(exc_eval["excepted"]),
             "expired_exception": bool(exc_eval["expired_exception"]),
             "invalid_exception_date": bool(exc_eval["invalid_exception_date"]),
@@ -1558,22 +2253,37 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "exception_ticket": str(exc.get("ticket") or "").strip(),
             "exception_status": str(exc.get("status") or "").strip(),
         }
+
+    # Step 4: Evaluate exceptions LAST
+    rows = []
+    exc_hit_count = 0
+    expired_exc_count = 0
+    for rec in merged_candidates:
+        item = _build_row_item(rec, eval_exc=True)
         if item["excepted"]:
             exc_hit_count += 1
         if item["expired_exception"]:
             expired_exc_count += 1
         rows.append(item)
 
-    rows.sort(key=lambda r: (
-        1 if r["excepted"] else 0,
-        -r["engine_count"],
-        -(1 if r["fixed"] else 0),
-        -SEV_ORDER.get(r["severity"], 0),
-        -r["risk"],
-        -r["epss"],
-        r["target"],
-        r["id"],
-    ))
+    other_kernel_rows = [_build_row_item(rec, eval_exc=False) for rec in other_kernel_merged]
+
+    def _row_sort_key(r):
+        return (
+            1 if r["excepted"] else 0,
+            -r["engine_count"],
+            -(1 if r["fixed"] else 0),
+            -SEV_ORDER.get(r["severity"], 0),
+            -r["risk"],
+            -r["epss"],
+            r["target"],
+            r["id"],
+            r["eco_group"],
+            r["source_package"],
+        )
+
+    rows.sort(key=_row_sort_key)
+    other_kernel_rows.sort(key=_row_sort_key)
 
     csv_path = os.path.join(report_dir, "findings.csv")
 
@@ -1584,8 +2294,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "Severity", "EngineCount", "Engines", "EPSS", "Risk",
             "SourcePath", "Title", "Excepted", "ExceptionReason",
             "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
+            "SourcePackage", "KernelState", "AffectedPackages",
         ])
-        for r in rows:
+        for r in rows + other_kernel_rows:
             w.writerow([
                 csv_safe(r["target"]), csv_safe(r["id"]), csv_safe(r["package"]), csv_safe(r["version"]),
                 "yes" if r["fixed"] else "no", csv_safe(r["fixed_version"]), csv_safe(r["severity"]),
@@ -1593,6 +2304,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 csv_safe(r["source_path"]), csv_safe(r["title"]),
                 "yes" if r["excepted"] else "no", csv_safe(r["exception_reason"]),
                 csv_safe(r["exception_status"]), csv_safe(r["exception_approver"]), csv_safe(r["exception_ticket"]),
+                csv_safe(r["source_package"]), csv_safe(r["kernel_state"]), csv_safe(r["affected_packages_str"]),
             ])
 
     _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
@@ -1741,6 +2453,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "engine_statuses": eng_st,
             "os_pretty": rt["os_pretty"],
             "kernel_running": rt["kernel_running"],
+            "kernel_unknown": bool(rt.get("kernel_unknown")),
+            "other_kernels": other_kernels_by_target.get(name) or [],
+            "other_kernel_count": sum(1 for okr in other_kernel_rows if okr["target"] == name),
             "reboot_required": rt["reboot_required"],
             "reboot_pkgs": rt["reboot_pkgs"],
             "livepatch": rt["livepatch"],
@@ -1777,11 +2492,12 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     for r in active_rows:
         if not r["fixed"]:
             continue
-        pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"])
-        k = (r["target"], pkg_key, r["version"])
+        eco_g = r.get("eco_group") or "unknown"
+        src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
+        k = (r["target"], eco_g, src_pkg, r["version"])
         ag = action_groups[k]
-        if not ag["package"] or (r["package"] == r["package"].lower() and ag["package"] != ag["package"].lower()):
-            ag["package"] = r["package"]
+        if not ag["package"]:
+            ag["package"] = src_pkg
         ag["count"] += 1
         if r["severity"] in ("CRITICAL", "HIGH"):
             ag["high_fixable"] += 1
@@ -1801,14 +2517,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             -kv[1]["max_eng"],
             -kv[1]["max_risk"],
             kv[0][0],
-            kv[0][1],
+            kv[0][2],
         ),
     )
     top_actions = [
         {
             "target": k[0],
-            "package": ag["package"] or k[1],
-            "from_ver": k[2],
+            "package": ag["package"] or k[2],
+            "from_ver": k[3],
             "to_ver": ag["fixed_ver"] or "最新版",
             "count": ag["count"],
             "high_fixable": ag["high_fixable"],
@@ -1825,16 +2541,21 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     key_meta = {}
     excepted_meta = {}
     for r in rows:
-        pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"])
-        km_key = f"{r['target']}|{r['id']}|{pkg_key}"
+        eco_g = r.get("eco_group") or "unknown"
+        src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
+        pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
+        km_key = f"{r['target']}|{r['id']}|{eco_g}|{src_pkg}"
         target_dict = excepted_meta if r["excepted"] else key_meta
         existing = target_dict.get(km_key)
         if existing is None:
             entry = {
                 "target": r["target"],
                 "id": r["id"],
+                "eco_group": eco_g,
+                "source_package": src_pkg,
                 "package": r["package"],
                 "pkg_key": pkg_key,
+                "affected_packages": list(r.get("affected_packages") or [r["package"]]),
                 "severity": r["severity"],
                 "fixed": r["fixed"],
                 "fixed_version": r["fixed_version"],
@@ -1859,6 +2580,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 existing["exception_status"] = r["exception_status"]
 
     summary = {
+        "schema_version": SCHEMA_VERSION,
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
         "scan_mode": scan_mode,
@@ -1880,6 +2602,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "excepted_count": exc_hit_count,
             "expired_exceptions": expired_exc_count,
             "invalid_exception_dates": len(invalid_exc_warnings),
+            "other_kernel": len(other_kernel_rows),
             "consensus_3": consensus_3,
             "consensus_2": consensus_2,
             "single_1": single_1,
@@ -1910,6 +2633,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
 
     payload = json.dumps({
+        "schema_version": SCHEMA_VERSION,
         "generated_at": summary["generated_at"],
         "report_dir": summary["report_dir"],
         "tool_versions": tool_versions,
@@ -1926,6 +2650,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "blindspots": blindspots,
         "host_diffs": host_diffs,
         "diff_unmatched": diff_unmatched,
+        "diff_schema_mismatch": bool(diff_res.get("schema_mismatch")),
+        "diff_schema_mismatch_message": diff_res.get("schema_mismatch_message") or "",
         "rows": embedded_rows,
         "rows_total": len(rows),
     }, ensure_ascii=False).replace("</", "<\\/")
@@ -2449,6 +3175,7 @@ function renderHosts() {
           ${addrStr ? `<span class="mono small" style="margin-left:8px;color:var(--muted);">${esc(addrStr)}</span>` : ''}
           ${t.eol ? '<span class="pill eol" style="margin-left:6px;">已過支援 EOL</span>' : ''}
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
+          ${t.kernel_unknown ? '<span class="pill warn" style="margin-left:6px;">無法判斷執行中核心</span>' : ''}
           ${t.scan_incomplete && t.level !== 'incomplete' ? '<span class="pill incomplete" style="margin-left:6px;">掃描不完整</span>' : ''}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -2462,8 +3189,8 @@ function renderHosts() {
         <div class="kv"><b>採集方式</b>${esc(t.kind_label)}</div>
         <div class="kv"><b>負責人</b>${t.owner ? esc(t.owner) : '<span class="small">未指定</span>'}</div>
         ${addrStr ? `<div class="kv"><b>主機位址</b><span class="mono">${esc(addrStr)}</span></div>` : ''}
-        <div class="kv"><b>執行中核心</b><span class="mono">${esc(t.kernel_running)}</span></div>
-        <div class="kv"><b>待重開機</b>${t.reboot_required ? '<strong style="color:#C7162B">是</strong>' : '否'}</div>
+        <div class="kv"><b>執行中核心</b><span class="mono">${esc(t.kernel_running)}</span>${t.kernel_unknown ? ' <span class="pill warn">無法判斷執行中核心</span>' : ''}</div>
+        <div class="kv"><b>待重開機</b>${t.reboot_required ? `<strong style="color:#C7162B">是</strong>${(t.reboot_pkgs && t.reboot_pkgs.length) ? ` <span class="mono small">(${esc(t.reboot_pkgs.join(', '))})</span>` : ''}` : '否'}</div>
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
         <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
@@ -2471,6 +3198,7 @@ function renderHosts() {
         <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(hS.reason)}）` : ''}`}</div>
         <div class="kv"><b>Grype</b>${fmtDetail(hG)}</div>
         <div class="kv"><b>OSV-Scanner</b>${fmtDetail(hO)}</div>
+        ${((t.other_kernels && t.other_kernels.length) || t.other_kernel_count) ? `<div class="kv" style="grid-column:1/-1;"><b>其他已安裝核心</b><span class="mono wrap-any">${esc((t.other_kernels || []).join(', ') || '無')}</span>（已排除不計入待處理：${t.other_kernel_count || 0} 筆）</div>` : ''}
         ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
@@ -2558,7 +3286,10 @@ function renderTable() {
     if ((engFilterMode === 'trivy' || engFilterMode === 'grype' || engFilterMode === 'osv') && !(r.engines || []).includes(engFilterMode)) return false;
     if (e && r.engine_count < e) return false;
     if (fx && !r.fixed) return false;
-    if (q && !(r.id + ' ' + r.package + ' ' + r.title + ' ' + r.target).toLowerCase().includes(q)) return false;
+    if (q) {
+      const affStr = (r.packages || []).map(p => p.name).join(' ');
+      if (!(r.id + ' ' + r.package + ' ' + (r.source_package || '') + ' ' + (r.eco_group || '') + ' ' + affStr + ' ' + r.title + ' ' + r.target).toLowerCase().includes(q)) return false;
+    }
     return true;
   });
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -2591,11 +3322,15 @@ function renderTable() {
       r.invalid_exception_date ? '<span class="pill crit">到期日格式錯誤</span>' : '',
     ].filter(Boolean).join(' ');
     const hasExcInfo = Boolean(r.excepted || r.expired_exception || r.in_triage || r.partial_exception || r.invalid_exception_date);
+    const pkgsList = Array.isArray(r.packages) ? r.packages : [];
+    const pkgDetailText = pkgsList.map(p => p.version ? `${p.name}@${p.version}` : p.name).join(', ');
+    const srcLabel = r.source_package ? `${esc(r.eco_group || 'unknown')} / ${esc(r.source_package)}${r.source_inferred ? '（推測）' : ''}` : '-';
+    const multiPkgHint = pkgsList.length > 1 ? ` <span class="pill eng">共 ${pkgsList.length} 套件</span>` : '';
     return `
     <tr class="data-row" data-idx="${start + i}">
       <td class="nowrap">${esc(r.target)}</td>
       <td class="mono nowrap">${esc(r.id)} ${excTags}</td>
-      <td class="mono wrap-any">${esc(r.package)}<br><span class="small">${esc(r.version)}</span></td>
+      <td class="mono wrap-any">${esc(r.package)}${multiPkgHint}<br><span class="small">${esc(r.version)}</span></td>
       <td class="mono wrap-any">${r.fixed ? esc(r.fixed_version || '有修補版') : '<span class="small">暫無</span>'}</td>
       <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
       <td class="nowrap"><span class="pill eng">${r.engine_count}/3</span> <span class="small">${esc(r.engines.join(','))}</span></td>
@@ -2603,10 +3338,11 @@ function renderTable() {
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
+      <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
       <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.package)}">加入例外</button>
+        <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.source_package || r.package)}">加入例外</button>
         <span class="small exc-feedback" style="color:var(--ok);"></span>
       </div>
     </td></tr>`;
@@ -2736,6 +3472,11 @@ function renderFixLabel(item, hasFixMeta) {
 
 function renderDiffList(diffData, emptyMsg, engineFallback) {
   const isArr = Array.isArray(diffData);
+  if (!isArr && diffData && diffData.schema_mismatch) {
+    const msg = diffData.schema_mismatch_message || '計算方式已更新，請以新版重新掃描作為基準';
+    diffBox.innerHTML = `<div class="note-box" style="border-left-color:var(--crit);background:#FDE8EA;color:#9E1122;font-weight:600;">${esc(msg)}</div>`;
+    return;
+  }
   const diffs = isArr ? diffData : ((diffData && diffData.matched) || []);
   const unmatchedCur = isArr ? [] : ((diffData && diffData.unmatched_current) || []);
   const unmatchedBase = isArr ? [] : ((diffData && diffData.unmatched_base) || []);
@@ -2838,18 +3579,25 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
 }
 
 function cvePkgKey(fullKey) {
-  const i1 = fullKey.indexOf('|');
-  if (i1 < 0) return fullKey;
-  const rest = fullKey.slice(i1 + 1);
-  const i2 = rest.indexOf('|');
-  if (i2 < 0) return rest;
-  return rest.slice(0, i2) + '|' + rest.slice(i2 + 1).trim().toLowerCase();
+  const parts = String(fullKey || '').split('|');
+  if (parts.length >= 4) {
+    return `${parts[1]}|${parts[2].trim().toLowerCase()}|${parts.slice(3).join('|').trim().toLowerCase()}`;
+  }
+  if (parts.length >= 3) {
+    return `${parts[1]}|${parts[2].trim().toLowerCase()}`;
+  }
+  return fullKey;
 }
 
 function parseCvePkg(cp) {
-  const i1 = cp.indexOf('|');
-  if (i1 < 0) return { id: cp, package: '' };
-  return { id: cp.slice(0, i1), package: cp.slice(i1 + 1) };
+  const parts = String(cp || '').split('|');
+  if (parts.length >= 3) {
+    return { id: parts[0], eco_group: parts[1], package: parts.slice(2).join('|') };
+  }
+  if (parts.length === 2) {
+    return { id: parts[0], package: parts[1] };
+  }
+  return { id: cp, package: '' };
 }
 
 function buildJsCpMap(activeKeys, targetName, metaDict, engFilter, canFilterByEngine) {
@@ -2900,8 +3648,21 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     unmatched_base: [],
     engine_fallback: false,
     has_exception_diff: hasExcDiff,
+    schema_mismatch: false,
+    schema_mismatch_message: '',
   };
   if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return emptyRes;
+  if (curSummary.schema_version !== 2 || prevDoc.schema_version !== 2) {
+    return {
+      matched: [],
+      unmatched_current: [],
+      unmatched_base: [],
+      engine_fallback: false,
+      has_exception_diff: false,
+      schema_mismatch: true,
+      schema_mismatch_message: '計算方式已更新，請以新版重新掃描作為基準',
+    };
+  }
   const results = [];
   const unmatchedCurrent = [];
   const matchedPrevNames = new Set();
@@ -3127,6 +3888,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     unmatched_base: unmatchedBase,
     engine_fallback: engineFallback,
     has_exception_diff: hasExcDiff,
+    schema_mismatch: false,
+    schema_mismatch_message: '',
   };
 }
 
@@ -3147,7 +3910,12 @@ function getDefaultDiffsForEngine(eng) {
   const baseRes = {
     unmatched_current: unm.unmatched_current || [],
     unmatched_base: unm.unmatched_base || [],
+    schema_mismatch: Boolean(DATA.diff_schema_mismatch),
+    schema_mismatch_message: DATA.diff_schema_mismatch_message || '',
   };
+  if (baseRes.schema_mismatch) {
+    return Object.assign({ matched: [], fallback: false }, baseRes);
+  }
   if (!eng) return Object.assign({ matched: DATA.host_diffs || [], fallback: false }, baseRes);
   let fallback = false;
   const mapped = (DATA.host_diffs || []).map(hd => {
@@ -3165,8 +3933,12 @@ function showDefaultDiff() {
   selectedBaseLabel = '';
   const eng = diffEng.value;
   const diffRes = getDefaultDiffsForEngine(eng);
-  const engText = eng ? `｜工具：${eng.toUpperCase()}` : '';
-  diffStatus.textContent = `目前比較基準：預設（自動配對各主機最近一次歷史紀錄${engText}）。`;
+  if (diffRes.schema_mismatch) {
+    diffStatus.textContent = `目前比較基準：預設（${diffRes.schema_mismatch_message || '計算方式已更新，請以新版重新掃描作為基準'}）`;
+  } else {
+    const engText = eng ? `｜工具：${eng.toUpperCase()}` : '';
+    diffStatus.textContent = `目前比較基準：預設（自動配對各主機最近一次歷史紀錄${engText}）。`;
+  }
   renderDiffList(diffRes, DEFAULT_DIFF_EMPTY, diffRes.fallback);
 }
 
@@ -3178,8 +3950,13 @@ function applyBaselineSummary(prevDoc, label, curDoc) {
   }
   const eng = diffEng.value;
   const diffRes = computeHostDiffs(curDoc, prevDoc, eng);
-  const fallback = Boolean(eng && (!summaryHasEngines(curDoc) || !summaryHasEngines(prevDoc)));
   const baseLabel = label || prevDoc.report_dir || '所選報告';
+  if (diffRes.schema_mismatch) {
+    diffStatus.textContent = `目前比較基準：${baseLabel}（${diffRes.schema_mismatch_message}）`;
+    renderDiffList(diffRes, '', false);
+    return;
+  }
+  const fallback = Boolean(eng && (!summaryHasEngines(curDoc) || !summaryHasEngines(prevDoc)));
   const engText = eng && !fallback ? `｜工具：${eng.toUpperCase()}` : '';
   diffStatus.textContent = `目前比較基準：${baseLabel}${prevDoc.generated_at ? `（${prevDoc.generated_at}）` : ''}${engText}`;
   renderDiffList(diffRes, `所選報告（${baseLabel}）中沒有與本次掃描相同識別碼的主機或映像，無法逐台配對比較。`, fallback);
@@ -3323,6 +4100,28 @@ def cmd_diff(base_summary_path: str, new_summary_path: str, out_dir: str):
     if not b or not n:
         print("DIFF_ERROR: missing summary.json", file=sys.stderr)
         sys.exit(1)
+
+    csv_path = os.path.join(out_dir, "diff.csv")
+    html_path = os.path.join(out_dir, "diff.html")
+
+    if b.get("schema_version") != SCHEMA_VERSION or n.get("schema_version") != SCHEMA_VERSION:
+        def _write_mismatch_csv(f):
+            w = csv.writer(f)
+            w.writerow(["Status", "Target", "CVE/ID", "Package", "Severity", "Fixed", "ExceptionStatus", "ExceptionReason"])
+
+        _atomic_write(csv_path, _write_mismatch_csv, encoding="utf-8-sig", newline="")
+        mismatch_html = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>掃描差異報告</title>
+<style>body{{font-family:'Ubuntu','Noto Sans TC',system-ui,sans-serif;background:#F5F5F5;margin:0;color:#1A1A1A}}
+header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px;margin:20px auto;padding:0 16px}}
+.card{{background:#fff;border:1px solid #DEDEDE;border-radius:8px;padding:16px;margin-bottom:16px}}
+.note-box{{background:#FDE8EA;border-left:4px solid #C7162B;color:#9E1122;padding:12px 14px;font-size:14px;font-weight:600;border-radius:4px}}</style></head>
+<body><header><h1 style="margin:0;font-size:19px">兩次掃描差異比較</h1>
+<div style="font-size:12px;opacity:.85">基準：{html.escape(str(b.get('report_dir')))} → 最新：{html.escape(str(n.get('report_dir')))}｜{now_tpe()}</div></header>
+<main><div class="card"><div class="note-box">{html.escape(SCHEMA_MISMATCH_MSG)}</div></div></main></body></html>"""
+        _atomic_write(html_path, lambda f: f.write(mismatch_html))
+        print(f"DIFF_SCHEMA_MISMATCH: schema_mismatch=True html={html_path} csv={csv_path}")
+        return
+
     bs = set(b.get("active_keys") or [])
     ns = set(n.get("active_keys") or [])
     has_exc_diff = isinstance(b.get("excepted_keys"), list) and isinstance(n.get("excepted_keys"), list)

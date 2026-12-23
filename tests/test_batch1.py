@@ -77,30 +77,30 @@ class TestBatch1ExceptionsP13(unittest.TestCase):
             r1 = rows_by_cve[("host-alpha", "CVE-2026-0001")]
             self.assertFalse(r1["excepted"])
             self.assertTrue(r1["expired_exception"])
-            self.assertIn("host-alpha|CVE-2026-0001|curl", summary["active_keys"])
+            self.assertIn("host-alpha|CVE-2026-0001|deb|curl", summary["active_keys"])
 
             # CVE-2026-0002: expires today (2026-12-23) -> STILL valid, hidden from active
             r2 = rows_by_cve[("host-alpha", "CVE-2026-0002")]
             self.assertTrue(r2["excepted"])
             self.assertFalse(r2["expired_exception"])
-            self.assertNotIn("host-alpha|CVE-2026-0002|openssl", summary["active_keys"])
+            self.assertNotIn("host-alpha|CVE-2026-0002|deb|openssl", summary["active_keys"])
 
             # CVE-2026-0003: blank expires -> valid, hidden
             r3 = rows_by_cve[("host-alpha", "CVE-2026-0003")]
             self.assertTrue(r3["excepted"])
-            self.assertNotIn("host-alpha|CVE-2026-0003|zlib1g", summary["active_keys"])
+            self.assertNotIn("host-alpha|CVE-2026-0003|deb|zlib1g", summary["active_keys"])
 
             # CVE-2026-0004: invalid date 2026-02-30 -> NOT excepted, invalid date flagged
             r4 = rows_by_cve[("host-alpha", "CVE-2026-0004")]
             self.assertFalse(r4["excepted"])
             self.assertTrue(r4["invalid_exception_date"])
-            self.assertIn("host-alpha|CVE-2026-0004|libssl3", summary["active_keys"])
+            self.assertIn("host-alpha|CVE-2026-0004|deb|libssl3", summary["active_keys"])
 
             # CVE-2026-0005: in_triage -> NOT excepted, stays active, flagged in_triage
             r5 = rows_by_cve[("host-alpha", "CVE-2026-0005")]
             self.assertFalse(r5["excepted"])
             self.assertTrue(r5["in_triage"])
-            self.assertIn("host-alpha|CVE-2026-0005|ca-certificates", summary["active_keys"])
+            self.assertIn("host-alpha|CVE-2026-0005|deb|ca-certificates", summary["active_keys"])
 
             # KPIs & warnings
             self.assertEqual(summary["kpis"]["excepted_count"], 2)
@@ -903,15 +903,17 @@ console.log(JSON.stringify({{ diff: res, html: diffBox.innerHTML }}));
                 cur_html = f.read()
 
             # summary.json checks
+            self.assertEqual(base_summary["schema_version"], 2)
+            self.assertEqual(cur_summary["schema_version"], 2)
             self.assertEqual(base_summary["excepted_keys"], [
-                "host-diff|CVE-2026-1001|pkg-exp",
-                "host-diff|CVE-2026-1002|pkg-bad-date",
-                "host-diff|CVE-2026-1003|pkg-triage",
+                "host-diff|CVE-2026-1001|deb|pkg-exp",
+                "host-diff|CVE-2026-1002|deb|pkg-bad-date",
+                "host-diff|CVE-2026-1003|deb|pkg-triage",
             ])
-            self.assertEqual(cur_summary["excepted_keys"], ["host-diff|CVE-2026-1004|pkg-newly-exc"])
-            self.assertIn("host-diff|CVE-2026-1004|pkg-newly-exc", cur_summary["excepted_meta"])
+            self.assertEqual(cur_summary["excepted_keys"], ["host-diff|CVE-2026-1004|deb|pkg-newly-exc"])
+            self.assertIn("host-diff|CVE-2026-1004|deb|pkg-newly-exc", cur_summary["excepted_meta"])
             self.assertEqual(
-                cur_summary["excepted_meta"]["host-diff|CVE-2026-1004|pkg-newly-exc"]["exception_reason"],
+                cur_summary["excepted_meta"]["host-diff|CVE-2026-1004|deb|pkg-newly-exc"]["exception_reason"],
                 "new waiver",
             )
 
