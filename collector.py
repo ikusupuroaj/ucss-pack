@@ -26,6 +26,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 PACK_DIR = os.path.dirname(os.path.abspath(__file__))
+if PACK_DIR not in sys.path:
+    sys.path.insert(0, PACK_DIR)
+import pro_probe  # noqa: E402
+
+with open(pro_probe.__file__, encoding="ascii") as _f:
+    _PRO_PROBE_SOURCE = _f.read()
+_PRO_DATA_DIR = "/var/lib/ubuntu-advantage"
 TZ_TPE = timezone(timedelta(hours=8))
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -627,6 +634,8 @@ import os, stat, sys, tarfile
 seen_dirs = set()
 
 def add_path(tf, rel_path):
+    if rel_path == "var/lib/ubuntu-advantage":
+        return
     try:
         st = os.stat(rel_path)
     except OSError:
@@ -668,7 +677,16 @@ sys.stdout.buffer.flush()
 """.strip()
 
 
-def _build_remote_collect_script(nonce: str, app_paths: list[str]) -> str:
+def _build_remote_collect_script(nonce: str, app_paths: list[str], pro_root: str = "") -> str:
+    # pro_root is for tests only (fake filesystem); real collection leaves it empty.
+    pro_cmd = "python3 -I -B -c " + shlex.quote(_PRO_PROBE_SOURCE)
+    if pro_root:
+        pro_cmd += " " + shlex.quote(pro_root)
+    # The Pro client directory holds account/contract data: never let app_paths carry it out.
+    app_paths = [p for p in app_paths if not (os.path.normpath(p) + "/").startswith(_PRO_DATA_DIR + "/")]
+    tar_exclude = ""
+    if any((_PRO_DATA_DIR + "/").startswith(os.path.normpath(p) + "/") for p in app_paths):
+        tar_exclude = "--exclude=" + _PRO_DATA_DIR[1:] + " "
     quoted_apps = " ".join(shlex.quote(p) for p in app_paths) if app_paths else ""
     return f"""#!/bin/sh
 emit_sec() {{
@@ -715,6 +733,11 @@ if command -v canonical-livepatch >/dev/null 2>&1; then
   canonical-livepatch status 2>&1 || true
 fi
 
+emit_sec pro_status
+if command -v python3 >/dev/null 2>&1; then
+  {pro_cmd} </dev/null 2>/dev/null || true
+fi
+
 printf '===UCSS_TAR_BEGIN_{nonce}===\\n'
 
 set --
@@ -755,7 +778,7 @@ done
 
 if [ "$#" -gt 0 ]; then
   if command -v tar >/dev/null 2>&1; then
-    tar -C / -czf - "$@"
+    tar -C / {tar_exclude}-czf - "$@"
   elif command -v python3 >/dev/null 2>&1; then
     (
       cd / && python3 - "$@" <<'UCSS_PY_TAR_EOF'
@@ -1009,6 +1032,17 @@ def _collect_single_host(host_entry: dict, batch_dir: str) -> dict:
         files_count += 1
     if meta.get("livepatch", "").strip():
         _write_meta_file(host_dir, "meta/livepatch", meta["livepatch"])
+        files_count += 1
+
+    if "pro_status" in meta:
+        # Re-validate on the collecting side; unknown fields are dropped, bad data becomes {}.
+        try:
+            pro = pro_probe.sanitize(json.loads(meta["pro_status"]))
+        except Exception:
+            pro = {}
+        if pro:
+            pro["collected_at"] = now_tpe_str()[:10]
+        _write_meta_file(host_dir, "meta/pro_status.json", json.dumps(pro) + "\n")
         files_count += 1
 
     etc_osrel = os.path.join(host_dir, "etc", "os-release")

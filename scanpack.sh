@@ -644,10 +644,11 @@ menu_update() {
 collect_local_runtime() {
   local out_json="$1"
   python3 - "$out_json" "$PACK_DIR" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys, time
 out, pack_dir = sys.argv[1], sys.argv[2]
 if pack_dir not in sys.path:
     sys.path.insert(0, pack_dir)
+import pro_probe
 import ubuntu_status
 def run(cmd):
     try:
@@ -695,6 +696,11 @@ data = {
     "eol_note": eol_note,
     "modules": mods,
 }
+try:
+    data["pro_status"] = pro_probe.sanitize(pro_probe.probe("/"))
+    data["pro_status"]["collected_at"] = time.strftime("%Y-%m-%d")
+except Exception:
+    data["pro_status"] = {}
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
 }
@@ -706,6 +712,7 @@ import hashlib, json, os, sys
 src, out, pack_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 if pack_dir not in sys.path:
     sys.path.insert(0, pack_dir)
+import pro_probe
 import ubuntu_status
 os_pretty = "Unknown"
 os_id = ""
@@ -782,6 +789,13 @@ data = {
     "host_user": str(host_info.get("user") or "").strip(),
     "host_notes": str(host_info.get("notes") or "").strip(),
 }
+pro_file = os.path.join(src, "meta/pro_status.json")
+if os.path.exists(pro_file):  # no file = collected before this field existed
+    try:
+        with open(pro_file, encoding="utf-8", errors="replace") as f:
+            data["pro_status"] = pro_probe.sanitize(json.loads(f.read(65536)))
+    except Exception:
+        data["pro_status"] = {}
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
 }

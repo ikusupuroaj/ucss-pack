@@ -28,6 +28,7 @@ _PACK_DIR_DEFAULT = os.path.dirname(os.path.abspath(__file__))
 if _PACK_DIR_DEFAULT not in sys.path:
     sys.path.insert(0, _PACK_DIR_DEFAULT)
 
+import pro_probe  # noqa: E402
 import ubuntu_status  # noqa: E402
 
 REPORT_VERSION = "v0.3.4"
@@ -942,7 +943,56 @@ def parse_runtime(rt_path: str, fallback_name: str, kind: str, target_src: str =
         "host_port": host_port,
         "host_user": str(data.get("host_user") or host_info.get("user") or "").strip(),
         "host_notes": str(data.get("host_notes") or host_info.get("notes") or "").strip(),
+        # None = the collected data has no such field; {} = present but unusable
+        "pro_status": None if data.get("pro_status") is None else pro_probe.sanitize(data["pro_status"]),
     }
+
+
+def pro_view(pro, today: str) -> dict:
+    """Turn sanitized pro_status into card text and a state used by recommendations."""
+    if pro is None:
+        return {"state": "unknown", "text": "未確認（採集資料沒有這項，請重新採集）", "missing": []}
+    attached = pro.get("attached")
+    if attached is None:
+        return {"state": "unknown", "text": "未確認", "missing": []}
+    if attached is False:
+        return {"state": "off", "text": "未啟用", "missing": []}
+    expires = pro.get("expires") or ""
+    if expires and expires < (pro.get("collected_at") or today):
+        return {"state": "expired", "text": f"已過期（{expires}）", "missing": []}
+    services = (("esm-infra", pro.get("esm_infra")), ("esm-apps", pro.get("esm_apps")))
+    missing = [n for n, v in services if v == "disabled"]
+    if missing:
+        return {"state": "partial", "text": f"已啟用，但 {'、'.join(missing)} 未開啟", "missing": missing}
+    unsure = [n for n, v in services if v not in ("enabled", "n/a")]
+    if unsure:
+        return {"state": "unsure", "text": f"已啟用，但 {'、'.join(unsure)} 狀態未確認", "missing": unsure}
+    # Far-future contract dates (e.g. 9999) are placeholders; do not show them
+    until = f"（至 {expires}）" if expires and expires < "2100" else ""
+    return {"state": "on", "text": f"已啟用{until}", "missing": []}
+
+
+def pro_action_text(view, pkg: str, to_ver: str) -> str:
+    tail = f"更新 {pkg} 至 {to_ver}"
+    state = (view or {}).get("state")
+    if state == "on":
+        return f"已啟用 Ubuntu Pro，直接{tail}"
+    if state == "partial":
+        return f"開啟 {'、'.join(view['missing'])} 後{tail}"
+    if state == "unsure":
+        return f"確認 {'、'.join(view['missing'])} 已開啟後{tail}"
+    if state == "expired":
+        return f"續約 Ubuntu Pro 後{tail}"
+    note = "（尚未確認是否已啟用）" if state == "unknown" else ""
+    return f"啟用 Ubuntu Pro 後{tail}{note}"
+
+
+def pro_summary_text(states: list) -> str:
+    on = sum(1 for s in states if s in ("on", "partial", "unsure"))
+    counts = (("已啟用", on), ("未啟用", states.count("off")),
+              ("未確認", states.count("unknown")), ("已過期", states.count("expired")))
+    parts = [f"{label} {n} 台" for label, n in counts if n]
+    return "Ubuntu Pro：" + "、".join(parts) if parts else ""
 
 
 def _parse_os_release_file(path: str) -> tuple:
@@ -2568,7 +2618,7 @@ def evaluate_host_lamp(
     }
 
 
-def build_recommendations_with_total(active_rows: list, limit: int = 12) -> tuple:
+def build_recommendations_with_total(active_rows: list, limit: int = 12, pro_views: dict = None) -> tuple:
     """Build P0-2 / P1-1 prioritized recommendations grouped by (target, eco_group, source_package).
 
     Returns (combined_recommendations, total_actionable_groups).
@@ -2602,7 +2652,7 @@ def build_recommendations_with_total(active_rows: list, limit: int = 12) -> tupl
             to_ver = max(fix_vers, key=cmp_to_key(cmp_fn)) if fix_vers else "最新版"
             cross_major = any(bool(r.get("cross_major")) for r in fixable_rows)
             if needs_pro:
-                action_text = f"啟用 Ubuntu Pro 後更新 {src_pkg} 至 {to_ver}"
+                action_text = pro_action_text((pro_views or {}).get(target), src_pkg, to_ver)
                 if cross_major:
                     action_text += "（跨主版本，請先測試相容性）"
             else:
@@ -3614,6 +3664,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         }
 
     target_cards = []
+    pro_views = {}  # Ubuntu hosts only
     target_meta = {}
     hosts_summary = {}
     host_engine_counts = {}
@@ -3682,6 +3733,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
 
         uinfo_card = ubuntu_targets.get(name) or {"is_ubuntu": False, "release": ""}
         is_ubuntu_card = bool(uinfo_card.get("is_ubuntu"))
+        if is_ubuntu_card and not _is_container_kind(rt["kind"]):
+            pro_views[name] = pro_view(rt["pro_status"], ref_today)
+            pro_text = pro_views[name]["text"]
+        elif _is_container_kind(rt["kind"]) or uinfo_card.get("source") not in (None, "none"):
+            pro_text = "不適用"
+        else:
+            pro_text = "未確認"
         lamp = evaluate_host_lamp(
             t_rows,
             incomplete_engines=te["incomplete_engines"],
@@ -3744,6 +3802,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "reboot_required": rt["reboot_required"],
             "reboot_pkgs": rt["reboot_pkgs"],
             "livepatch": rt["livepatch"],
+            "pro_text": pro_text,
+            "pro_needed": sum(1 for r in t_rows if r["fix_status"] == "pro"),
             "eol": rt["eol"],
             "eol_note": rt["eol_note"],
             "ubuntu_release": rt.get("ubuntu_release") or "",
@@ -3772,7 +3832,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         str(c.get("name") or ""),
     ))
 
-    top_actions, recommendations_total = build_recommendations_with_total(active_rows, limit=12)
+    top_actions, recommendations_total = build_recommendations_with_total(active_rows, limit=12, pro_views=pro_views)
     recommendations_shown = len(top_actions)
     total_targets_cnt = len(targets)
     grype_checked_targets_cnt = sum(
@@ -3868,6 +3928,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "targets": [t["name"] for t in targets],
         "target_meta": target_meta,
         "hosts": hosts_summary,
+        "pro_status": {t["name"]: runtimes[t["name"]]["pro_status"] for t in targets},
         "packages": packages_by_target,
         "kpis": {
             "target_count": total_targets_cnt,
@@ -3957,6 +4018,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "target_engines": target_engines,
         "target_cards": target_cards,
         "top_actions": top_actions,
+        "pro_summary": pro_summary_text([v["state"] for v in pro_views.values()]),
         "recommendations": top_actions,
         "recommendations_total": recommendations_total,
         "recommendations_shown": recommendations_shown,
@@ -4115,6 +4177,7 @@ footer a { color:var(--aub2); }
     <div class="card">
       <h2>整體狀態</h2>
       <div class="kpis" id="kpiBox"></div>
+      <div id="proSummary" style="margin-bottom:12px;"></div>
       <div id="overviewAlerts"></div>
       <div class="charts" id="chartsBox"></div>
     </div>
@@ -4410,6 +4473,7 @@ let kpiKevSub = '';
     kpiKevSub = `另有 ${_kevUnchk} 台未檢查`;
   }
 }
+document.getElementById('proSummary').textContent = DATA.pro_summary || '';
 document.getElementById('kpiBox').innerHTML = [
   ['已知遭利用', kpiKevDisplay, kpiKevCls, kpiKevSub],
   ['一般更新可修', k.fix_available || 0, ''],
@@ -4620,6 +4684,7 @@ function renderHosts() {
         <div class="kv"><b>執行中核心</b><span class="mono">${esc(t.kernel_running)}</span>${t.kernel_unknown ? ' <span class="pill warn">無法判斷執行中核心</span>' : ''}</div>
         <div class="kv"><b>待重開機</b>${t.reboot_required ? `<strong style="color:#C7162B">是</strong>${(t.reboot_pkgs && t.reboot_pkgs.length) ? ` <span class="mono small">(${esc(t.reboot_pkgs.join(', '))})</span>` : ''}` : '否'}</div>
         <div class="kv"><b>Livepatch</b>${esc(t.livepatch)}</div>
+        <div class="kv"><b>Ubuntu Pro</b>${esc(t.pro_text)}${t.pro_text === '不適用' ? '' : `（需 Ubuntu Pro ${t.pro_needed || 0} 筆）`}</div>
         <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
         <div class="kv"><b>Trivy</b>${fmtDetail(hT)}</div>

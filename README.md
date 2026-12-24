@@ -131,6 +131,15 @@ Canonical data covers Ubuntu only. For non-Ubuntu hosts (and non-deb packages) t
 
 > **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**.
 
+### 客戶是否已啟用 Ubuntu Pro
+
+報告的主機清單有「Ubuntu Pro」欄，總覽有台數摘要，「需 Ubuntu Pro」的建議文字會依狀態調整（啟用、直接更新、開啟 ESM、續約）。
+
+- 採集為唯讀：不執行 `pro`／`ua` 指令、不在標的主機寫檔。由 `pro_probe.py` 在標的主機上先篩選，只回傳用戶端版本、是否啟用、到期日、`esm-infra`／`esm-apps` 狀態與判斷依據；帳號、合約、token 不會離開標的主機。
+- 「未確認」不代表未啟用。標的沒有 `python3`、資料不足，或採集資料是舊版（需重新採集）時都會顯示未確認。
+- 到期日以採集日期比對；一般帳號讀不到到期日時只顯示「已啟用」。
+- Rocky、Alpine 與容器映像顯示「不適用」。
+
 ### Host Inventory (`inventory/hosts.json`)
 
 Copy `inventory/hosts.example.json` to `inventory/hosts.json` or manage entries via TUI option `2` / `collector.py`:
