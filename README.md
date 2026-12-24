@@ -1,4 +1,4 @@
-# ucss-pack v0.3.3 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.4 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -27,11 +27,11 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
   - Normalizes `UBUNTU-CVE-*` and `DEBIAN-CVE-*` prefixes to `CVE-*` for cross-tool consensus (`3/3`, `2/3`, `1/3`).
   - Generates a standalone, zero-build **5-tab `report.html`** + `findings.csv` + `summary.json` + `tool_versions.json` + `raw/`:
     1. Executive KPIs, traffic-light status cards & per-engine breakdown (`Trivy` / `Grype` / `OSV-Scanner`)
-    2. Top 6 prioritized action plan (consensus × fixable × severity) & per-host collapsible cards with per-engine counts
+    2. Prioritized action plan (ordered by known-exploited/KEV → EPSS tier → severity → fixable; engine consensus does not affect order; shows 12 items, more if KEV items exceed 12) & per-host collapsible cards with per-engine counts
     3. Installed scanner engine versions (also shown in TUI), cross-tool consensus bar & blind-spot warnings
     4. Generic `lsmod` module search & engine-filterable findings table (`全部` | `Trivy` | `Grype` | `OSV` | `三工具共識`)
 - **Day 2 — Zero-Dependency Web Console, Diff & Safe Cleanup**
-  - **Zero-Dependency Web Console (`web_console.py` + `web/index.html`)**: Pure Python stdlib HTTP + JSON server for managing tools, hosts, SSH collection, scans, reports, exceptions, and cleanup. Binds `127.0.0.1:18473` by default (loopback no-token); binding `0.0.0.0` automatically generates a one-time `ACCESS_TOKEN`.
+  - **Zero-Dependency Web Console (`web_console.py` + `web/index.html`)**: Pure Python stdlib HTTP + JSON server for managing tools, hosts, SSH collection, scans, reports, exceptions, and cleanup. Binds `127.0.0.1:18473` by default (loopback no-token); a non-loopback bind such as `0.0.0.0` requires an access code (see **Remote access** below).
   - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
   - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
@@ -42,7 +42,7 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
 ## Requirements
 
 - Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `git`, `openssh-client`, `python3` (standard library only — zero pip dependencies)
-- Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`)
+- Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`, Canonical Ubuntu status index `~630 MB`)
 - Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries on large OS SBOMs
 
 ---
@@ -54,7 +54,7 @@ chmod +x scanpack.sh collector.py report_gen.py web_console.py
 ./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
 ./scanpack.sh --skip-welcome   # Jump straight to the main menu
 ./scanpack.sh --help           # Show CLI help without entering TUI
-./scanpack.sh --version        # Print ucss-pack v0.3.3
+./scanpack.sh --version        # Print ucss-pack v0.3.4
 ```
 
 Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
@@ -62,7 +62,7 @@ Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) a
 2. Host inventory & SSH read-only collection (`inventory/hosts.json` + `collector.py`, including add / edit / menu-select delete / test / collect)
 3. Start a scan (guards against missing tools and single-host dirs; defaults to `collected/` for folders and `images/` for `.tar` archives)
 4. List recent reports (`report.html` / `diff.html`)
-5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a one-time token; fallback HTTP preview binds `127.0.0.1` only)
+5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a 16-character access code; fallback HTTP preview binds `127.0.0.1` only)
 6. Manage exceptions (`exceptions/ignore.json`)
 7. Safe cleanup (`work/` / `reports/` / `cache/`, defaults to No confirmation, keeping `collected/` and `images/` untouched)
 8. View tool info & disclaimer
@@ -78,9 +78,46 @@ Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) a
 ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 # Then open http://127.0.0.1:18473/
 
-# LAN / remote access (auto-generates a one-time ACCESS_TOKEN unless --token is passed)
+# LAN / remote access (see below; prefer the SSH tunnel above)
 ./scanpack.sh web --bind 0.0.0.0 --port 18473
+
+# Also accept a DNS name (or NAT address) in the browser's Host header
+./scanpack.sh web --bind 0.0.0.0 --allowed-host scanner.example.test
 ```
+
+#### Remote access
+
+- **Access code**: a non-loopback bind without `--token` generates a new 16-character code at each start, printed as `ACCESS_TOKEN=...`. It stays valid while that server runs.
+- **HTTP is not encrypted**: prefer the default `127.0.0.1` bind with an SSH tunnel (`ssh -L`).
+- **`--allowed-host HOST`**: requests are rejected (403) unless the `Host` header is `localhost`, `127.0.0.1`, `::1`, the server IP the connection arrived on, or a value given here. Use it for DNS names or NAT addresses; repeat the option or separate values with commas (no port).
+
+---
+
+## Canonical Ubuntu Data & Fix Status
+
+`ucss-pack` uses Canonical's official OSV data to decide the fix status of Ubuntu system (deb) packages.
+
+- **Source**: `https://security-metadata.canonical.com/osv/osv-all.tar.xz` (download `~74 MB`, local index `~630 MB` at `cache/ubuntu/status.sqlite`). Updating needs extra temporary space because the old index is kept until the new one is ready.
+- **Update**: runs together with **安裝／更新工具與 DB** (Web Console), TUI `1 -> 1`, or `./scanpack.sh auto update`. If only the index update fails, a warning is shown and the existing index is kept.
+- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical.
+
+```bash
+./scanpack.sh auto update            # tools, engine DBs and the Canonical index
+python3 ubuntu_status.py update      # Canonical index only
+python3 ubuntu_status.py info        # show index status and data date
+```
+
+| Status | Report label | Meaning for Ubuntu deb packages |
+|---|---|---|
+| `available` | 一般更新可修 | A newer fixed version is available from regular (non-Pro) updates |
+| `pro` | 需 Ubuntu Pro | A newer fixed version is available only through Ubuntu Pro |
+| `none` | 目前沒有修補 | Canonical lists the CVE for this package but no fixed version |
+| `unknown` | 未確認 | Could not be determined (e.g. index missing or damaged, release unknown, no matching record). **This does not mean there is no fix** |
+| `not_affected` | 官方判定已修補 | The installed version is already at or above the official fixed version |
+
+Canonical data covers Ubuntu only. For non-Ubuntu hosts (and non-deb packages) the scanner engines' results are used.
+
+> **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**.
 
 ### Host Inventory (`inventory/hosts.json`)
 
@@ -103,17 +140,17 @@ python3 collector.py collect
 Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
 
 - `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
-- `scanpack.sh --version` — Print `ucss-pack v0.3.3` and exit 0
+- `scanpack.sh --version` — Print `ucss-pack v0.3.4` and exit 0
 - `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
 - `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
-- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries and DBs (exits `2` on unknown engine/flag)
+- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits `2` on unknown engine/flag)
 - `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
 - `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds)
 - `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning)
 - `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
-- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv}`)
+- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv,ubuntu}`; cleaning `cache` also removes the Canonical index, so update again)
 
 ```cron
 0 3 * * 1 /path/to/scanpack/scanpack.sh auto update >> /var/log/scanpack.log 2>&1

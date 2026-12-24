@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ucss-pack v0.3.3 — Web Console</title>
+  <title>ucss-pack v0.3.4 — Web Console</title>
   <style>
     :root {
       /* Canonical 品牌色彩 */
@@ -840,7 +840,7 @@
         </svg>
       </button>
       <span class="brand-title">ucss-pack</span>
-      <span id="versionBadge" class="brand-ver">v0.3.3</span>
+      <span id="versionBadge" class="brand-ver">v0.3.4</span>
     </div>
     <div class="topbar-right">
       <span id="modeBadge" class="top-pill top-pill--online" title="目前網路與掃描模式（階段 3 離線包支援預留）">Online 模式</span>
@@ -1771,7 +1771,7 @@
       const st = await api('/api/status');
       state.status = st;
 
-      const ver = String(st.version || '0.3.3').replace(/^v/i, '');
+      const ver = String(st.version || '0.3.4').replace(/^v/i, '');
       const commit = st.git_commit ? ` (${st.git_commit})` : '';
       document.title = `ucss-pack v${ver} — Web Console`;
       document.getElementById('versionBadge').textContent = `v${ver}`;

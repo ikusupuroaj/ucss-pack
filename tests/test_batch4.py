@@ -832,6 +832,29 @@ class TestBatch4Repairs5Items(unittest.TestCase):
             self.assertTrue(data["rows"][0]["kev"])
             self.assertEqual(sorted(data["rows"][0]["affected_packages"]), ["foo-devel", "foo-libs"])
 
+    def test_c2_kev_on_non_representative_package_survives_source_aggregation(self):
+        def rec(pkg, kev):
+            return {
+                "target": "h1",
+                "id": "CVE-2026-9003",
+                "eco_group": "deb",
+                "source_package": "openssl",
+                "package": pkg,
+                "version": "3.0.2-0ubuntu1",
+                "kev": kev,
+            }
+
+        # "openssl" matches the source package name, so it is always the rep; only libssl3 carries KEV.
+        for records in (
+            [rec("openssl", False), rec("libssl3", True)],
+            [rec("libssl3", True), rec("openssl", False)],
+        ):
+            merged = report_gen._aggregate_by_source(records)
+            self.assertEqual(len(merged), 1)
+            self.assertEqual(merged[0]["package"], "openssl")
+            self.assertEqual(merged[0]["affected_packages"], ["libssl3", "openssl"])
+            self.assertTrue(merged[0]["kev"])
+
     def test_d1_overview_kev_kpi_all_unchecked_and_partial_unchecked(self):
         with tempfile.TemporaryDirectory() as tmp:
             exc_path = os.path.join(tmp, "ignore.json")
