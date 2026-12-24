@@ -95,6 +95,16 @@ def guard_pids(marker: str) -> list:
     return [int(ln.split()[0]) for ln in out.splitlines() if "offline_guard.py" in ln and marker in ln]
 
 
+def _empty_db() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w"):
+        pass
+    return buf.getvalue()
+
+
+EMPTY_DB = _empty_db()
+
+
 class PackCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ucss-offline-"))
@@ -125,7 +135,7 @@ class PackCase(unittest.TestCase):
             path = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), eco)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
-                f.write(b"db")
+                f.write(EMPTY_DB)
 
     def run_sh(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", os.path.join(self.pack, "scanpack.sh"), *args],
@@ -497,7 +507,7 @@ class TestA7Download(PackCase):
         proc = self.run_sh("auto", "update", "osv-db")
         self.assertNotEqual(proc.returncode, 0)
         for eco in ("Ubuntu", "Debian", "PyPI", "npm"):
-            self.assertEqual(self.read(eco), b"db", eco)
+            self.assertEqual(self.read(eco), EMPTY_DB, eco)
             self.assertEqual(os.listdir(os.path.dirname(osv_db.db_path(self.cache, eco))), ["all.zip"])
         self.assertEqual(self.read("Go"), FakeBucket.body)  # 其他照常更新
 
@@ -564,7 +574,7 @@ class TestSlim(PackCase):
             return json.load(f)
 
     def assert_no_temp(self) -> None:
-        self.assertEqual(glob.glob(os.path.join(self.pack, "cache", ".osv-slim.*")), [])
+        self.assertEqual(glob.glob(os.path.join(self.pack, "cache", "osv-slim.*")), [])
 
     def test_scanner_sees_slim_db_and_temp_is_removed(self) -> None:
         self.setup_dbs()
@@ -574,7 +584,7 @@ class TestSlim(PackCase):
         proc = self.scan("--offline")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         seen = self.seen()
-        self.assertTrue(seen["root"].startswith(os.path.join(self.pack, "cache", ".osv-slim.")), seen["root"])
+        self.assertTrue(seen["root"].startswith(os.path.join(self.pack, "cache", "osv-slim.")), seen["root"])
         ubuntu = seen["dbs"]["Ubuntu"]
         self.assertFalse(ubuntu["link"])
         records = ubuntu["records"]
@@ -600,21 +610,88 @@ class TestSlim(PackCase):
         self.assertFalse(self.seen()["dbs"]["Ubuntu"]["link"])
         self.assert_no_temp()
 
-    def test_bad_zip_falls_back_to_full_db(self) -> None:
-        self.add_dbs("Ubuntu", "PyPI")
+    def test_damaged_db_is_failed_not_ok(self) -> None:
+        self.setup_dbs()
+        path = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), "Ubuntu")
+        with zipfile.ZipFile(path) as z:
+            info = z.infolist()[0]
+        with open(path, "r+b") as f:  # 改壞第一筆的內容，讓 CRC 不符
+            f.seek(info.header_offset + 30 + len(info.filename.encode()) + 2)
+            f.write(b"\xff\xff\xff")
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("osv-scanner", self.calls())
+        rec = self.load("raw", "host1-engines.json")["osv"]
+        self.assertEqual((rec["status"], rec["reason"]), ("failed", "offline_db_error"))
+        self.assertIn("OSV 離線資料庫損壞", proc.stderr)
+        self.assertIn("OSV 離線資料庫缺漏或無法讀取", self.load("report.html"))
+        self.assert_no_temp()
+
+    def test_other_slim_error_falls_back_to_full_db(self) -> None:
+        self.setup_dbs()
+        src = os.path.join(self.pack, "osv_db.py")
+        with open(src, encoding="utf-8") as f:
+            code = f.read()
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(code.replace("    need = required_ecosystems(sbom)\n    names", "    raise OSError(28, 'disk full')\n    names"))
         proc = self.scan("--offline")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.seen()["root"], os.path.join(self.pack, "cache", "osv"))
         self.assertIn("[WARN] host1/osv 無法精簡離線資料庫，改用完整資料庫", proc.stderr)
-        self.assertIn("BadZipFile", self.load("raw", "host1-osv-slim.err.log"))
         self.assertEqual(self.load("raw", "host1-engines.json")["osv"]["status"], "ok")
         self.assert_no_temp()
+
+    def test_each_host_is_cleaned_before_the_next(self) -> None:
+        self.setup_dbs()
+        shutil.copytree(os.path.join(self.batch, "host1"), os.path.join(self.batch, "host2"))
+        src = os.path.join(self.pack, "bin", "osv-scanner")
+        os.rename(src, src + ".real")
+        with open(src, "w") as f:
+            f.write('#!/bin/sh\n[ "$1" = scan ] && ls -d "%s"/cache/osv-slim.* | wc -l >> "%s"\nexec "$0.real" "$@"\n' % (self.pack, self.log + ".n"))
+        os.chmod(src, 0o755)
+        self.assertEqual(self.scan("--offline").returncode, 0)
+        with open(self.log + ".n") as f:
+            self.assertEqual(f.read().split(), ["1", "1"])
+
+    def test_gauge_mode_signals_remove_temp(self) -> None:
+        self.setup_dbs()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                marker = self.log + ".sleeping"
+                if os.path.exists(marker):
+                    os.unlink(marker)
+                proc = subprocess.Popen(
+                    ["bash", "-c", 'source "$1/scanpack.sh"; ( run_scan_job collected "$2" osv true "$3" ) | cat',
+                     "bash", self.pack, self.batch, self.log + ".sum"],
+                    env={**self.env, "FAKE_MODE": "osv-sleep", "SCANPACK_LIB_ONLY": "1", "UCSS_OFFLINE": "1"},
+                    start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
+                for _ in range(200):
+                    if os.path.exists(marker):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(os.path.exists(marker))
+                os.killpg(proc.pid, sig)
+                proc.wait(timeout=20)
+                for _ in range(60):
+                    if not glob.glob(os.path.join(self.pack, "cache", "osv-slim.*")):
+                        break
+                    time.sleep(0.05)
+                self.assert_no_temp()
+                self.assert_no_guard()
+                time.sleep(1)
+
+    def test_clean_cache_removes_leftovers(self) -> None:
+        left = os.path.join(self.pack, "cache", "osv-slim.abc")
+        os.makedirs(left)
+        self.run_sh("auto", "clean", "cache")
+        self.assertFalse(os.path.exists(left))
 
     def test_engine_failure_removes_temp(self) -> None:
         self.setup_dbs()
         proc = self.scan("--offline", FAKE_MODE="osv-fail")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(".osv-slim.", self.seen()["root"])
+        self.assertIn("osv-slim.", self.seen()["root"])
         self.assert_no_temp()
 
     def test_term_removes_temp(self) -> None:

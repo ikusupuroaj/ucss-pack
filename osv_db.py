@@ -20,6 +20,7 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, unquote
 
@@ -214,7 +215,8 @@ def slim(sbom_path: str, outdir: str, root: str = "") -> None:
     need = required_ecosystems(sbom)
     names = package_names(sbom)
     base = os.path.join(root, "osv-scalibr")
-    for eco in sorted(set(os.listdir(base)) | set(need)):
+    present = os.listdir(base) if os.path.isdir(base) else []
+    for eco in sorted(set(present) | set(need)):
         src = db_path(root, eco)
         if eco not in need and not os.path.isfile(src):
             continue
@@ -239,7 +241,12 @@ def main(argv: list) -> int:
         print(",".join(eco for eco in need if not have[eco]["present"]))
         return 0
     if len(argv) == 3 and argv[0] == "slim":
-        slim(argv[1], argv[2])  # 任何錯誤都讓結束碼非 0，呼叫端改用完整資料庫
+        # 結束碼 3＝資料庫損壞（完整資料庫也不能用）；其他錯誤非 0，呼叫端改用完整資料庫
+        try:
+            slim(argv[1], argv[2])
+        except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+            print(f"OSV 離線資料庫損壞：{exc!r}", file=sys.stderr)
+            return 3
         return 0
     print(__doc__, file=sys.stderr)
     return 2

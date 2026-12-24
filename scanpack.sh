@@ -103,6 +103,7 @@ offline_guard_start() {
   trap 'offline_guard_stop; osv_slim_cleanup; [ "$BASH_SUBSHELL" -ne 0 ] || cleanup_temps' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'exit 129' HUP
   while [ "$i" -lt 100 ] && [ ! -s "$port_file" ] && kill -0 "$GUARD_PID" 2>/dev/null; do
     sleep 0.1
     i=$((i + 1))
@@ -959,11 +960,21 @@ run_osv_engine() {
     set -- "$@" --offline
     # OSV-Scanner 會把命中的整筆通報載入記憶體；先建只含這台主機套件的資料庫
     local slim_log="${raw_dir}/${name}-osv-slim.err.log"
-    if OSV_SLIM_DIR="$(mktemp -d "${CACHE_DIR}/.osv-slim.XXXXXX" 2>"$slim_log")" \
-      && _TEMP_PATHS+=("$OSV_SLIM_DIR") \
-      && python3 "${PACK_DIR}/osv_db.py" slim "${raw_dir}/${name}.cdx.json" "$OSV_SLIM_DIR" >"$slim_log" 2>&1; then
+    local slim_rc=1
+    if OSV_SLIM_DIR="$(mktemp -d "${CACHE_DIR}/osv-slim.XXXXXX" 2>"$slim_log")"; then
+      _TEMP_PATHS+=("$OSV_SLIM_DIR")
+      slim_rc=0
+      python3 "${PACK_DIR}/osv_db.py" slim "${raw_dir}/${name}.cdx.json" "$OSV_SLIM_DIR" >"$slim_log" 2>&1 || slim_rc=$?
+    fi
+    if [ "$slim_rc" -eq 0 ]; then
       rm -f "$slim_log"
       set -- env "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=${OSV_SLIM_DIR}" "$@"
+    elif [ "$slim_rc" -eq 3 ]; then
+      # OSV-Scanner 會默默跳過讀不到的紀錄，照跑會漏報卻顯示正常
+      osv_slim_cleanup
+      record_engine_status "$raw_dir" "$name" "osv" "failed" "" "offline_db_error"
+      _log_scan_warn "[WARN] ${name}/osv 未執行：OSV 離線資料庫損壞，請連網後重新執行 ./scanpack.sh auto update osv-db（詳見 raw/${name}-osv-slim.err.log）"
+      return 0
     else
       osv_slim_cleanup
       _log_scan_warn "[WARN] ${name}/osv 無法精簡離線資料庫，改用完整資料庫（較耗記憶體，詳見 raw/${name}-osv-slim.err.log）"
