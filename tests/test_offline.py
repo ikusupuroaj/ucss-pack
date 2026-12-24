@@ -386,6 +386,21 @@ class TestGuardProcess(PackCase):
             self.assertIn('Server(("127.0.0.1", 0), Handler)', f.read())
 
 
+class TestSlimKeepsUnimportantFlag(unittest.TestCase):
+    def test_flag_on_another_package_is_kept_as_a_stub(self) -> None:
+        for extra in ({"urgency": "unimportant"}, {"ubuntu_priority": "negligible"}, {"urgency": "low"}):
+            raw = json.dumps({"id": "X", "affected": [
+                {"package": {"name": "mine", "ecosystem": "Debian:12"}, "versions": ["1"]},
+                {"package": {"name": "other", "ecosystem": "Debian:12"}, "versions": ["1"] * 9,
+                 "ecosystem_specific": {**extra, "binaries": [1]}}]}).encode()
+            got = json.loads(osv_db.slim_record(raw, {"mine"}))["affected"]
+            want = [] if extra.get("urgency") == "low" else [
+                {"package": {"name": "other", "ecosystem": "Debian:12"}, "ecosystem_specific": extra}]
+            self.assertEqual(got[1:], want)
+            self.assertEqual(got[0]["versions"], ["1"])
+            self.assertIsNone(osv_db.slim_record(raw, {"none"}))
+
+
 class TestA6NoLeftovers(PackCase):
     def test_success_and_engine_failure(self) -> None:
         for mode in ("", "fail"):

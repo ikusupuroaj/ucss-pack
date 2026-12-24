@@ -168,7 +168,7 @@ def slim_record(raw: bytes, names: set):
         affected = doc["affected"]
         if not isinstance(affected, list):
             return raw
-        kept = []
+        kept, flagged = [], None
         for item in affected:
             if not isinstance(item, dict):
                 return raw
@@ -179,11 +179,18 @@ def slim_record(raw: bytes, names: set):
                 return raw
             if name in names:
                 kept.append(item)
+            elif flagged is None:
+                # OSV-Scanner 只要看到任一套件標為不重要，就把整筆當成不重要；留下標記即可
+                extra = item.get("ecosystem_specific")
+                if isinstance(extra, dict) and (extra.get("urgency") == "unimportant"
+                                                or extra.get("ubuntu_priority") == "negligible"):
+                    flagged = {"package": item["package"], "ecosystem_specific": {
+                        k: extra[k] for k in ("urgency", "ubuntu_priority") if k in extra}}
     except (ValueError, KeyError, TypeError, RecursionError):
         return raw
     if not kept:
         return None
-    doc["affected"] = kept
+    doc["affected"] = kept + ([flagged] if flagged else [])
     return json.dumps(doc, separators=(",", ":")).encode("ascii")
 
 
