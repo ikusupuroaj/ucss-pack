@@ -707,8 +707,8 @@ _RPM_SRC_RE = re.compile(r"\.(?:no)?src\.rpm$", re.IGNORECASE)
 _UPSTREAM_PAREN_RE = re.compile(r"^([^\s(]+)\s*\(([^)]+)\)$")
 _UNAME_R_RE = re.compile(r"^(\d+\.\d+(?:\.\d+)?-\d+)(?:-([A-Za-z0-9][A-Za-z0-9_-]*))?$")
 _KERNEL_PKG_RE = re.compile(
-    r"^linux-(?:(?P<pfx_flavor>[a-z0-9-]+?)-)?"
-    r"(?:image(?:-unsigned)?|modules(?:-extra|-ivsc|-ipu6|-iwlwifi|-usbio|-v4l2loopback)?|headers|tools|cloud-tools|buildinfo)"
+    r"^linux-(?:(?P<pfx_flavor>[a-z0-9.-]+?)-)??"
+    r"(?P<component>image(?:-unsigned)?|modules(?:-extra|-ivsc|-ipu6|-iwlwifi|-usbio|-v4l2loopback)?|headers|tools|cloud-tools|buildinfo)"
     r"-(?P<ver>\d+\.\d+(?:\.\d+)?-\d+)"
     r"(?:-(?P<sfx_flavor>[a-z0-9-]+))?$"
 )
@@ -931,34 +931,50 @@ def parse_uname_r(uname_r: str):
     }
 
 
+def _is_container_kind(kind: str) -> bool:
+    """Return True if target kind represents a container image rather than a live/collected host."""
+    k = (kind or "").strip().lower()
+    return k in ("container-tar", "image", "docker-archive", "oci-archive", "container", "oci") or k.startswith(("container", "docker", "oci"))
+
+
+def _has_uname_r(uname_r: str) -> bool:
+    """Return True if uname -r string is present and not N/A or unknown."""
+    s = (uname_r or "").strip()
+    return bool(s) and s.upper() != "N/A" and s.lower() not in ("未知", "unknown")
+
+
 def parse_kernel_pkg_name(pkg_name: str):
-    """Parse versioned Ubuntu/Debian kernel package name -> {'ver': ..., 'flavor': ...} or None."""
+    """Parse versioned Ubuntu/Debian kernel package name -> {'ver', 'flavor', 'component', 'is_image'} or None."""
     s = (pkg_name or "").strip().lower()
     if not s.startswith("linux-"):
         return None
     m = _KERNEL_PKG_RE.match(s)
     if not m:
         return None
+    comp = m.group("component")
     sfx = (m.group("sfx_flavor") or "").strip()
     if sfx.endswith("-dbgsym"):
         sfx = sfx[:-len("-dbgsym")]
     pfx = (m.group("pfx_flavor") or "").strip()
     if pfx:
-        if pfx.startswith("hwe"):
+        if pfx == "hwe" or pfx.startswith("hwe-"):
             pfx = ""
         else:
-            pfx = re.sub(r"-\d+\.\d+$", "", pfx)
+            pfx = re.sub(r"(?:-hwe)?-\d+(?:\.\d+)*$", "", pfx)
     flavor = sfx or pfx
+    is_image = comp in ("image", "image-unsigned") and not s.endswith("-dbgsym")
     return {
         "ver": m.group("ver"),
         "flavor": flavor,
+        "component": comp,
+        "is_image": is_image,
     }
 
 
 def classify_kernel_package(pkg_name: str, eco_group: str, source_ctx: dict = None) -> str:
     """Classify package as 'normal', 'running', or 'other_kernel'."""
     ctx = source_ctx or {}
-    if ctx.get("kind") == "container-tar":
+    if _is_container_kind(ctx.get("kind")):
         return "normal"
     if eco_group and eco_group != "deb":
         return "normal"
@@ -1027,7 +1043,7 @@ def detect_installed_kernel_states(
     target_name: str,
 ) -> tuple:
     """Return (newer_kernel_pkgs, other_kernel_pkgs) for non-container targets."""
-    if kind == "container-tar" or run_info is None:
+    if _is_container_kind(kind) or run_info is None:
         return ([], [])
     seen_pkgs = set()
     for pname, _pver in (dpkg_info or {}).get("installed_pkgs") or ():
@@ -1054,7 +1070,7 @@ def detect_installed_kernel_states(
         if k_ver == r_ver and flavor_compatible:
             continue
         other_pkgs.append(pname)
-        if flavor_compatible and ver_cmp(k_ver, r_ver) > 0:
+        if kinfo["is_image"] and flavor_compatible and ver_cmp(k_ver, r_ver) > 0:
             newer_pkgs.append(pname)
     return (newer_pkgs, other_pkgs)
 
@@ -1889,7 +1905,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     matched_latest_names = set()
     latest_prev = prev_docs[0]
     latest_prev_dir = latest_prev.get("report_dir") or ""
-    schema_mismatch = False
+    v1_mismatch_count = 0
+    v2_match_count = 0
 
     cur_meta = cur_summary.get("key_meta") or {}
     cur_active = cur_summary.get("active_keys") or []
@@ -1931,14 +1948,28 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             })
             continue
 
-        if matched_doc.get("schema_version") != SCHEMA_VERSION:
-            schema_mismatch = True
-            continue
-
         if uid:
             matched_uids.add(uid)
         if (matched_doc.get("report_dir") or "") == latest_prev_dir and matched_prev_name:
             matched_latest_names.add(matched_prev_name)
+
+        if matched_doc.get("schema_version") != SCHEMA_VERSION:
+            v1_mismatch_count += 1
+            results.append({
+                "target": tname,
+                "target_uid": uid,
+                "base_dir": matched_doc.get("report_dir") or "",
+                "base_time": matched_doc.get("generated_at") or "",
+                "schema_mismatch": True,
+                "schema_mismatch_message": SCHEMA_MISMATCH_MSG,
+                "has_engine_diff": False,
+                "by_engine": {},
+                "has_exception_diff": False,
+                "pkg_diff_available": False,
+            })
+            continue
+
+        v2_match_count += 1
 
         pmeta = matched_doc.get("key_meta") or {}
         prev_active = matched_doc.get("active_keys") or []
@@ -1986,6 +2017,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             "base_time": matched_doc.get("generated_at") or "",
             "prev_image_id": prev_img,
             "cur_image_id": cur_img,
+            "schema_mismatch": False,
+            "schema_mismatch_message": "",
             "has_engine_diff": has_engine_diff,
             "by_engine": by_engine,
             "pkg_diff_available": bool(cpkgs and ppkgs),
@@ -2039,7 +2072,9 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
                     "high_fixable": p_st["high_fixable"],
                 })
 
-    if schema_mismatch and not results:
+    all_matched_v1 = (v1_mismatch_count > 0 and v2_match_count == 0)
+    if all_matched_v1:
+        results = []
         unmatched_current = []
         unmatched_base = []
 
@@ -2050,13 +2085,14 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     for u in unmatched_base:
         u["same_name_in_current"] = u["target"] in cur_unmatched_names
 
+    v2_results = [h for h in results if not h.get("schema_mismatch")]
     return {
         "matched": results,
         "unmatched_current": unmatched_current,
         "unmatched_base": unmatched_base,
-        "has_exception_diff": all(h["has_exception_diff"] for h in results) if results else cur_has_exc,
-        "schema_mismatch": schema_mismatch,
-        "schema_mismatch_message": SCHEMA_MISMATCH_MSG if schema_mismatch else "",
+        "has_exception_diff": all(h["has_exception_diff"] for h in v2_results) if v2_results else cur_has_exc,
+        "schema_mismatch": all_matched_v1,
+        "schema_mismatch_message": SCHEMA_MISMATCH_MSG if all_matched_v1 else "",
     }
 
 
@@ -2131,10 +2167,20 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         sbom_path = os.path.join(raw_dir, f"{name}.cdx.json")
         packages_by_target[name] = extract_packages_from_sbom(sbom_path)
 
-        run_info = None if kind == "container-tar" else parse_uname_r(rt.get("kernel_running") or "")
-        rt["kernel_unknown"] = bool(kind != "container-tar" and run_info is None)
+        is_container = _is_container_kind(kind)
+        raw_kernel = rt.get("kernel_running") or ""
+        run_info = None if is_container else parse_uname_r(raw_kernel)
+        is_ubuntu_host = "ubuntu" in (rt.get("os_pretty") or "").lower()
+        if is_container:
+            rt["kernel_unknown"] = False
+        elif not _has_uname_r(raw_kernel):
+            rt["kernel_unknown"] = True
+        elif is_ubuntu_host and run_info is None:
+            rt["kernel_unknown"] = True
+        else:
+            rt["kernel_unknown"] = False
         dpkg_info = {"by_pkg": {}, "installed_pkgs": []}
-        if kind != "container-tar" and tsrc:
+        if not is_container and tsrc:
             dpkg_path = os.path.join(tsrc, "var", "lib", "dpkg", "status")
             dpkg_info = parse_dpkg_status(dpkg_path)
         sbom_info = parse_sbom_upstreams(sbom_path)
@@ -3481,7 +3527,7 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
   const unmatchedCur = isArr ? [] : ((diffData && diffData.unmatched_current) || []);
   const unmatchedBase = isArr ? [] : ((diffData && diffData.unmatched_base) || []);
   const missingExcDiff = (!isArr && diffData && diffData.has_exception_diff === false)
-    || diffs.some(hd => hd && hd.has_exception_diff === false);
+    || diffs.some(hd => hd && !hd.schema_mismatch && hd.has_exception_diff === false);
   const notice = (engineFallback
     ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
     : '')
@@ -3494,6 +3540,21 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
     return;
   }
   diffBox.innerHTML = notice + unmatchedHtml + diffs.map((hd, idx) => {
+    if (hd && hd.schema_mismatch) {
+      const msg = hd.schema_mismatch_message || '計算方式已更新，請以新版重新掃描作為基準';
+      return `<details class="host-acc warn" ${idx === 0 ? 'open' : ''}>
+        <summary>
+          <div><strong>${esc(hd.target)}</strong> <span class="mono small">(${esc(hd.target_uid || '-')})</span>
+            <span class="small" style="margin-left:8px;">基準：${esc(hd.base_dir || '-')}</span></div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="pill warn">基準版本過舊</span>
+          </div>
+        </summary>
+        <div style="padding:12px 16px;border-top:1px solid #EFEFEF;">
+          <div class="note-box" style="border-left-color:var(--crit);background:#FDE8EA;color:#9E1122;font-weight:600;margin:0;">${esc(msg)}</div>
+        </div>
+      </details>`;
+    }
     const hasFix = hd.has_fix_meta !== false;
     const cveRows = [
       ...(hd.resolved_sample || []).map(x => `<tr><td><span class="pill ok">已解決</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td></tr>`),
@@ -3919,6 +3980,7 @@ function getDefaultDiffsForEngine(eng) {
   if (!eng) return Object.assign({ matched: DATA.host_diffs || [], fallback: false }, baseRes);
   let fallback = false;
   const mapped = (DATA.host_diffs || []).map(hd => {
+    if (hd && hd.schema_mismatch) return hd;
     if (hd.has_engine_diff === false || !hd.by_engine || !hd.by_engine[eng]) {
       fallback = true;
       return hd;

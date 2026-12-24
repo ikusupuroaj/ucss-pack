@@ -681,5 +681,468 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
             self.assertEqual(summary2["excepted_keys"], ["u20|CVE-2025-48384|deb|git"])
 
 
+class TestBatch2FixesAndEdgeCases(unittest.TestCase):
+    """Regression & verification tests for Batch 2 5-point fixes."""
+
+    def test_parse_kernel_pkg_name_hwe_cloud_and_acceptance_scenario(self):
+        # Versioned HWE / Cloud / generic / unsigned / kvm packages
+        cases = {
+            "linux-hwe-6.8-headers-6.8.0-40": ("6.8.0-40", "", False),
+            "linux-hwe-5.15-tools-5.15.0-100": ("5.15.0-100", "", False),
+            "linux-aws-6.8-headers-6.8.0-1021": ("6.8.0-1021", "aws", False),
+            "linux-azure-6.8-headers-6.8.0-1010": ("6.8.0-1010", "azure", False),
+            "linux-image-6.8.0-40-generic": ("6.8.0-40", "generic", True),
+            "linux-image-unsigned-6.8.0-40-generic": ("6.8.0-40", "generic", True),
+            "linux-modules-6.8.0-40-generic": ("6.8.0-40", "generic", False),
+            "linux-headers-6.8.0-40-generic": ("6.8.0-40", "generic", False),
+            "linux-headers-6.8.0-40": ("6.8.0-40", "", False),
+            "linux-tools-6.8.0-40-generic": ("6.8.0-40", "generic", False),
+            "linux-kvm-headers-5.4.0-1133": ("5.4.0-1133", "kvm", False),
+            "linux-cloud-tools-6.8.0-40-generic": ("6.8.0-40", "generic", False),
+            "linux-cloud-tools-6.8.0-40": ("6.8.0-40", "", False),
+            "linux-buildinfo-6.8.0-40-generic": ("6.8.0-40", "generic", False),
+        }
+        for pkg, (exp_ver, exp_flavor, exp_is_img) in cases.items():
+            parsed = report_gen.parse_kernel_pkg_name(pkg)
+            self.assertIsNotNone(parsed, msg=f"Expected non-None for {pkg}")
+            self.assertEqual(parsed["ver"], exp_ver, msg=pkg)
+            self.assertEqual(parsed["flavor"], exp_flavor, msg=pkg)
+            self.assertEqual(parsed["is_image"], exp_is_img, msg=pkg)
+
+        # Non-versioned kernel-related packages must return None
+        for non_k in (
+            "linux-libc-dev",
+            "linux-tools-common",
+            "linux-base",
+            "linux-firmware",
+            "linux-generic",
+            "linux-headers-generic",
+            "linux-image-generic",
+        ):
+            self.assertIsNone(report_gen.parse_kernel_pkg_name(non_k), msg=f"Expected None for {non_k}")
+
+        # Full scenario: running 6.8.0-60-generic, old 6.8.0-40 image + hwe-6.8 headers -> 0 active, only in other_kernel
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-050000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+            rootfs = os.path.join(tmp, "collected", "u22-hwe")
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: linux-image-6.8.0-60-generic\nStatus: install ok installed\nVersion: 6.8.0-60.63\nSource: linux-signed-hwe-6.8\n\n"
+                    "Package: linux-image-6.8.0-40-generic\nStatus: install ok installed\nVersion: 6.8.0-40.40\nSource: linux-signed-hwe-6.8\n\n"
+                    "Package: linux-hwe-6.8-headers-6.8.0-40\nStatus: install ok installed\nVersion: 6.8.0-40.40\nSource: linux-hwe-6.8\n"
+                )
+            _write_minimal_host(
+                rep_dir,
+                "u22-hwe",
+                src=rootfs,
+                runtime={"os_pretty": "Ubuntu 22.04.5 LTS", "kernel_running": "6.8.0-60-generic", "reboot_required": False},
+                trivy_vulns=[
+                    {
+                        "VulnerabilityID": "CVE-2026-41001",
+                        "PkgName": "linux-image-6.8.0-40-generic",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "HIGH",
+                    },
+                    {
+                        "VulnerabilityID": "CVE-2026-41001",
+                        "PkgName": "linux-hwe-6.8-headers-6.8.0-40",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "HIGH",
+                    },
+                ],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                html_text = f.read()
+            data = _extract_embedded_data(html_text)
+
+            self.assertEqual(summary["kpis"]["active_findings"], 0)
+            self.assertEqual(summary["kpis"]["other_kernel"], 1)
+            card = data["target_cards"][0]
+            self.assertFalse(card["reboot_required"])
+            self.assertEqual(card["other_kernel_count"], 1)
+            self.assertIn("linux-image-6.8.0-40-generic", card["other_kernels"])
+            self.assertIn("linux-hwe-6.8-headers-6.8.0-40", card["other_kernels"])
+            self.assertIn("其他已安裝核心", html_text)
+
+    def test_kernel_unknown_only_when_uname_missing_or_ubuntu_unparseable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-060000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            _write_minimal_host(
+                rep_dir, "rocky9",
+                runtime={"os_pretty": "Rocky Linux 9.4 (Blue Onyx)", "kernel_running": "5.14.0-741.37.1.el9_9.x86_64"},
+                trivy_results=[{"Target": "var/lib/rpm", "Type": "rocky", "Vulnerabilities": []}],
+            )
+            _write_minimal_host(
+                rep_dir, "alpine3",
+                runtime={"os_pretty": "Alpine Linux v3.23", "kernel_running": "6.18.70-0-virt"},
+                trivy_results=[{"Target": "lib/apk/db/installed", "Type": "alpine", "Vulnerabilities": []}],
+            )
+            _write_minimal_host(
+                rep_dir, "rocky-missing",
+                runtime={"os_pretty": "Rocky Linux 9.4", "kernel_running": "N/A"},
+                trivy_results=[{"Target": "var/lib/rpm", "Type": "rocky", "Vulnerabilities": []}],
+            )
+            _write_minimal_host(
+                rep_dir, "ubuntu-missing",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": ""},
+            )
+            _write_minimal_host(
+                rep_dir, "ubuntu-unparseable",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "custom-nonstandard-kernel"},
+            )
+            _write_minimal_host(
+                rep_dir, "ubuntu-ok",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic"},
+            )
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            cards = {c["name"]: c for c in data["target_cards"]}
+
+            self.assertFalse(cards["rocky9"]["kernel_unknown"])
+            self.assertFalse(cards["alpine3"]["kernel_unknown"])
+            self.assertTrue(cards["rocky-missing"]["kernel_unknown"])
+            self.assertTrue(cards["ubuntu-missing"]["kernel_unknown"])
+            self.assertTrue(cards["ubuntu-unparseable"]["kernel_unknown"])
+            self.assertFalse(cards["ubuntu-ok"]["kernel_unknown"])
+
+    def test_reboot_required_requires_newer_linux_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-070000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            # Host 1: only newer headers/tools/modules -> reboot_required MUST be False
+            rootfs1 = os.path.join(tmp, "collected", "u24-hdr-only")
+            os.makedirs(os.path.join(rootfs1, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs1, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: linux-image-6.8.0-60-generic\nStatus: install ok installed\nVersion: 6.8.0-60.63\n\n"
+                    "Package: linux-headers-6.8.0-70\nStatus: install ok installed\nVersion: 6.8.0-70.70\n\n"
+                    "Package: linux-headers-6.8.0-70-generic\nStatus: install ok installed\nVersion: 6.8.0-70.70\n\n"
+                    "Package: linux-tools-6.8.0-70-generic\nStatus: install ok installed\nVersion: 6.8.0-70.70\n\n"
+                    "Package: linux-modules-6.8.0-70-generic\nStatus: install ok installed\nVersion: 6.8.0-70.70\n"
+                )
+            _write_minimal_host(
+                rep_dir, "u24-hdr-only", src=rootfs1,
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic", "reboot_required": False},
+            )
+
+            # Host 2: newer linux-image-unsigned -> reboot_required MUST be True
+            rootfs2 = os.path.join(tmp, "collected", "u24-new-img")
+            os.makedirs(os.path.join(rootfs2, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs2, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: linux-image-6.8.0-60-generic\nStatus: install ok installed\nVersion: 6.8.0-60.63\n\n"
+                    "Package: linux-image-unsigned-6.8.0-70-generic\nStatus: install ok installed\nVersion: 6.8.0-70.70\n"
+                )
+            _write_minimal_host(
+                rep_dir, "u24-new-img", src=rootfs2,
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic", "reboot_required": False},
+            )
+
+            # Host 3: /var/run/reboot-required flag already True without newer kernel -> stays True
+            _write_minimal_host(
+                rep_dir, "u24-flag",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic", "reboot_required": True},
+            )
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            cards = {c["name"]: c for c in data["target_cards"]}
+
+            self.assertFalse(cards["u24-hdr-only"]["reboot_required"])
+            self.assertEqual(cards["u24-hdr-only"]["reboot_pkgs"], [])
+            self.assertIn("linux-headers-6.8.0-70", cards["u24-hdr-only"]["other_kernels"])
+
+            self.assertTrue(cards["u24-new-img"]["reboot_required"])
+            self.assertIn("linux-image-unsigned-6.8.0-70-generic", cards["u24-new-img"]["reboot_pkgs"])
+
+            self.assertTrue(cards["u24-flag"]["reboot_required"])
+
+    def test_mixed_schema_per_host_diff_backend_and_frontend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reports_root = os.path.join(tmp, "reports")
+            v1_dir = os.path.join(reports_root, "20261220-001000")
+            v2_dir = os.path.join(reports_root, "20261222-001000")
+            cur_dir = os.path.join(reports_root, "20261224-001000")
+            os.makedirs(v1_dir, exist_ok=True)
+            os.makedirs(v2_dir, exist_ok=True)
+
+            # host-a latest baseline is v1 (no schema_version)
+            with open(os.path.join(v1_dir, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "generated_at": "2026-12-20 00:10:00 CST (+0800)",
+                    "report_dir": "20261220-001000",
+                    "targets": ["host-a"],
+                    "target_meta": {"host-a": {"target_uid": "uid-host-a", "kind": "host-collected"}},
+                    "active_keys": ["host-a|CVE-2026-1111|curl"],
+                    "excepted_keys": [],
+                    "key_meta": {
+                        "host-a|CVE-2026-1111|curl": {"target": "host-a", "id": "CVE-2026-1111", "package": "curl", "severity": "HIGH", "fixed": True},
+                    },
+                }, f, ensure_ascii=False)
+
+            # host-b latest baseline is schema_version 2
+            with open(os.path.join(v2_dir, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 2,
+                    "generated_at": "2026-12-22 00:10:00 CST (+0800)",
+                    "report_dir": "20261222-001000",
+                    "targets": ["host-b"],
+                    "target_meta": {"host-b": {"target_uid": "uid-host-b", "kind": "host-collected"}},
+                    "packages": {"host-b": {"curl": "8.5.0-1", "openssl": "3.0.2-1"}},
+                    "active_keys": [
+                        "host-b|CVE-2026-0001|deb|curl",
+                        "host-b|CVE-2026-0002|deb|openssl",
+                    ],
+                    "excepted_keys": [],
+                    "key_meta": {
+                        "host-b|CVE-2026-0001|deb|curl": {
+                            "target": "host-b", "id": "CVE-2026-0001", "eco_group": "deb", "source_package": "curl",
+                            "package": "curl", "severity": "HIGH", "fixed": True, "engines": ["trivy"],
+                        },
+                        "host-b|CVE-2026-0002|deb|openssl": {
+                            "target": "host-b", "id": "CVE-2026-0002", "eco_group": "deb", "source_package": "openssl",
+                            "package": "openssl", "severity": "CRITICAL", "fixed": True, "engines": ["trivy"],
+                        },
+                    },
+                }, f, ensure_ascii=False)
+
+            # Current scan has both host-a and host-b
+            _write_minimal_host(
+                cur_dir, "host-a",
+                trivy_vulns=[{"VulnerabilityID": "CVE-2026-1111", "PkgName": "curl", "InstalledVersion": "8.5.0-1", "FixedVersion": "8.5.0-2", "Severity": "HIGH"}],
+            )
+            _write_minimal_host(
+                cur_dir, "host-b",
+                trivy_vulns=[
+                    {"VulnerabilityID": "CVE-2026-0001", "PkgName": "curl", "InstalledVersion": "8.5.0-1", "FixedVersion": "8.5.0-2", "Severity": "HIGH"},
+                    {"VulnerabilityID": "CVE-2026-0003", "PkgName": "zlib1g", "InstalledVersion": "1:1.3-1", "FixedVersion": "1:1.3-2", "Severity": "HIGH"},
+                ],
+                sbom_components=[
+                    {"type": "library", "name": "curl", "version": "8.5.0-1", "purl": "pkg:deb/ubuntu/curl@8.5.0-1"},
+                    {"type": "library", "name": "openssl", "version": "3.0.2-2", "purl": "pkg:deb/ubuntu/openssl@3.0.2-2"},
+                ],
+            )
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            report_gen.cmd_report(cur_dir, exc_path, prev_source=reports_root, today_str="2026-12-24")
+            with open(os.path.join(cur_dir, "summary.json"), encoding="utf-8") as f:
+                cur_summary = json.load(f)
+            with open(os.path.join(cur_dir, "report.html"), encoding="utf-8") as f:
+                cur_html = f.read()
+
+            diff_res = report_gen.build_per_host_diff(cur_summary, reports_root)
+            self.assertFalse(diff_res["schema_mismatch"])
+            by_host = {h["target"]: h for h in diff_res["matched"]}
+            self.assertEqual(set(by_host.keys()), {"host-a", "host-b"})
+
+            # host-a: mismatch only, no diff numbers
+            ha = by_host["host-a"]
+            self.assertTrue(ha["schema_mismatch"])
+            self.assertIn("計算方式已更新，請以新版重新掃描作為基準", ha["schema_mismatch_message"])
+            self.assertNotIn("resolved_count", ha)
+            self.assertNotIn("added_count", ha)
+
+            # host-b: full normal diff
+            hb = by_host["host-b"]
+            self.assertFalse(hb.get("schema_mismatch"))
+            self.assertEqual(hb["resolved_count"], 1)
+            self.assertEqual(hb["added_count"], 1)
+            self.assertEqual(hb["persisted_count"], 1)
+            self.assertEqual(hb["pkg_upgraded_total"], 1)
+
+            rep_data = _extract_embedded_data(cur_html)
+            self.assertFalse(rep_data["diff_schema_mismatch"])
+            self.assertEqual(len(rep_data["host_diffs"]), 2)
+
+            # Verify frontend rendering via Node
+            node_bin = shutil.which("node")
+            self.assertIsNotNone(node_bin)
+            script_src = _extract_script_block(cur_html)
+            start_idx = script_src.find("const DEFAULT_DIFF_EMPTY")
+            end_idx = script_src.find("if (window.location.protocol !== 'file:')")
+            diff_funcs = script_src[start_idx:end_idx]
+            harness = f"""
+const _mkEl = () => ({{ textContent: '', innerHTML: '', value: '', style: {{}} }});
+const diffBox = _mkEl();
+const diffSelect = _mkEl();
+const diffEng = _mkEl();
+const diffFile = _mkEl();
+const diffCurWrap = _mkEl();
+const diffCurFile = _mkEl();
+const diffReset = _mkEl();
+const diffStatus = _mkEl();
+const DATA = {json.dumps(rep_data, ensure_ascii=False)};
+const esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+{diff_funcs}
+const defaultHtml = diffBox.innerHTML;
+diffEng.value = 'trivy';
+showDefaultDiff();
+console.log(JSON.stringify({{ defaultHtml, trivyHtml: diffBox.innerHTML, status: diffStatus.textContent }}));
+"""
+            js_run = os.path.join(tmp, "run_mixed_diff.js")
+            with open(js_run, "w", encoding="utf-8") as f:
+                f.write(harness)
+            proc = subprocess.run([node_bin, js_run], capture_output=True, text=True, check=True)
+            out = json.loads(proc.stdout)
+            rendered = out["defaultHtml"]
+            # Split per-host <details> blocks
+            parts = rendered.split("</details>")
+            host_a_block = next(p for p in parts if "host-a" in p)
+            host_b_block = next(p for p in parts if "host-b" in p)
+            self.assertIn("計算方式已更新，請以新版重新掃描作為基準", host_a_block)
+            self.assertNotIn("已解決", host_a_block)
+            self.assertNotIn("新增", host_a_block)
+            self.assertIn("CVE-2026-0002", host_b_block)
+            self.assertIn("CVE-2026-0003", host_b_block)
+            self.assertIn("openssl", host_b_block)
+            # Engine filter should not emit false engine-fallback warning because of host-a
+            self.assertNotIn("未包含各工具別標記", out["trivyHtml"])
+            self.assertIn("計算方式已更新，請以新版重新掃描作為基準", out["trivyHtml"])
+
+    def test_kernel_flavor_mismatch_classified_as_other_kernel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-080000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+            _write_minimal_host(
+                rep_dir, "u24-kvm-pkg",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic", "reboot_required": False},
+                trivy_vulns=[
+                    {
+                        "VulnerabilityID": "CVE-2026-51001",
+                        "PkgName": "linux-image-6.8.0-60-kvm",
+                        "InstalledVersion": "6.8.0-60.63",
+                        "FixedVersion": "6.8.0-61.64",
+                        "Severity": "HIGH",
+                    },
+                ],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            self.assertEqual(summary["kpis"]["active_findings"], 0)
+            self.assertEqual(summary["kpis"]["other_kernel"], 1)
+            card = data["target_cards"][0]
+            self.assertFalse(card["reboot_required"])
+            self.assertIn("linux-image-6.8.0-60-kvm", card["other_kernels"])
+
+    def test_container_image_kind_does_not_filter_kernel_or_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-090000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+            _write_minimal_host(
+                rep_dir, "img-kind-image",
+                kind="image",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "N/A", "reboot_required": False},
+                trivy_vulns=[
+                    {
+                        "VulnerabilityID": "CVE-2026-61001",
+                        "PkgName": "linux-image-6.8.0-40-generic",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "HIGH",
+                    },
+                ],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            self.assertEqual(summary["kpis"]["active_findings"], 1)
+            self.assertEqual(summary["kpis"]["other_kernel"], 0)
+            card = data["target_cards"][0]
+            self.assertFalse(card["kernel_unknown"])
+            self.assertEqual(card["other_kernel_count"], 0)
+
+    def test_source_aggregation_preserves_max_epss_and_risk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-100000")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            rootfs = os.path.join(tmp, "collected", "u24")
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: curl\nStatus: install ok installed\nVersion: 8.5.0-1\n\n"
+                    "Package: libcurl4\nStatus: install ok installed\nVersion: 8.5.0-1\nSource: curl (8.5.0-1)\n"
+                )
+
+            _write_minimal_host(
+                rep_dir, "u24", src=rootfs,
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-60-generic"},
+                grype_matches=[
+                    {
+                        "vulnerability": {
+                            "id": "CVE-2026-71001",
+                            "severity": "Medium",
+                            "epss": [{"cve": "CVE-2026-71001", "epss": 0.12}],
+                            "risk": 12.5,
+                            "fix": {"state": "fixed", "versions": ["8.5.0-2"]},
+                        },
+                        "artifact": {
+                            "name": "libcurl4",
+                            "version": "8.5.0-1",
+                            "type": "deb",
+                            "purl": "pkg:deb/ubuntu/libcurl4@8.5.0-1?upstream=curl%408.5.0-1",
+                        },
+                    },
+                    {
+                        "vulnerability": {
+                            "id": "CVE-2026-71001",
+                            "severity": "High",
+                            "epss": [{"cve": "CVE-2026-71001", "epss": 0.85}],
+                            "risk": 78.4,
+                            "fix": {"state": "fixed", "versions": ["8.5.0-2"]},
+                        },
+                        "artifact": {
+                            "name": "curl",
+                            "version": "8.5.0-1",
+                            "type": "deb",
+                            "purl": "pkg:deb/ubuntu/curl@8.5.0-1",
+                        },
+                    },
+                ],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            self.assertEqual(len(data["rows"]), 1)
+            row = data["rows"][0]
+            self.assertEqual(row["source_package"], "curl")
+            self.assertAlmostEqual(row["epss"], 0.85, places=4)
+            self.assertAlmostEqual(row["risk"], 78.4, places=2)
+
+
 if __name__ == "__main__":
     unittest.main()
