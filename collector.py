@@ -32,6 +32,7 @@ import pro_probe  # noqa: E402
 
 with open(pro_probe.__file__, encoding="ascii") as _f:
     _PRO_PROBE_SOURCE = _f.read()
+_PRO_DATA_DIR = "/var/lib/ubuntu-advantage"
 TZ_TPE = timezone(timedelta(hours=8))
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -633,6 +634,8 @@ import os, stat, sys, tarfile
 seen_dirs = set()
 
 def add_path(tf, rel_path):
+    if rel_path == "var/lib/ubuntu-advantage":
+        return
     try:
         st = os.stat(rel_path)
     except OSError:
@@ -679,6 +682,11 @@ def _build_remote_collect_script(nonce: str, app_paths: list[str], pro_root: str
     pro_cmd = "python3 -I -B -c " + shlex.quote(_PRO_PROBE_SOURCE)
     if pro_root:
         pro_cmd += " " + shlex.quote(pro_root)
+    # The Pro client directory holds account/contract data: never let app_paths carry it out.
+    app_paths = [p for p in app_paths if not (os.path.normpath(p) + "/").startswith(_PRO_DATA_DIR + "/")]
+    tar_exclude = ""
+    if any((_PRO_DATA_DIR + "/").startswith(os.path.normpath(p) + "/") for p in app_paths):
+        tar_exclude = "--exclude=" + _PRO_DATA_DIR[1:] + " "
     quoted_apps = " ".join(shlex.quote(p) for p in app_paths) if app_paths else ""
     return f"""#!/bin/sh
 emit_sec() {{
@@ -770,7 +778,7 @@ done
 
 if [ "$#" -gt 0 ]; then
   if command -v tar >/dev/null 2>&1; then
-    tar -C / -czf - "$@"
+    tar -C / {tar_exclude}-czf - "$@"
   elif command -v python3 >/dev/null 2>&1; then
     (
       cd / && python3 - "$@" <<'UCSS_PY_TAR_EOF'

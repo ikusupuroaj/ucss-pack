@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Ubuntu Pro status (v0.3.5 spec B1-B6): probe, collection, validation and report wording."""
+import io
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -137,6 +139,28 @@ class TestProStatus(unittest.TestCase):
         self.assertNotIn(b"environ", source)
         self.assertNotIn(b'f"', source)
 
+    def test_b2_app_paths_never_pack_pro_directory(self):
+        root = _fake_root(self.tmp, token=_token())
+        _write(root, "var/lib/myapp/requirements.txt", "x==1\n")
+        for use_python in (False, True):
+            for app in ("/var", "/var/lib/", "/var/lib/ubuntu-advantage", "/var/lib/ubuntu-advantage/machine-token.json"):
+                with self.subTest(app=app, use_python=use_python):
+                    script = collector._build_remote_collect_script("n1", [app])
+                    pack = script.split("printf '===UCSS_TAR_BEGIN_n1===\\n'")[1]
+                    self.assertNotEqual(pack, script)
+                    pack = pack.replace("tar -C /", "tar -C %s" % root).replace("cd / &&", "cd %s &&" % root)
+                    pack = pack.replace('[ ! -L "$p" ] && [ -r "$p" ] && [ -d "$p" ]', "true")
+                    if use_python:
+                        pack = pack.replace("command -v tar", "false")
+                    out = subprocess.run(["/bin/sh", "-s"], input=pack.encode("utf-8"), capture_output=True, timeout=60)
+                    names = []
+                    if out.stdout:
+                        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as tf:
+                            names = tf.getnames()
+                    self.assertFalse([n for n in names if "ubuntu-advantage" in n], names)
+                    if app in ("/var", "/var/lib/"):
+                        self.assertTrue([n for n in names if n.endswith("myapp/requirements.txt")], (names, out.stderr))
+
     def test_b2_secrets_never_leave_and_local_wiring(self):
         root = _fake_root(self.tmp, token=_token(), status={"attached": True, "account": FAKE_SECRETS[0]})
         real_build = collector._build_remote_collect_script
@@ -244,6 +268,7 @@ class TestProStatus(unittest.TestCase):
             ({"expires": "2026-12-24"}, "已啟用（至 2026-12-24）", "已啟用 Ubuntu Pro，直接更新 x 至 2"),
             ({"attached": False}, "未啟用", "啟用 Ubuntu Pro 後更新 x 至 2"),
             ({"attached": None}, "未確認", "啟用 Ubuntu Pro 後更新 x 至 2（尚未確認是否已啟用）"),
+            ({"esm_apps": "n/a"}, "已啟用（至 2027-03-31）", "已啟用 Ubuntu Pro，直接更新 x 至 2"),
             ({"esm_apps": "unknown"}, "已啟用，但 esm-apps 狀態未確認", "確認 esm-apps 已開啟後更新 x 至 2"),
         ]
         for kw, card, action in cases:

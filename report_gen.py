@@ -899,10 +899,10 @@ def pro_view(pro, today: str) -> dict:
     if expires and expires < (pro.get("collected_at") or today):
         return {"state": "expired", "text": f"已過期（{expires}）", "missing": []}
     services = (("esm-infra", pro.get("esm_infra")), ("esm-apps", pro.get("esm_apps")))
-    missing = [n for n, v in services if v in ("disabled", "n/a")]
+    missing = [n for n, v in services if v == "disabled"]
     if missing:
         return {"state": "partial", "text": f"已啟用，但 {'、'.join(missing)} 未開啟", "missing": missing}
-    unsure = [n for n, v in services if v != "enabled"]
+    unsure = [n for n, v in services if v not in ("enabled", "n/a")]
     if unsure:
         return {"state": "unsure", "text": f"已啟用，但 {'、'.join(unsure)} 狀態未確認", "missing": unsure}
     # Far-future contract dates (e.g. 9999) are placeholders; do not show them
