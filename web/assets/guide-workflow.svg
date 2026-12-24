@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 432" role="img" aria-labelledby="guide-workflow-title guide-workflow-desc">
-  <title id="guide-workflow-title">ucss-pack 5 大階段流程圖（本教學拆成 8 個小步帶你做）</title>
-  <desc id="guide-workflow-desc">展示 ucss-pack 的 5 大階段流程（本教學拆成 8 個小步帶你做）：安裝工具與資料庫、登記被掃描機器、唯讀抓取套件清單、三引擎交叉掃描，以及查看報告與前後比對。</desc>
+  <title id="guide-workflow-title">ucss-pack 5 大階段流程圖（本教學拆成 12 步）</title>
+  <desc id="guide-workflow-desc">展示 ucss-pack 的 5 大階段流程（本教學拆成 12 步）：安裝工具與資料庫、登記被掃描機器、唯讀抓取套件清單、三引擎交叉掃描，以及查看報告與前後比對。</desc>
 
   <rect width="100%" height="100%" fill="#F7F7F7"/>
 
   <!-- Header -->
   <text x="56" y="36" fill="#772953" font-size="12" font-weight="700" letter-spacing="0.08em" font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace">UCSS-PACK WORKFLOW</text>
-  <text x="56" y="64" fill="#111111" font-size="19" font-weight="700" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">5 大階段流程（本教學拆成 8 個小步帶你做）：從裝工具到看懂報告</text>
+  <text x="56" y="64" fill="#111111" font-size="19" font-weight="700" font-family="'Ubuntu', 'Noto Sans TC', system-ui, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif">5 大階段流程（本教學拆成 12 步）：從裝工具到看懂報告</text>
 
   <!-- Step Numbers -->
   <g font-family="'Ubuntu Mono', 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="0.12em" text-anchor="middle">

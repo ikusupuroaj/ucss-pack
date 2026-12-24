@@ -727,7 +727,7 @@
         <div class="progress-track">
           <div id="progressFill" class="progress-fill"></div>
         </div>
-        <span id="progressText" class="progress-text">步驟 1 / 11</span>
+        <span id="progressText" class="progress-text">步驟 1 / 12</span>
       </div>
 
       <div class="topbar-actions">
@@ -748,37 +748,42 @@
     <!-- 步驟 1 -->
     <section class="step-page" data-step="1">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 1 / 11</div>
-        <h2>登入：拿 16 碼入場券</h2>
+        <div class="step-eyebrow">步驟 1 / 12</div>
+        <h2>登入：輸入 16 碼登入碼</h2>
       </div>
       <div class="p-card">
-        <p class="lead-line">同一台電腦本機開啟預設免登入；若是從別台電腦連進來，只要 3 步就能進場：</p>
+        <p class="lead-line">在掃描機本機開啟不用登入；從別台電腦連進來，照這 3 步：</p>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
-          <strong><span class="step-badge">1</span>拿 16 碼小寫英數憑證</strong>
-          <p>向 IT 索取 16 碼小寫英數憑證，或看自己啟動工具時印出的畫面。</p>
+          <strong><span class="step-badge">1</span>找到 16 碼登入碼</strong>
+          <p>啟動網頁服務時，畫面上的「存取 Token」就是登入碼。</p>
         </div>
         <div class="mini-card mini-card--accent">
-          <strong><span class="step-badge">2</span>貼進網頁登入框</strong>
-          <p>直接貼上就好，就算打成大寫或全形字，系統也會自動轉好。</p>
+          <strong><span class="step-badge">2</span>貼進登入框</strong>
+          <p>直接貼上即可，大寫或全形字會自動轉換。</p>
         </div>
         <div class="mini-card mini-card--accent">
-          <strong><span class="step-badge">3</span>點登入進總覽</strong>
-          <p>確認後立即進入儀表板，全程不用記任何指令。</p>
+          <strong><span class="step-badge">3</span>按「驗證並登入」</strong>
+          <p>登入後 12 小時內有效；按「登出」會立即失效。</p>
         </div>
       </div>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動網頁服務後的畫面，橘框處是 16 碼登入碼">
+          <img src="/assets/step-token.png" alt="啟動網頁服務後的畫面，橘框處是 16 碼登入碼">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+        <figcaption class="muted-note">示意圖：文字與 v0.3.4 相同，IP 與登入碼為範例。每次重新啟動都會換新的登入碼。</figcaption>
+      </figure>
       <details class="ref-box">
-        <summary>我是自己啟動工具的？點這裡看藍白畫面哪裡找 16 碼 Token</summary>
+        <summary>登入不了怎麼辦？</summary>
         <div class="ref-body">
-          <p class="muted-note" style="margin-top:0;margin-bottom:0.6rem;">自己在主機啟動時，藍白畫面會顯示 16 碼「存取 Token（服務重新啟動後會更換）」（小寫英數）與遠端連線提示：</p>
-          <figure class="shot-figure" style="margin-bottom:0;">
-            <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動 Web Console（0.0.0.0）後顯示 16 碼存取 Token（服務重新啟動後會更換）與 ssh -L 連線指令">
-              <img src="/assets/step-token.png" alt="圖 1：啟動 Web Console（0.0.0.0）後，藍白畫面會顯示 16 碼「存取 Token（服務重新啟動後會更換）」與 ssh -L 連線指令">
-              <span class="shot-zoom-badge">點圖可放大</span>
-            </button>
-            <figcaption class="muted-note">示意圖為舊版畫面，新版登入碼為 16 碼。</figcaption>
-          </figure>
+          <table class="ref-table"><thead><tr><th>狀況</th><th>處理方式</th></tr></thead><tbody>
+            <tr><td>登入碼錯誤</td><td>服務重新啟動過，舊的登入碼已失效；請看最新的啟動畫面。</td></tr>
+            <tr><td>嘗試次數過多</td><td>連續輸錯 5 次會鎖定約 1 分鐘，稍等再試。</td></tr>
+            <tr><td>網頁顯示 403</td><td>使用了未允許的網址。請改用 IP 或 <code>127.0.0.1</code> 開啟；要用自訂網域，請 IT 啟動時加上 <code>--allowed-host</code>。</td></tr>
+            </tbody></table>
+          <p class="muted-note">網頁本身沒有加密，建議用啟動畫面上的 <code>ssh -L</code> 指令建立 SSH 通道再開啟。</p>
         </div>
       </details>
     </section>
@@ -786,11 +791,11 @@
     <!-- 步驟 2 -->
     <section class="step-page" data-step="2">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 2 / 11</div>
-        <h2>5 秒看懂完整流程</h2>
+        <div class="step-eyebrow">步驟 2 / 12</div>
+        <h2>先看懂完整流程</h2>
       </div>
       <div class="p-card">
-        <p class="lead-line">把 <code>ucss-pack</code> 當成主機的「健康檢查櫃台」，照畫面上的 5 個階段順序點過去就好。</p>
+        <p class="lead-line">把 <code>ucss-pack</code> 當成主機的「健康檢查櫃台」：抄回套件清單，比對已知漏洞，再告訴你先修哪個。</p>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-workflow.svg" data-zoom-alt="ucss-pack 5 大階段流程圖">
@@ -798,24 +803,33 @@
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
+      <div class="p-card">
+        <p class="lead-line" style="margin-bottom:0.5rem;"><strong>看完這份教學，你可以：</strong></p>
+        <ul class="key-list">
+          <li>自己登記主機、採集資料並產出報告。</li>
+          <li>分辨哪些漏洞一般更新就能修、哪些需要 Ubuntu Pro。</li>
+          <li>知道報告上的「未確認」和「掃描不完整」該怎麼處理。</li>
+        </ul>
+      </div>
     </section>
 
     <!-- 步驟 3 -->
     <section class="step-page" data-step="3">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 3 / 11</div>
+        <div class="step-eyebrow">步驟 3 / 12</div>
         <h2>環境總覽看什麼？</h2>
       </div>
       <div class="p-card">
         <ul class="key-list">
-          <li><strong>已裝引擎數</strong>：顯示 <code>3 / 3</code> 代表掃描工具備齊；剛裝好看到 <code>0 / 3</code> 先走下一步。</li>
-          <li><strong>納管主機數</strong>：目前登記了幾台要檢查的電腦。</li>
-          <li><strong>最新可修補漏洞</strong>：最近一份報告裡，已經有官方更新檔能修好的筆數。</li>
+          <li><strong>高危且可修補</strong>：最新報告裡該優先處理的數量，下方會寫有幾筆「已知遭利用」。</li>
+          <li><strong>可修補漏洞</strong>：下方分成「一般更新可修」「需 Ubuntu Pro」「目前沒有修補」「未確認」。</li>
+          <li><strong>已安裝引擎</strong>：顯示 <code>3/3</code> 代表掃描工具備齊；不是的話先做下一步。</li>
+          <li><strong>DB 新鮮度</strong>：往下捲可看各漏洞資料庫的更新日期。</li>
         </ul>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-dashboard.png" data-zoom-alt="環境總覽畫面">
-          <img src="/assets/step-dashboard.png" alt="ucss-pack 環境總覽畫面">
+          <img src="/assets/step-dashboard.png" alt="環境總覽畫面">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
@@ -824,36 +838,31 @@
     <!-- 步驟 4 -->
     <section class="step-page" data-step="4">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 4 / 11</div>
+        <div class="step-eyebrow">步驟 4 / 12</div>
         <h2>安裝與更新工具</h2>
       </div>
       <div class="p-card">
         <ul class="key-list">
-          <li><strong>三套引擎交叉比對</strong>：Trivy、Syft+Grype、OSV-Scanner 同時掃，減少漏報誤報。</li>
-          <li><strong>勾選按更新就好</strong>：全勾按橘色按鈕，下載工具與最新資料庫。</li>
-          <li><strong>自我更新抓新版</strong>：頁面下方可檢查 <code>ucss-pack</code> 有沒有新版。</li>
+          <li><strong>全部勾選，按橘色按鈕</strong>：會下載三套工具、漏洞資料庫，以及 Canonical 官方修補資料。</li>
+          <li><strong>每次掃描前先更新</strong>：漏洞資料每天都在變，資料太舊會漏報。</li>
+          <li><strong>從舊版升級後一定要更新一次</strong>：少了 Canonical 官方資料，Ubuntu 系統套件會顯示「未確認」。</li>
         </ul>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-tools.png" data-zoom-alt="工具與更新頁面">
-          <img src="/assets/step-tools.png" alt="ucss-pack 工具與更新頁面">
+          <img src="/assets/step-tools.png" alt="工具與更新頁面">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
       <details class="ref-box">
-        <summary>三套工具各差在哪？／斷網環境怎麼辦？</summary>
+        <summary>三套工具差在哪？需要多少空間？</summary>
         <div class="ref-body">
-          <table class="ref-table">
-            <thead>
-              <tr><th>工具</th><th>擅長項目</th><th>資料庫約佔空間</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Trivy</strong></td><td>Linux 系統套件與容器映像，速度快</td><td>約 <code>1.9 GB</code></td></tr>
-              <tr><td><strong>Syft + Grype</strong></td><td>整理套件清單（SBOM）並做深度漏洞比對</td><td>約 <code>4.1 GB</code></td></tr>
-              <tr><td><strong>OSV-Scanner</strong></td><td>Python、Node.js 等程式相依套件</td><td>約 <code>253 MB</code></td></tr>
-            </tbody>
-          </table>
-          <p class="muted-note"><strong>斷網環境</strong>：先在有網路的機器按一次更新，把工具（<code>bin/</code>）與漏洞庫（<code>cache/</code>）整包拷進離線機房，掃描時改勾「離線模式」。注意：此模式只會標記報告，OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</p>
+          <table class="ref-table"><thead><tr><th>項目</th><th>用途</th><th>資料庫約佔空間</th></tr></thead><tbody>
+            <tr><td><strong>Trivy</strong></td><td>系統套件與容器映像</td><td>約 1.9 GB</td></tr>
+            <tr><td><strong>Syft + Grype</strong></td><td>整理套件清單並比對漏洞，也提供「已知遭利用」資訊</td><td>約 4.1 GB</td></tr>
+            <tr><td><strong>OSV-Scanner</strong></td><td>Python、Node.js 等程式相依套件</td><td>約 253 MB</td></tr>
+            <tr><td><strong>Canonical 官方資料</strong></td><td>判斷 Ubuntu 套件能不能修、需不需要 Ubuntu Pro</td><td>約 630 MB</td></tr>
+            </tbody></table>
         </div>
       </details>
     </section>
@@ -861,19 +870,19 @@
     <!-- 步驟 5 -->
     <section class="step-page" data-step="5">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 5 / 11</div>
-        <h2>為什麼安全？（唯讀不改機）</h2>
+        <div class="step-eyebrow">步驟 5 / 12</div>
+        <h2>為什麼安全？只讀不改</h2>
       </div>
       <div class="p-card">
         <div class="pill-row">
-          <span class="safe-pill">✓ 遠端零安裝</span>
-          <span class="safe-pill">✓ 不存密碼只用門禁卡</span>
-          <span class="safe-pill">✓ 只讀清單不改系統</span>
+          <span class="safe-pill">✓ 對方主機不用安裝軟體</span>
+          <span class="safe-pill">✓ 不儲存登入密碼</span>
+          <span class="safe-pill">✓ 只讀清單，不改系統</span>
         </div>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-readonly-flow.svg" data-zoom-alt="唯讀採集安全性原理圖">
-          <img src="/assets/guide-readonly-flow.svg" alt="ucss-pack 唯讀採集安全性原理圖">
+          <img src="/assets/guide-readonly-flow.svg" alt="唯讀採集安全性原理圖">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
@@ -882,36 +891,30 @@
     <!-- 步驟 6 -->
     <section class="step-page" data-step="6">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 6 / 11</div>
-        <h2>登記要查的主機</h2>
+        <div class="step-eyebrow">步驟 6 / 12</div>
+        <h2>登記要檢查的主機</h2>
       </div>
-      <div class="grid-4">
-        <div class="mini-card">
-          <strong>IP ／ 域名 ＝ 門牌</strong>
-          <p>如 <code>192.0.2.10</code> 或網域</p>
-        </div>
-        <div class="mini-card">
-          <strong>SSH 私鑰 ＝ 掃描機上的門禁卡</strong>
-          <p>填掃描機路徑，如 <code>~/.ssh/id_ed25519</code></p>
-        </div>
-        <div class="mini-card">
-          <strong>負責人 ＝ 聯絡追蹤人</strong>
-          <p>填寫後會直接顯示在報告裡，方便指派修補</p>
-        </div>
-        <div class="mini-card">
-          <strong>進階欄位已收合</strong>
-          <p>門號（Port 預設 22）、跳板機等少用欄位先收起，需要再點開</p>
-        </div>
+      <div class="p-card">
+        <p class="lead-line">到「被掃描機器」按右上角「＋ 新增主機」，填好後先按「先測試連線」，成功再儲存。</p>
       </div>
-      <p class="muted-note" style="margin-bottom:0.85rem;">提示：新增表單裡直接有「<strong>先測試連線</strong>」按鈕，資料填好先測過綠燈再儲存，省去來回重改。</p>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>欄位</th><th>範例</th><th>說明</th></tr></thead><tbody>
+            <tr><td>主機別名</td><td><code>web-prod-01</code></td><td>報告上顯示的名字，用英數字、<code>.</code>、<code>_</code>、<code>-</code></td></tr>
+            <tr><td>主機 IP 或網址</td><td><code>192.0.2.10</code></td><td>主機的門牌</td></tr>
+            <tr><td>登入帳號</td><td><code>ubuntu</code></td><td>用來連線的 SSH 帳號</td></tr>
+            <tr><td>SSH Port</td><td><code>22</code></td><td>沒有特別改過就不用動</td></tr>
+            <tr><td>負責人</td><td>平台組</td><td>選填，會顯示在報告裡，方便分派</td></tr>
+            <tr><td>進階設定</td><td>通常不用填</td><td>SSH 私鑰路徑、跳板機、額外路徑</td></tr>
+            </tbody></table>
+      </div>
       <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-hosts.png" data-zoom-alt="被掃描機器清單畫面">
-          <img src="/assets/step-hosts.png" alt="ucss-pack 被掃描機器清單">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-hosts.png" data-zoom-alt="被掃描機器清單">
+          <img src="/assets/step-hosts.png" alt="被掃描機器清單">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
       <details class="ref-box">
-        <summary>不知道怎麼填？點這裡複製 4 句話問 IT（含 app_paths 選填說明）</summary>
+        <summary>不知道怎麼填？複製 4 句話問 IT</summary>
         <div class="ref-body">
           <div class="ask-wrap">
             <div class="ask-head">
@@ -923,7 +926,7 @@
 3. 請把掃描機的公鑰加進授權名單；若改用公司發的私鑰（如 .pem），請給我它在掃描機上的完整路徑。
 4. 這台能直連嗎，還是要先經過跳板機（ProxyJump：帳號@IP）？</div>
           </div>
-          <p class="muted-note"><strong><code>app_paths</code> 選填說明</strong>：只掃 Linux 系統套件就留空；想順便檢查主機上的 Python / Node.js 專案，再填目標主機上的清單路徑（如 <code>/opt/app/requirements.txt</code>，多筆用逗號隔開）。</p>
+          <p class="muted-note"><strong>額外路徑（<code>app_paths</code>）</strong>：只檢查系統套件就留空；想一起檢查 Python／Node.js 專案，再填清單檔路徑，例如 <code>/opt/app/requirements.txt</code>，多筆用逗號隔開。</p>
         </div>
       </details>
     </section>
@@ -931,38 +934,37 @@
     <!-- 步驟 7 -->
     <section class="step-page" data-step="7">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 7 / 11</div>
-        <h2>測試連線 → 抓清單</h2>
+        <div class="step-eyebrow">步驟 7 / 12</div>
+        <h2>測試連線，再採集清單</h2>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">1</span>勾選主機</strong>
-          <p>在「被掃描機器」頁勾選要檢查的目標列。</p>
+          <p>在「被掃描機器」勾選要檢查的主機。</p>
         </div>
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">2</span>按「測試 SSH 連線」</strong>
-          <p>先敲門確認每台都出現綠燈 <code>PASS</code>。</p>
+          <p>往下看結果，每台都要是 <code>PASS</code>。</p>
         </div>
         <div class="mini-card mini-card--accent">
-          <strong><span class="step-badge">3</span>按橘色「執行唯讀採集」</strong>
-          <p>把系統與套件清單抄回掃描機，存成這次的採集資料。</p>
+          <strong><span class="step-badge">3</span>按「執行唯讀採集」</strong>
+          <p>抄回套件清單。勾著「採集後自動掃描」就會接著產出報告。</p>
         </div>
       </div>
-      <p class="muted-note" style="margin-bottom:0.85rem;">提示：按鈕位置就在上一步「被掃描機器」畫面表格上方。</p>
       <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-collect.png" data-zoom-alt="勾選主機後按「測試 SSH 連線」出現 4 台 PASS，即可按橘色「執行唯讀採集」">
-          <img src="/assets/step-collect.png" alt="圖 7：勾選主機後按「測試 SSH 連線」，底部黑色任務日誌出現綠燈與 4 台 [PASS]，即可按下橘色「執行唯讀採集」">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-collect.png" data-zoom-alt="測試 SSH 連線後，結果表顯示各主機 PASS">
+          <img src="/assets/step-collect.png" alt="測試 SSH 連線後，結果表顯示各主機 PASS">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
       <details class="ref-box">
-        <summary>出現紅字失敗怎麼辦？（3 種常見錯誤白話翻譯）</summary>
+        <summary>出現失敗訊息怎麼辦？</summary>
         <div class="ref-body">
-          <ul class="key-list">
-            <li><code>Connection timed out</code>：敲門沒人應。檢查 IP 有沒有打錯、機器有沒有開，或防火牆／需不需要填跳板機。</li>
-            <li><code>Permission denied (publickey)</code>：門口不認你的門禁卡。核對 SSH 使用者名稱、私鑰路徑，以及公鑰有沒有加進目標主機。</li>
-            <li><code>Connection refused</code>：機器有開但敲錯門號。確認這台主機的 SSH Port 是不是改成了非 22 號。</li>
-          </ul>
+          <table class="ref-table"><thead><tr><th>訊息</th><th>意思與處理</th></tr></thead><tbody>
+            <tr><td><code>Connection timed out</code></td><td>連不到主機。檢查 IP、是否開機、防火牆，或是否需要跳板機。</td></tr>
+            <tr><td><code>Permission denied (publickey)</code></td><td>金鑰不被接受。檢查登入帳號、私鑰路徑，以及公鑰是否已加到對方主機。</td></tr>
+            <tr><td><code>Connection refused</code></td><td>主機有開，但 Port 不對。確認 SSH 是不是用 22。</td></tr>
+            </tbody></table>
         </div>
       </details>
     </section>
@@ -970,64 +972,70 @@
     <!-- 步驟 8 -->
     <section class="step-page" data-step="8">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 8 / 11</div>
+        <div class="step-eyebrow">步驟 8 / 12</div>
         <h2>啟動弱點掃描</h2>
       </div>
       <div class="notice-bar">
-        <strong>剛若有勾「採集後自動掃描」</strong>，直接看底部黑底「任務日誌」等綠燈即可，不用重按！
+        <strong>上一步有勾「採集後自動掃描」就不用再按</strong>，看底部「任務日誌」等它完成即可。
       </div>
       <div class="p-card">
         <ul class="key-list">
-          <li><strong>手動重掃挑批次即可</strong>：進「啟動掃描」選已經抓回來的採集資料批次。</li>
-          <li><strong>「映像檔打包檔」一般人可略過</strong>：只有要檢查容器（Docker / Podman）映像檔時才用到。</li>
+          <li><strong>想重掃舊資料</strong>：選「掃描已抓回的主機資料」，挑一個批次。主機關機也能掃，因為讀的是之前抓回的清單。</li>
+          <li><strong>三套工具都勾選</strong>：少勾 Grype，就查不到「已知遭利用」。</li>
+          <li><strong>容器打包檔</strong>：只有要檢查 Docker／Podman 映像檔時才需要。</li>
         </ul>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-scan.png" data-zoom-alt="啟動掃描頁面">
-          <img src="/assets/step-scan.png" alt="ucss-pack 啟動掃描頁面">
+          <img src="/assets/step-scan.png" alt="啟動掃描頁面">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
+      <details class="ref-box">
+        <summary>公司不能連外網怎麼辦？</summary>
+        <div class="ref-body">
+          <p class="muted-note"><!--OFFLINE-->在能連網的掃描機先更新一次，再把工具（<code>bin/</code>）與資料庫（<code>cache/</code>）整包複製進去。注意：「離線模式」目前只會標記報告，OSV-Scanner 仍會連線查詢 <code>api.osv.dev</code>；要完全不連網，請不要選 OSV-Scanner，並由網路環境阻斷對外連線。<!--/OFFLINE--></p>
+        </div>
+      </details>
     </section>
 
     <!-- 步驟 9 -->
     <section class="step-page" data-step="9">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 9 / 11</div>
+        <div class="step-eyebrow">步驟 9 / 12</div>
         <h2>看懂報告：先看 3 個數字</h2>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
-          <strong>1. 可修補 Fixable</strong>
-          <p>別被總數嚇到，先看已經有官方更新檔能修掉的數量。</p>
+          <strong>1. 已知遭利用（KEV）</strong>
+          <p>已經有駭客在用的漏洞，排第一順位。不管嚴重度高低都先修。</p>
         </div>
         <div class="mini-card mini-card--accent">
-          <strong>2. 高危 ／ 重大</strong>
-          <p>優先處理 High 與 Critical，力氣花在刀口上。</p>
+          <strong>2. 高危且可修補</strong>
+          <p>嚴重度 HIGH 或 CRITICAL，而且已經有修補版本。</p>
         </div>
         <div class="mini-card mini-card--accent">
-          <strong>3. 已知遭利用（KEV）</strong>
-          <p>已被實際攻擊利用的漏洞最急迫，排第一順位；三工具共識則作為可信度參考。</p>
+          <strong>3. 需 Ubuntu Pro</strong>
+          <p>修補已經做好，但要啟用 Ubuntu Pro 才能安裝。</p>
         </div>
       </div>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-overview.png" data-zoom-alt="報告總覽頁">
-          <img src="/assets/step-report-overview.png" alt="ucss-pack 報告總覽頁">
+          <img src="/assets/step-report-overview.png" alt="報告總覽頁">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
+      <p class="muted-note" style="margin-bottom:0.85rem;">往下捲是「建議先處理的套件」，已經照優先順序排好，從第 1 項開始做就對了：</p>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-actions.png" data-zoom-alt="建議先處理的套件清單，依優先順序排列">
+          <img src="/assets/step-report-actions.png" alt="建議先處理的套件清單，依優先順序排列">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
       <details class="ref-box">
-        <summary>5 個頁籤各自看什麼？</summary>
+        <summary>總數上萬筆，正常嗎？</summary>
         <div class="ref-body">
-          <table class="ref-table">
-            <tbody>
-              <tr><th>1. 總覽</th><td>優先看「已知遭利用」、「一般更新可修」、「需 Ubuntu Pro」與「未確認」KPI 卡、風險圓餅圖與建議處理清單。</td></tr>
-              <tr><th>2. 主機清單</th><td>逐台紅綠燈狀態、核心版本（Kernel）與停止維護（EOL）提醒。</td></tr>
-              <tr><th>3. 工具比較</th><td>比較 Trivy、Grype、OSV 的涵蓋差異與可信度參考。</td></tr>
-              <tr><th>4. 漏洞明細與搜尋</th><td>篩「已知遭利用」或「修補狀態」，直接查要修哪個套件，也能點「加入例外」。</td></tr>
-              <tr><th>5. 與上次比較</th><td>自動列出這次新增與已修掉的漏洞（CVE）差異。</td></tr>
-            </tbody>
-          </table>
+          <p class="muted-note">正常。多數是「目前沒有修補」的低風險項目，現在也無法處理。先看上面 3 個數字，不要被總數嚇到。</p>
         </div>
       </details>
     </section>
@@ -1035,32 +1043,29 @@
     <!-- 步驟 10 -->
     <section class="step-page" data-step="10">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 10 / 11</div>
-        <h2>逐台燈號、並排比較與存檔寄信</h2>
+        <div class="step-eyebrow">步驟 10 / 12</div>
+        <h2>5 種修補狀態，各代表要做什麼</h2>
       </div>
       <div class="p-card">
-        <ul class="key-list">
-          <li>點 <code>↗</code> 另開多視窗，就能把新舊報告放左右並排比較。</li>
-          <li>報告可直接下載完整試算表 <code>findings.csv</code>，方便用 Excel 篩選或彙整。</li>
-          <li>在報告明細看到確定不影響的項目，直接點該列的「<strong>加入例外</strong>」就能建檔。</li>
-          <li>在報告頁按 <code>Ctrl+S</code> / <code>Cmd+S</code>，存成單檔網頁直接寄給主管。</li>
-        </ul>
+          <table class="ref-table"><thead><tr><th>狀態</th><th>意思</th><th>你要做什麼</th></tr></thead><tbody>
+            <tr><td><strong>一般更新可修</strong></td><td>官方已有免費更新</td><td>安排更新套件</td></tr>
+            <tr><td><strong>需 Ubuntu Pro</strong></td><td>修補在 Ubuntu Pro 的延伸維護裡</td><td>啟用 Ubuntu Pro 後更新</td></tr>
+            <tr><td><strong>目前沒有修補</strong></td><td>官方還沒有修補版本</td><td>評估隔離或限制存取，並持續追蹤</td></tr>
+            <tr><td><strong>未確認</strong></td><td>查不到官方資料，<strong>不代表安全</strong></td><td>先更新工具與資料庫；仍未確認就人工查證</td></tr>
+            <tr><td><strong>官方判定已修補</strong></td><td>工具有回報，但官方確認已修好</td><td>不用處理，也不計入待處理數量</td></tr>
+            </tbody></table>
       </div>
       <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-reports.png" data-zoom-alt="歷史報告頁面">
-          <img src="/assets/step-reports.png" alt="ucss-pack 歷史報告頁面">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-details.png" data-zoom-alt="漏洞明細篩選出「已知遭利用」，並顯示修補狀態與修補版本">
+          <img src="/assets/step-report-details.png" alt="漏洞明細篩選出「已知遭利用」，並顯示修補狀態與修補版本">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
+      <p class="muted-note" style="margin-bottom:0.85rem;">在「核心與漏洞明細」頁籤，可以用下拉選單篩選修補狀態和「已知遭利用」。</p>
       <details class="ref-box">
-        <summary>看主機紅綠燈畫面範例</summary>
+        <summary>為什麼 Rocky、Alpine 主機的說明不一樣？</summary>
         <div class="ref-body">
-          <figure class="shot-figure" style="margin-bottom:0;">
-            <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-hosts.png" data-zoom-alt="報告主機清單紅綠燈範例">
-              <img src="/assets/step-report-hosts.png" alt="ucss-pack 報告主機清單紅綠燈範例">
-              <span class="shot-zoom-badge">點圖可放大</span>
-            </button>
-          </figure>
+          <p class="muted-note">Canonical 官方資料只涵蓋 Ubuntu。其他系統的修補狀態，以掃描工具的結果為準。</p>
         </div>
       </details>
     </section>
@@ -1068,37 +1073,93 @@
     <!-- 步驟 11 -->
     <section class="step-page" data-step="11">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 11 / 11</div>
-        <h2>例外清單、安全清理與 Q&amp;A</h2>
+        <div class="step-eyebrow">步驟 11 / 12</div>
+        <h2>主機燈號、前後比較與匯出</h2>
       </div>
-      <div class="grid-2">
-        <div class="mini-card mini-card--aubergine">
-          <strong>例外清單</strong>
-          <p>在報告明細直接點「加入例外」，或到這頁記下暫時不修的漏洞與到期日（可填核准人、工單編號與處置狀態方便稽核），到期前報告不會一直亮紅燈。</p>
-        </div>
-        <div class="mini-card mini-card--accent">
-          <strong>安全清理</strong>
-          <p>只清暫存檔、舊報告或資料庫快取，還能選擇「保留最近 N 份報告」；絕不刪主機清單、例外紀錄與採集資料。</p>
-        </div>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>燈號</th><th>意思</th></tr></thead><tbody>
+            <tr><td><strong>先處理</strong></td><td>有已知遭利用，或有高危且可修補的漏洞</td></tr>
+            <tr><td><strong>掃描不完整</strong></td><td>工具沒跑成功、缺少官方資料，或有高危漏洞查不到修補狀態。<strong>不可當成正常</strong></td></tr>
+            <tr><td><strong>排程處理</strong></td><td>沒有急件，但有套件要更新、需要重開機，或系統已過支援</td></tr>
+            <tr><td><strong>正常</strong></td><td>沒有要安排處理的項目；燈號若寫「另有高危目前沒有修補」，請持續追蹤</td></tr>
+            </tbody></table>
       </div>
       <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-cleanup.png" data-zoom-alt="「安全清理」頁只清除暫存、歷史報告或漏洞快取，不刪主機清單與採集資料">
-          <img src="/assets/step-cleanup.png" alt="圖 11：「安全清理」頁只清除暫存、歷史報告或漏洞快取，絕不會刪除已登記的主機清單與抓回來的資料">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-hosts.png" data-zoom-alt="報告的主機清單與燈號">
+          <img src="/assets/step-report-hosts.png" alt="報告的主機清單與燈號">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
+      <details class="ref-box">
+        <summary>修完之後，怎麼確認有變少？</summary>
+        <div class="ref-body">
+          <p class="muted-note">重新採集並掃描，再到「與上次比較」頁籤選擇要比較的報告。漏洞資料庫更新也會讓數字變動，不一定是主機變差。</p>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-diff.png" data-zoom-alt="與上次比較頁籤，逐台列出新增與已解決的漏洞">
+          <img src="/assets/step-report-diff.png" alt="與上次比較頁籤，逐台列出新增與已解決的漏洞">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>怎麼把報告交給別人？</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>用途</th><th>做法</th></tr></thead><tbody>
+            <tr><td>給主管看</td><td>在報告頁按 <code>Ctrl+S</code>（Mac <code>Cmd+S</code>），存成單一網頁檔</td></tr>
+            <tr><td>給工程師處理</td><td>按「下載完整清單（CSV）」，用 Excel 篩選；網頁明細最多放約 3,000 筆，完整內容以 CSV 為準</td></tr>
+            <tr><td>比較兩份報告</td><td>在「歷史報告」按「另開 ↗」，左右並排</td></tr>
+            </tbody></table>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-reports.png" data-zoom-alt="歷史報告頁面">
+          <img src="/assets/step-reports.png" alt="歷史報告頁面">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
+          <p class="muted-note">報告含主機 IP 與弱點明細，請只傳給需要的人。</p>
+        </div>
+      </details>
+    </section>
 
+    <!-- 步驟 12 -->
+    <section class="step-page" data-step="12">
+      <div class="step-header">
+        <div class="step-eyebrow">步驟 12 / 12</div>
+        <h2>例外清單、安全清理與 Q&amp;A</h2>
+      </div>
+      <div class="grid-2">
+        <div class="mini-card mini-card--accent">
+          <strong>例外清單</strong>
+          <p>確定暫時不修的漏洞，在報告明細點「加入例外」，填理由與到期日。到期後會自動回到待處理清單。</p>
+        </div>
+        <div class="mini-card mini-card--accent">
+          <strong>安全清理</strong>
+          <p>可清暫存檔、舊報告或資料庫。不會刪除主機清單、例外紀錄與採集資料。清空資料庫後，要重新更新才能掃描。</p>
+        </div>
+      </div>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/step-cleanup.png" data-zoom-alt="安全清理頁面">
+          <img src="/assets/step-cleanup.png" alt="安全清理頁面">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
       <details class="ref-box">
-        <summary>Q1：公司機房完全斷網怎麼辦？</summary>
-        <div class="ref-body">先找一台能連網的電腦跑一次「工具與更新」，把工具（<code>bin/</code>）和漏洞庫（<code>cache/</code>）整包複製進離線機房；掃描時勾選「離線模式」。注意：此模式只會標記報告，OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</div>
+        <summary>Q1：掃描會拖慢線上主機嗎？</summary>
+        <div class="ref-body">
+          <p class="muted-note">採集只讀取套件清單就斷線，吃資源的漏洞比對都在掃描機上進行。</p>
+        </div>
       </details>
       <details class="ref-box">
-        <summary>Q2：掃描會不會拖慢線上主機？</summary>
-        <div class="ref-body">不會。採集只會在目標主機執行 1～2 秒的唯讀清單查詢就斷線，吃 CPU 的漏洞比對由掃描機負責，不會增加目標主機的負擔；選用 OSV-Scanner 時會連線查詢 api.osv.dev。</div>
+        <summary>Q2：主機顯示「已過支援 EOL」怎麼辦？</summary>
+        <div class="ref-body">
+          <p class="muted-note">代表這個系統版本已過標準支援期，原廠不再提供免費修補。可以安排升級，或啟用 Ubuntu Pro 取得延伸維護；主機清單會列出維護到哪一天。</p>
+        </div>
       </details>
       <details class="ref-box">
-        <summary>Q3：主機出現紫色 EOL 紅燈怎麼辦？</summary>
-        <div class="ref-body">EOL 代表該作業系統版本已過官方標準維護期，原廠不再提供免費修補檔。建議排程升級系統版本，或評估搭配延伸安全維護（如 Ubuntu Pro ESM）。</div>
+        <summary>Q3：這份報告可以取代滲透測試嗎？</summary>
+        <div class="ref-body">
+          <p class="muted-note">不行。它比對的是套件版本，不會檢查弱密碼、設定錯誤或網站漏洞。</p>
+        </div>
       </details>
     </section>
 
