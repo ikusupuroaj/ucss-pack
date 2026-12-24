@@ -1028,8 +1028,8 @@ run_scan_job() {
       return 1
     fi
   fi
-  engines="$(filter_installed_engines "$engines")"
-  if [ -z "$engines" ]; then
+  # Keep the selected list as-is: a selected engine with a missing binary is recorded as skipped.
+  if [ -z "$(filter_installed_engines "$engines")" ]; then
     local err_msg="找不到任何已安裝的掃描工具（BIN_DIR=${BIN_DIR}），請先安裝工具後再掃描。"
     [ -n "$summary_out" ] && echo "$err_msg" > "$summary_out"
     echo "ERROR: ${err_msg}" >&2
@@ -1237,7 +1237,7 @@ menu_preview() {
         local access_tok
         access_tok="$(awk -F= '/^ACCESS_TOKEN=/{print $2; exit}' "$console_log" 2>/dev/null || true)"
         [ -n "$access_tok" ] || access_tok="（請查看啟動日誌）"
-        msg="狀態：Web Console 管理介面運行中（對外綁定 ${bind_addr}）\n⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n區網網址：http://${ip}:${PREVIEW_PORT}/\n一次性存取 Token：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
+        msg="狀態：Web Console 管理介面運行中（對外綁定 ${bind_addr}）\n⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n區網網址：http://${ip}:${PREVIEW_PORT}/\n存取 Token（服務重新啟動後會更換）：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
       else
         msg="狀態：Web Console 管理介面運行中（僅限本機 127.0.0.1）\n埠號：${PREVIEW_PORT}\n\n若從本機電腦透過 SSH 轉發，請執行：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
       fi
@@ -1798,14 +1798,13 @@ menu_scan() {
     esac
     [ -n "$path_arg" ] || return 0
     engines="$("$TUI" --title "選擇掃描工具（空白鍵勾選）" --checklist \
-      "請勾選這次要執行的工具（尚未安裝的項目不可用）：" 16 80 4 \
+      "請勾選這次要執行的工具（勾選尚未安裝的項目會記為略過）：" 16 80 4 \
       "trivy" "$trivy_desc" "$trivy_st" \
       "grype" "$grype_desc" "$grype_st" \
       "osv"   "$osv_desc"   "$osv_st" \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$engines" ] || return 0
-    engines="$(filter_installed_engines "$engines")"
-    if [ -z "$engines" ]; then
+    if [ -z "$(filter_installed_engines "$engines")" ]; then
       tui_msg "未選取可用工具" "您勾選的工具均尚未安裝，請先選擇「1) 安裝／更新掃描工具」完成安裝。"
       return 0
     fi
@@ -1839,8 +1838,8 @@ menu_scan() {
     echo "已安裝可用工具：${avail_default}"
     [ -x "${BIN_DIR}/osv-scanner" ] && [ ! -x "${BIN_DIR}/syft" ] && echo "  提示：osv 掃描離線資料夾時需搭配 Syft"
     read -r -p "工具（預設 ${avail_default}）: " engines || return 0
-    engines="$(filter_installed_engines "${engines:-$avail_default}")"
-    if [ -z "$engines" ]; then
+    engines="${engines:-$avail_default}"
+    if [ -z "$(filter_installed_engines "$engines")" ]; then
       echo "錯誤：所選工具均尚未安裝。"
       return 0
     fi
@@ -2181,7 +2180,8 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
       • local 模式 path 可省略（預設 /）
       • collected 模式支援 --latest 自動選取 ${COLLECTED_DIR} 下最新修改的採集批次目錄
       • image 與 tar 模式皆可掃描 .tar 檔或包含 .tar 的資料夾
-      • engines 預設為 trivy,grype,osv；--offline 設定 UCSS_OFFLINE=1
+      • engines 預設為 trivy,grype,osv；--offline 設定 UCSS_OFFLINE=1（僅標記報告為離線模式）
+      • OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
 
   ./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]
       產生兩次掃描差異報告（diff.html、diff.csv）；若傳入報告目錄會自動補上 /summary.json。

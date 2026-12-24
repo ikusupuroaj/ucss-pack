@@ -1197,10 +1197,11 @@
               <div class="form-field form-field--full">
                 <label class="check-row">
                   <input id="scanOfflineChk" type="checkbox" onchange="updateOfflineOsvWarning()">
-                  <span>以純離線模式（<code>--offline</code>）執行並標記報告</span>
+                  <span>以離線模式（<code>--offline</code>）標記報告</span>
                 </label>
+                <div class="small text-muted">OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</div>
                 <div id="scanOfflineOsvWarn" class="notice notice--warn small mt-1" style="display:none;margin-bottom:0;">
-                  提醒：目前 OSV-Scanner 尚未建立本機快取，純離線掃描時僅會比對既有快取，OS 漏洞改由 Trivy 與 Grype 涵蓋。
+                  提醒：離線模式不會限制 OSV-Scanner 連網，套件清單仍可能送到 api.osv.dev。
                 </div>
               </div>
             </div>

@@ -503,5 +503,119 @@ class TestBatch5NonLoopbackHardening(unittest.TestCase):
             self.assertGreaterEqual(int(ml.group(1)), 64)
 
 
+_FAKE_ENGINES = {
+    "trivy": (
+        'out=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--output" ]; then out="$2"; fi; shift; done\n'
+        'if [ -n "$out" ]; then echo \'{"SchemaVersion":2,"ArtifactName":"fake","Results":[]}\' > "$out"; fi'
+    ),
+    "syft": (
+        'for a in "$@"; do case "$a" in cyclonedx-json=*) '
+        'echo \'{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}\' > "${a#cyclonedx-json=}";; esac; done'
+    ),
+    "grype": (
+        'out=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--file" ]; then out="$2"; fi; shift; done\n'
+        'if [ -n "$out" ]; then echo \'{"matches":[],"descriptor":{}}\' > "$out"; fi'
+    ),
+    "osv-scanner": (
+        'out=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--output-file" ]; then out="$2"; fi; shift; done\n'
+        'if [ -n "$out" ]; then echo \'{"results":[]}\' > "$out"; fi'
+    ),
+}
+
+
+class TestSelectedButMissingEngines(unittest.TestCase):
+    """A selected engine whose binary is missing must be recorded as skipped, not not_selected."""
+
+    def _setup(self, tmp: str, installed: tuple) -> dict:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SCANPACK_", "UCSS_"))}
+        for sub in ("bin", "cache", "reports", "exceptions", "work", "collected", "images", "inventory"):
+            env_key = "SCANPACK_REPORT_ROOT" if sub == "reports" else (
+                "SCANPACK_EXC_DIR" if sub == "exceptions" else f"SCANPACK_{sub.upper()}_DIR")
+            env[env_key] = os.path.join(tmp, sub)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        os.makedirs(env["SCANPACK_BIN_DIR"])
+        for name in installed:
+            path = os.path.join(env["SCANPACK_BIN_DIR"], name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\n" + _FAKE_ENGINES[name] + "\nexit 0\n")
+            os.chmod(path, 0o755)
+        etc = os.path.join(tmp, "src", "host-a", "etc")
+        os.makedirs(etc)
+        with open(os.path.join(etc, "os-release"), "w", encoding="utf-8") as f:
+            f.write('ID=rocky\nVERSION_ID="9.4"\nPRETTY_NAME="Rocky Linux 9.4"\n')
+        Path(tmp, "image.tar").write_bytes(b"")
+        return env
+
+    def _result(self, env: dict) -> tuple:
+        reports = list(Path(env["SCANPACK_REPORT_ROOT"]).glob("*/report.html"))
+        self.assertEqual(len(reports), 1)
+        m = re.search(r"const DATA = (\{.*?\});\s*\n", reports[0].read_text(encoding="utf-8"))
+        card = json.loads(m.group(1).replace("<\\/", "</"))["target_cards"][0]
+        return {e: v["status"] for e, v in card["engine_statuses"].items()}, card
+
+    def _auto_scan(self, installed: tuple, engines: str, mode: str = "collected") -> tuple:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._setup(tmp, installed)
+            path = {"collected": os.path.join(tmp, "src"), "tar": os.path.join(tmp, "image.tar"), "local": "/"}[mode]
+            proc = subprocess.run(
+                ["bash", os.path.join(PACK_DIR, "scanpack.sh"), "auto", "scan", mode, path, engines],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            status, card = self._result(env)
+            for e, st in status.items():
+                if card["engine_statuses"][e]["reason"] == "binary_missing":
+                    self.assertIn(f"/{e} 執行檔不存在", proc.stderr)
+            return status, card
+
+    def test_missing_trivy_is_skipped_in_every_mode(self):
+        for mode in ("collected", "tar", "local"):
+            with self.subTest(mode=mode):
+                status, card = self._auto_scan(("syft", "grype", "osv-scanner"), "trivy,grype,osv", mode)
+                self.assertEqual(status["trivy"], "skipped")
+                self.assertEqual(card["engine_statuses"]["trivy"]["reason"], "binary_missing")
+                self.assertNotEqual(card["level"], "ok")
+                self.assertTrue(card["scan_incomplete"])
+
+    def test_missing_grype_is_skipped_and_kev_unchecked(self):
+        status, card = self._auto_scan(("trivy", "syft", "osv-scanner"), "trivy,grype,osv")
+        self.assertEqual(status["grype"], "skipped")
+        self.assertEqual(card["engine_statuses"]["grype"]["reason"], "binary_missing")
+        self.assertNotEqual(card["level"], "ok")
+        self.assertFalse(card["kev_checked"])
+
+    def test_unselected_engines_do_not_affect_lamp(self):
+        status, card = self._auto_scan(("syft", "osv-scanner"), "osv")
+        self.assertEqual(status, {"trivy": "not_selected", "syft": "ok", "grype": "not_selected", "osv": "ok"})
+        self.assertEqual(card["level"], "ok")
+
+    def test_no_selected_engine_installed_errors_without_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._setup(tmp, ())
+            proc = subprocess.run(
+                ["bash", os.path.join(PACK_DIR, "scanpack.sh"), "auto", "scan", "collected",
+                 os.path.join(tmp, "src"), "trivy,grype,osv"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("找不到任何已安裝的掃描工具", proc.stderr)
+            self.assertEqual(os.listdir(env["SCANPACK_REPORT_ROOT"]), [])
+
+    def test_text_menu_keeps_a_selected_but_missing_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._setup(tmp, ("syft", "grype"))
+            env["SCANPACK_LIB_ONLY"] = "1"
+            proc = subprocess.run(
+                ["bash", "-c", 'source "$1" && TUI="" && menu_scan', "bash", os.path.join(PACK_DIR, "scanpack.sh")],
+                input=f"1\n{os.path.join(tmp, 'src')}\ntrivy grype\n",
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            status, card = self._result(env)
+            self.assertEqual(status["trivy"], "skipped")
+            self.assertEqual(status["osv"], "not_selected")
+            self.assertNotEqual(card["level"], "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

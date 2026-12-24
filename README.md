@@ -27,7 +27,7 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
   - Normalizes `UBUNTU-CVE-*` and `DEBIAN-CVE-*` prefixes to `CVE-*` for cross-tool consensus (`3/3`, `2/3`, `1/3`).
   - Generates a standalone, zero-build **5-tab `report.html`** + `findings.csv` + `summary.json` + `tool_versions.json` + `raw/`:
     1. Executive KPIs, traffic-light status cards & per-engine breakdown (`Trivy` / `Grype` / `OSV-Scanner`)
-    2. Prioritized action plan (ordered by known-exploited/KEV → EPSS tier → severity → fixable; engine consensus does not affect order; shows 12 items, more if KEV items exceed 12) & per-host collapsible cards with per-engine counts
+    2. Prioritized action plan (ordered by known-exploited/KEV → EPSS tier → severity → fixable; engine consensus does not affect order; shows 12 items, more if KEV items exceed 12; non-KEV items are listed in round-robin order across hosts) & per-host collapsible cards with per-engine counts
     3. Installed scanner engine versions (also shown in TUI), cross-tool consensus bar & blind-spot warnings
     4. Generic `lsmod` module search & engine-filterable findings table (`全部` | `Trivy` | `Grype` | `OSV` | `三工具共識`)
 - **Day 2 — Zero-Dependency Web Console, Diff & Safe Cleanup**
@@ -42,6 +42,7 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
 ## Requirements
 
 - Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `git`, `openssh-client`, `python3` (standard library only — zero pip dependencies)
+- Node.js to run the full test suite (`python3 -m unittest discover -s tests`); Python 3.9+ to scan a single `.tar` file (uses `str.removesuffix`)
 - Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`, Canonical Ubuntu status index `~630 MB`)
 - Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries on large OS SBOMs
 
@@ -99,7 +100,7 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 
 - **Source**: `https://security-metadata.canonical.com/osv/osv-all.tar.xz` (download `~74 MB`, local index `~630 MB` at `cache/ubuntu/status.sqlite`). Updating needs extra temporary space because the old index is kept until the new one is ready.
 - **Update**: runs together with **安裝／更新工具與 DB** (Web Console), TUI `1 -> 1`, or `./scanpack.sh auto update`. If only the index update fails, a warning is shown and the existing index is kept.
-- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical.
+- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. This applies to the index only: OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
 
 ```bash
 ./scanpack.sh auto update            # tools, engine DBs and the Canonical index
@@ -148,7 +149,7 @@ Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./sc
 - `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits `2` on unknown engine/flag)
 - `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
 - `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds)
-- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning)
+- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning). A listed engine that is not installed is recorded as skipped and the host is not reported as 正常. `--offline` only marks the report as offline; OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
 - `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
 - `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv,ubuntu}`; cleaning `cache` also removes the Canonical index, so update again)
 

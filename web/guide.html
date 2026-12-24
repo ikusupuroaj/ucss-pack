@@ -749,15 +749,15 @@
     <section class="step-page" data-step="1">
       <div class="step-header">
         <div class="step-eyebrow">步驟 1 / 11</div>
-        <h2>登入：拿 6 碼入場券</h2>
+        <h2>登入：拿 16 碼入場券</h2>
       </div>
       <div class="p-card">
-        <p class="lead-line">同一台電腦本機開啟通常免登入；若是從別台電腦連進來，只要 3 步就能進場：</p>
+        <p class="lead-line">同一台電腦本機開啟預設免登入；若是從別台電腦連進來，只要 3 步就能進場：</p>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
-          <strong><span class="step-badge">1</span>拿 6 碼小寫英數憑證</strong>
-          <p>向 IT 索取 6 碼小寫英數憑證，或看自己啟動工具時印出的畫面。</p>
+          <strong><span class="step-badge">1</span>拿 16 碼小寫英數憑證</strong>
+          <p>向 IT 索取 16 碼小寫英數憑證，或看自己啟動工具時印出的畫面。</p>
         </div>
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">2</span>貼進網頁登入框</strong>
@@ -769,14 +769,15 @@
         </div>
       </div>
       <details class="ref-box">
-        <summary>我是自己啟動工具的？點這裡看藍白畫面哪裡找 6 碼 Token</summary>
+        <summary>我是自己啟動工具的？點這裡看藍白畫面哪裡找 16 碼 Token</summary>
         <div class="ref-body">
-          <p class="muted-note" style="margin-top:0;margin-bottom:0.6rem;">自己在主機啟動時，藍白畫面會顯示 6 碼「一次性存取 Token」（小寫英數）與遠端連線提示：</p>
+          <p class="muted-note" style="margin-top:0;margin-bottom:0.6rem;">自己在主機啟動時，藍白畫面會顯示 16 碼「存取 Token（服務重新啟動後會更換）」（小寫英數）與遠端連線提示：</p>
           <figure class="shot-figure" style="margin-bottom:0;">
-            <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動 Web Console（0.0.0.0）後顯示 6 碼一次性存取 Token 與 ssh -L 連線指令">
-              <img src="/assets/step-token.png" alt="圖 1：啟動 Web Console（0.0.0.0）後，藍白畫面會顯示 6 碼「一次性存取 Token」與 ssh -L 連線指令">
+            <button class="shot-trigger" type="button" data-zoom-src="/assets/step-token.png" data-zoom-alt="啟動 Web Console（0.0.0.0）後顯示 16 碼存取 Token（服務重新啟動後會更換）與 ssh -L 連線指令">
+              <img src="/assets/step-token.png" alt="圖 1：啟動 Web Console（0.0.0.0）後，藍白畫面會顯示 16 碼「存取 Token（服務重新啟動後會更換）」與 ssh -L 連線指令">
               <span class="shot-zoom-badge">點圖可放大</span>
             </button>
+            <figcaption class="muted-note">示意圖為舊版畫面，新版登入碼為 16 碼。</figcaption>
           </figure>
         </div>
       </details>
@@ -852,7 +853,7 @@
               <tr><td><strong>OSV-Scanner</strong></td><td>Python、Node.js 等程式相依套件</td><td>約 <code>253 MB</code></td></tr>
             </tbody>
           </table>
-          <p class="muted-note"><strong>斷網環境</strong>：先在有網路的機器按一次更新，把工具（<code>bin/</code>）與漏洞庫（<code>cache/</code>）整包拷進離線機房，掃描時改勾「純離線模式」即可。</p>
+          <p class="muted-note"><strong>斷網環境</strong>：先在有網路的機器按一次更新，把工具（<code>bin/</code>）與漏洞庫（<code>cache/</code>）整包拷進離線機房，掃描時改勾「離線模式」。注意：此模式只會標記報告，OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</p>
         </div>
       </details>
     </section>
@@ -1089,7 +1090,7 @@
 
       <details class="ref-box">
         <summary>Q1：公司機房完全斷網怎麼辦？</summary>
-        <div class="ref-body">先找一台能連網的電腦跑一次「工具與更新」，把工具（<code>bin/</code>）和漏洞庫（<code>cache/</code>）整包複製進離線機房；掃描時勾選「純離線模式」，就能直接比對並產出報告。</div>
+        <div class="ref-body">先找一台能連網的電腦跑一次「工具與更新」，把工具（<code>bin/</code>）和漏洞庫（<code>cache/</code>）整包複製進離線機房；掃描時勾選「離線模式」。注意：此模式只會標記報告，OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</div>
       </details>
       <details class="ref-box">
         <summary>Q2：掃描會不會拖慢線上主機？</summary>

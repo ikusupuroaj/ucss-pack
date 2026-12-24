@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.1 — collector.py
+ucss-pack v0.3.4 — collector.py
 Pure Python standard-library SSH host inventory & read-only evidence collector.
 - Zero external dependencies, SSH Key authentication only (no plaintext passwords).
 - Safe atomic JSON writes (0600) and strict alias/path-traversal validation.
