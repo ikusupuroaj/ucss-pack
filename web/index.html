@@ -2327,10 +2327,17 @@
         document.getElementById('kpiHighFixableVal').textContent = String(highFixable);
         document.getElementById('kpiHighFixableNote').textContent = `最新報告最優先項目 · 來自 ${Array.isArray(latest.hosts) ? latest.hosts.length : 0} 個目標`;
         document.getElementById('kpiFixableVal').textContent = String(fixableTotal);
-        if (activeTotal > fixableTotal) {
-          document.getElementById('kpiFixableNote').textContent = `總計 ${activeTotal.toLocaleString()} 筆，多數暫無官方修補`;
+        if (latest.fix_available !== undefined && latest.fix_available !== null) {
+          const fa = Number(latest.fix_available || 0);
+          const fp = Number(latest.fix_pro || 0);
+          const fn = Number(latest.fix_none || 0);
+          const fu = Number(latest.fix_unknown || 0);
+          document.getElementById('kpiFixableNote').textContent =
+            `一般更新可修 ${fa.toLocaleString()} · 需 Ubuntu Pro ${fp.toLocaleString()} · 目前沒有修補 ${fn.toLocaleString()} · 未確認 ${fu.toLocaleString()}`;
         } else if (activeTotal > 0) {
-          document.getElementById('kpiFixableNote').textContent = `總計 ${activeTotal.toLocaleString()} 筆，皆已有官方修補`;
+          const unfixableEst = Math.max(0, activeTotal - fixableTotal);
+          document.getElementById('kpiFixableNote').textContent =
+            `總計 ${activeTotal.toLocaleString()} 筆 · 可修補 ${fixableTotal.toLocaleString()} · 其餘 ${unfixableEst.toLocaleString()} 筆（舊版報告未細分修補狀態）`;
         } else {
           document.getElementById('kpiFixableNote').textContent = '目前無活躍漏洞';
         }

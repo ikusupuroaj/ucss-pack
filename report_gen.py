@@ -16,6 +16,7 @@ import html
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import urllib.parse
@@ -49,6 +50,7 @@ FIX_STATUS_LABELS = {
 FIX_SOURCE_LABELS = {
     "canonical_osv": "Canonical 官方",
     "ubuntu_db_missing": "無官方索引",
+    "ubuntu_db_corrupted": "官方索引損壞",
     "ubuntu_version_unknown": "版本未確認",
     "engine": "依引擎回報",
 }
@@ -191,10 +193,13 @@ def collect_db_metadata(cache_dir: str = "", root_dir: str = "", ubuntu_db: str 
                 "manifest_date": str(manifest_engines.get("ubuntu") or ""),
             }
         else:
+            is_corrupted = bool(getattr(udb, "corrupted", False)) or (bool(udb.error) and udb.error != "missing")
+            st_label = "corrupted" if is_corrupted else "missing"
+            file_present = os.path.isfile(ub_db_path) and os.path.getsize(ub_db_path) > 0
             ubuntu_meta = {
-                "present": False,
-                "status": "missing",
-                "freshness": "missing",
+                "present": file_present if is_corrupted else False,
+                "status": st_label,
+                "freshness": st_label,
                 "data_date": "",
                 "updated_date": "",
                 "updated_at": "",
@@ -202,6 +207,7 @@ def collect_db_metadata(cache_dir: str = "", root_dir: str = "", ubuntu_db: str 
                 "cve_files_count": 0,
                 "rows_count": 0,
                 "age_days": None,
+                "error": str(getattr(udb, "error", "") or st_label),
                 "manifest_date": str(manifest_engines.get("ubuntu") or ""),
             }
 
@@ -233,6 +239,8 @@ def compact_db_metadata(db_meta: dict) -> dict:
         "updated_date": uinfo.get("updated_date") or "",
         "age_days": uinfo.get("age_days"),
     }
+    if uinfo.get("error"):
+        ucompact["error"] = str(uinfo.get("error") or "")
     engines["ubuntu"] = ucompact
     return {
         "manifest_packaged_at": db_meta.get("manifest_packaged_at") or "",
@@ -1983,6 +1991,17 @@ def resolve_fix_status(
     eco_group = rec.get("eco_group") or "unknown"
 
     if is_ubuntu_target and eco_group == "deb":
+        if ubuntu_db is not None and getattr(ubuntu_db, "corrupted", False):
+            return {
+                "fix_status": "unknown",
+                "fix_source": "ubuntu_db_corrupted",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+                "db_corrupted": True,
+                "db_error": str(getattr(ubuntu_db, "error", "") or "sqlite3.DatabaseError"),
+            }
         if ubuntu_db is None or not ubuntu_db.is_available():
             return {
                 "fix_status": "unknown",
@@ -2036,7 +2055,25 @@ def resolve_fix_status(
                 "engine_fix_summary": eng_summary,
             }
 
-        osv_recs = ubuntu_db.lookup(ubuntu_release, src_pkg, rec.get("id") or "")
+        try:
+            osv_recs = ubuntu_db.lookup(ubuntu_release, src_pkg, rec.get("id") or "")
+        except sqlite3.DatabaseError as exc:
+            if hasattr(ubuntu_db, "corrupted"):
+                ubuntu_db.corrupted = True
+            if hasattr(ubuntu_db, "available"):
+                ubuntu_db.available = False
+            if hasattr(ubuntu_db, "error") and not ubuntu_db.error:
+                ubuntu_db.error = str(exc)
+            return {
+                "fix_status": "unknown",
+                "fix_source": "ubuntu_db_corrupted",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+                "db_corrupted": True,
+                "db_error": str(exc),
+            }
         if not osv_recs:
             return {
                 "fix_status": "unknown",
@@ -2171,32 +2208,75 @@ def _round_robin_by_target(items: list, limit: int) -> list:
     return selected
 
 
+FIX_STATUS_EMBED_ORDER = ("available", "pro", "none", "unknown", "not_affected")
+
+
 def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
-    fixable = [r for r in rows if r["fixed"]]
-    active_unfixable = [r for r in rows if (not r["fixed"]) and r.get("fix_status") != "not_affected"]
-    not_affected = [r for r in rows if r.get("fix_status") == "not_affected"]
-    if len(fixable) > max_rows:
-        selected = _round_robin_by_target(fixable, max_rows)
-    else:
-        selected = list(fixable)
-        rem = max_rows - len(selected)
-        if len(active_unfixable) > rem:
-            selected.extend(_round_robin_by_target(active_unfixable, rem))
-        else:
-            selected.extend(active_unfixable)
-            rem2 = max_rows - len(selected)
-            if rem2 > 0:
-                selected.extend(_round_robin_by_target(not_affected, rem2))
-    selected.sort(key=lambda r: (
-        1 if r.get("fix_status") == "not_affected" else 0,
-        1 if r["excepted"] else 0,
-        -(1 if r["fixed"] else 0),
-        -r["engine_count"],
-        -SEV_ORDER.get(r["severity"], 0),
-        -r["risk"],
-        r["target"],
-        r["id"],
-    ))
+    """Select up to max_rows for HTML embed while reserving quota for every present fix_status."""
+    def _embed_sort_key(r):
+        return (
+            1 if r.get("fix_status") == "not_affected" else 0,
+            1 if r["excepted"] else 0,
+            -(1 if r["fixed"] else 0),
+            -r["engine_count"],
+            -SEV_ORDER.get(r["severity"], 0),
+            -r["risk"],
+            r["target"],
+            r["id"],
+        )
+
+    if max_rows <= 0:
+        return []
+    if len(rows) <= max_rows:
+        selected = list(rows)
+        selected.sort(key=_embed_sort_key)
+        return selected
+
+    by_status = defaultdict(list)
+    for r in rows:
+        st = r.get("fix_status") or ("available" if r.get("fixed") else "unknown")
+        by_status[st].append(r)
+
+    ordered_statuses = [st for st in FIX_STATUS_EMBED_ORDER if by_status.get(st)]
+    for st in sorted(by_status.keys()):
+        if st not in ordered_statuses and by_status.get(st):
+            ordered_statuses.append(st)
+
+    base_quota = min(100, max(1, max_rows // max(1, len(ordered_statuses))))
+    selected = []
+    selected_ids = set()
+
+    for st in ordered_statuses:
+        bucket = sorted(by_status[st], key=_embed_sort_key)
+        picked = _round_robin_by_target(bucket, min(base_quota, max_rows - len(selected)))
+        for r in picked:
+            rid = id(r)
+            if rid not in selected_ids:
+                selected_ids.add(rid)
+                selected.append(r)
+        if len(selected) >= max_rows:
+            break
+
+    rem = max_rows - len(selected)
+    if rem > 0:
+        remaining_rows = [r for r in rows if id(r) not in selected_ids]
+        rem_fixable = sorted([r for r in remaining_rows if r["fixed"]], key=_embed_sort_key)
+        rem_active_unfixable = sorted(
+            [r for r in remaining_rows if (not r["fixed"]) and r.get("fix_status") != "not_affected"],
+            key=_embed_sort_key,
+        )
+        rem_not_affected = sorted(
+            [r for r in remaining_rows if r.get("fix_status") == "not_affected"],
+            key=_embed_sort_key,
+        )
+        for pool in (rem_fixable, rem_active_unfixable, rem_not_affected):
+            if rem <= 0:
+                break
+            picked = _round_robin_by_target(pool, rem)
+            selected.extend(picked)
+            rem -= len(picked)
+
+    selected.sort(key=_embed_sort_key)
     return selected
 
 
@@ -2616,7 +2696,7 @@ def update_reports_index(reports_root: str):
         if not isinstance(doc, dict):
             continue
         kpis = doc.get("kpis") or {}
-        entries.append({
+        entry = {
             "dir": dname,
             "generated_at": doc.get("generated_at") or "",
             "scan_mode": doc.get("scan_mode") or "online",
@@ -2628,7 +2708,13 @@ def update_reports_index(reports_root: str):
             "fixable_total": kpis.get("fixable_total", 0),
             "fix_pro": kpis.get("fix_pro", 0),
             "report_url": f"{dname}/report.html",
-        })
+        }
+        if "fix_available" in kpis:
+            entry["fix_available"] = kpis.get("fix_available", 0)
+            entry["fix_pro"] = kpis.get("fix_pro", 0)
+            entry["fix_none"] = kpis.get("fix_none", 0)
+            entry["fix_unknown"] = kpis.get("fix_unknown", 0)
+        entries.append(entry)
     entries.sort(key=lambda e: (e["generated_at"], e["dir"]), reverse=True)
     idx_path = os.path.join(reports_root, "index.json")
     _atomic_write(idx_path, lambda f: json.dump(entries, f, ensure_ascii=False, indent=2))
@@ -2785,8 +2871,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     merged_candidates = _aggregate_by_source(active_candidate_raw)
 
     udb = ubuntu_status.UbuntuStatusDB(db_path=ubuntu_db_path)
+    ubuntu_db_corrupted = bool(getattr(udb, "corrupted", False))
+    ubuntu_db_error = str(getattr(udb, "error", "") or "") if ubuntu_db_corrupted else ""
     try:
         def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
+            nonlocal ubuntu_db_corrupted, ubuntu_db_error
             uinfo = ubuntu_targets.get(rec["target"]) or {"is_ubuntu": False, "release": ""}
             fix_res = resolve_fix_status(
                 rec,
@@ -2794,6 +2883,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 ubuntu_release=str(uinfo.get("release") or ""),
                 ubuntu_db=udb,
             )
+            if fix_res.get("db_corrupted") or getattr(udb, "corrupted", False) or fix_res.get("fix_source") == "ubuntu_db_corrupted":
+                ubuntu_db_corrupted = True
+                if not ubuntu_db_error:
+                    ubuntu_db_error = str(fix_res.get("db_error") or getattr(udb, "error", "") or "sqlite3.DatabaseError")
             fix_status = fix_res["fix_status"]
             fix_source = fix_res["fix_source"]
             eff_fixed = bool(fix_res["fixed"]) and fix_status in ("available", "pro")
@@ -2866,17 +2959,59 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
 
         # Step 4: Evaluate fix status & exceptions
         rows = []
-        exc_hit_count = 0
-        expired_exc_count = 0
         for rec in merged_candidates:
-            item = _build_row_item(rec, eval_exc=True)
-            if item["excepted"]:
-                exc_hit_count += 1
-            if item["expired_exception"]:
-                expired_exc_count += 1
-            rows.append(item)
+            rows.append(_build_row_item(rec, eval_exc=True))
 
         other_kernel_rows = [_build_row_item(rec, eval_exc=False) for rec in other_kernel_merged]
+
+        # Mid-query DB corruption protection: never mix pre-corruption lookups with post-corruption unknown
+        if ubuntu_db_corrupted:
+            for item in rows:
+                uinfo = ubuntu_targets.get(item["target"]) or {"is_ubuntu": False}
+                if bool(uinfo.get("is_ubuntu")) and item.get("eco_group") == "deb":
+                    was_not_affected = (item.get("fix_status") == "not_affected")
+                    item["fix_status"] = "unknown"
+                    item["fix_source"] = "ubuntu_db_corrupted"
+                    item["fix_status_label"] = FIX_STATUS_LABELS["unknown"]
+                    item["fix_source_label"] = FIX_SOURCE_LABELS["ubuntu_db_corrupted"]
+                    item["fixed"] = False
+                    item["fixed_version"] = ""
+                    item["ubuntu_priority"] = ""
+                    if was_not_affected:
+                        exc_eval = evaluate_exception(
+                            exc_list,
+                            item["target"],
+                            item["id"],
+                            item["package"],
+                            pkg_key=item.get("pkg_key", ""),
+                            today_str=ref_today,
+                            source_package=item.get("source_package", ""),
+                            affected_packages=item.get("affected_packages"),
+                        )
+                        exc = exc_eval["rule"] or {}
+                        item["excepted"] = bool(exc_eval["excepted"])
+                        item["expired_exception"] = bool(exc_eval["expired_exception"])
+                        item["invalid_exception_date"] = bool(exc_eval["invalid_exception_date"])
+                        item["in_triage"] = bool(exc_eval["in_triage"])
+                        item["partial_exception"] = exc_eval["partial_exception"]
+                        item["exception_reason"] = exc.get("reason") or ""
+                        item["exception_expires"] = exc.get("expires") or ""
+                        item["exception_approver"] = str(exc.get("approver") or "").strip()
+                        item["exception_ticket"] = str(exc.get("ticket") or "").strip()
+                        item["exception_status"] = str(exc.get("status") or "").strip()
+            for item in other_kernel_rows:
+                uinfo = ubuntu_targets.get(item["target"]) or {"is_ubuntu": False}
+                if bool(uinfo.get("is_ubuntu")) and item.get("eco_group") == "deb":
+                    item["fix_status"] = "unknown"
+                    item["fix_source"] = "ubuntu_db_corrupted"
+                    item["fix_status_label"] = FIX_STATUS_LABELS["unknown"]
+                    item["fix_source_label"] = FIX_SOURCE_LABELS["ubuntu_db_corrupted"]
+                    item["fixed"] = False
+                    item["fixed_version"] = ""
+                    item["ubuntu_priority"] = ""
+
+        exc_hit_count = sum(1 for item in rows if item["excepted"])
+        expired_exc_count = sum(1 for item in rows if item["expired_exception"])
     finally:
         udb.close()
 
@@ -3159,6 +3294,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     ]
 
     db_metadata = collect_db_metadata(ubuntu_db=ubuntu_db_path, today_str=ref_today)
+    if ubuntu_db_corrupted:
+        db_metadata["ubuntu"]["status"] = "corrupted"
+        db_metadata["ubuntu"]["freshness"] = "corrupted"
+        db_metadata["ubuntu"]["error"] = ubuntu_db_error or db_metadata["ubuntu"].get("error") or "sqlite3.DatabaseError"
+        db_metadata["engines"]["ubuntu"] = dict(db_metadata["ubuntu"])
     scan_mode = get_scan_mode()
 
     key_meta = {}
@@ -3263,11 +3403,30 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "unmatched_base": diff_res["unmatched_base"],
     }
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
+    fix_status_totals = {
+        st: sum(1 for r in rows if (r.get("fix_status") or "unknown") == st)
+        for st in FIX_STATUS_EMBED_ORDER
+    }
+    fix_status_embedded = {
+        st: sum(1 for r in embedded_rows if (r.get("fix_status") or "unknown") == st)
+        for st in FIX_STATUS_EMBED_ORDER
+    }
+    embed_stats = {
+        "total": len(rows),
+        "embedded": len(embedded_rows),
+        "active_total": sum(1 for r in rows if (r.get("fix_status") or "unknown") != "not_affected"),
+        "active_embedded": sum(1 for r in embedded_rows if (r.get("fix_status") or "unknown") != "not_affected"),
+        "by_status": {
+            st: {"total": fix_status_totals[st], "embedded": fix_status_embedded[st]}
+            for st in FIX_STATUS_EMBED_ORDER
+        },
+    }
 
     payload = json.dumps({
         "schema_version": SCHEMA_VERSION,
         "generated_at": summary["generated_at"],
         "report_dir": summary["report_dir"],
+        "db_metadata": db_metadata,
         "tool_versions": tool_versions,
         "kpis": summary["kpis"],
         "exception_warnings": invalid_exc_warnings,
@@ -3286,6 +3445,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "diff_schema_mismatch_message": diff_res.get("schema_mismatch_message") or "",
         "rows": embedded_rows,
         "rows_total": len(rows),
+        "embed_stats": embed_stats,
+        "fix_status_counts": embed_stats["by_status"],
     }, ensure_ascii=False).replace("</", "<\\/")
 
     html_template = """<!doctype html>
@@ -3357,6 +3518,7 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .bar-wrap { display:flex; height:24px; border-radius:6px; overflow:hidden; margin:10px 0 8px; border:1px solid var(--line); }
 .bar-3 { background:var(--aub); min-width:4px; } .bar-2 { background:var(--aub3); min-width:4px; } .bar-1 { background:#B8B8B8; }
 .note-box { background:#FFF6E5; border-left:4px solid var(--warn); padding:9px 12px; font-size:13px; margin-top:8px; border-radius:4px; }
+.note-box.danger { background:#FDE8EA; border-left-color:var(--crit); color:#7A0B18; }
 .explain-box { background:#F3EDF1; border-left:4px solid var(--aub3); padding:10px 14px; font-size:13.5px; margin-bottom:14px; border-radius:4px; }
 .controls { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
 input[type="text"], select { padding:6px 10px; border:1px solid var(--line); border-radius:4px; font-size:13px; font-family:inherit; }
@@ -3401,7 +3563,7 @@ footer a { color:var(--aub2); }
   <div class="head-top">
     <div>
       <h1>弱點掃描報告｜ucss-pack</h1>
-      <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span></div>
+      <div class="head-sub">報告目錄：<span id="repDir"></span>｜產出時間：<span id="genAt"></span>｜<span id="canonicalMetaHead"></span></div>
       <div class="ver-strip" id="toolVerStrip"></div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -3418,6 +3580,7 @@ footer a { color:var(--aub2); }
   </nav>
 </header>
 <main>
+  <div id="canonicalBanner"></div>
   <!-- Tab 1: Overview -->
   <section class="panel active" id="tab-overview">
     <div class="card">
@@ -3555,6 +3718,7 @@ footer a { color:var(--aub2); }
         <a class="btn-csv" href="./findings.csv" download="findings.csv">下載完整清單（CSV）</a>
         <span class="row-count" id="rowCount"></span>
       </div>
+      <div id="embedTruncNotice" class="note-box" style="display:none;margin-bottom:10px;"></div>
       <div style="overflow-x:auto;">
         <table>
           <colgroup>
@@ -3616,6 +3780,32 @@ const DATA = __PAYLOAD__;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.getElementById('genAt').textContent = DATA.generated_at;
 document.getElementById('repDir').textContent = DATA.report_dir;
+
+const ubMeta = (DATA.db_metadata && (DATA.db_metadata.ubuntu || (DATA.db_metadata.engines && DATA.db_metadata.engines.ubuntu))) || null;
+const ubHeadEl = document.getElementById('canonicalMetaHead');
+const ubBannerEl = document.getElementById('canonicalBanner');
+if (ubMeta) {
+  const uStatus = ubMeta.status || (ubMeta.present ? 'ok' : 'missing');
+  const uDate = ubMeta.data_date || ubMeta.updated_date || '';
+  const uAge = ubMeta.age_days;
+  const uErr = ubMeta.error || '';
+  if (uStatus === 'corrupted') {
+    ubHeadEl.textContent = `Canonical 官方資料：索引損壞${uDate ? `（原日期 ${uDate}）` : ''}`;
+    ubBannerEl.innerHTML = `<div class="note-box danger" style="margin:0 0 16px;">⚠ <strong>Canonical 官方漏洞索引損壞</strong>（${esc(uErr || 'sqlite3.DatabaseError')}）：查詢過程中偵測到索引異常，為避免誤判，本次所有 Ubuntu 系統套件已一律改判為「未確認（unknown）」。請重新執行索引更新後再次產報。</div>`;
+  } else if (uStatus === 'missing' || !ubMeta.present) {
+    ubHeadEl.textContent = 'Canonical 官方資料：未建立（缺少索引）';
+    ubBannerEl.innerHTML = `<div class="note-box danger" style="margin:0 0 16px;">⚠ <strong>缺少 Canonical 官方漏洞索引</strong>（status.sqlite 不存在或為空）：Ubuntu 系統套件無法對照官方修補狀態，已標記為「未確認（unknown）」。請先執行 <code>./scanpack.sh update</code> 建立官方索引。</div>`;
+  } else if (uStatus === 'stale' || (typeof uAge === 'number' && uAge > 7)) {
+    ubHeadEl.textContent = `Canonical 官方資料：${uDate || '未知'}（已過期 ${uAge ?? '>7'} 天）`;
+    ubBannerEl.innerHTML = `<div class="note-box" style="margin:0 0 16px;">⚠ <strong>Canonical 官方資料已過期</strong>：目前索引資料日期為 <strong>${esc(uDate || '未知')}</strong>（距今 ${esc(String(uAge ?? '>7'))} 天，已超過 7 天），修補狀態可能不是最新，建議更新官方索引後重新產報。</div>`;
+  } else {
+    ubHeadEl.textContent = `Canonical 官方資料：${uDate || '已載入'}`;
+    ubBannerEl.innerHTML = '';
+  }
+} else {
+  ubHeadEl.textContent = 'Canonical 官方資料：未提供';
+  ubBannerEl.innerHTML = '';
+}
 
 const tv = DATA.tool_versions || {};
 const TV_META = [
@@ -3928,6 +4118,7 @@ const FIX_STATUS_TEXT = {
 const FIX_SOURCE_TEXT = {
   canonical_osv: 'Canonical 官方',
   ubuntu_db_missing: '無官方索引',
+  ubuntu_db_corrupted: '官方索引損壞',
   ubuntu_version_unknown: '版本未確認',
   engine: '依引擎回報',
 };
@@ -3969,7 +4160,35 @@ function renderTable() {
   if (page > totalPages) page = totalPages;
   const start = (page - 1) * PAGE_SIZE;
   const slice = filtered.slice(start, start + PAGE_SIZE);
-  document.getElementById('rowCount').textContent = `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`;
+  const embedStats = DATA.embed_stats || {};
+  const byStatusStats = embedStats.by_status || DATA.fix_status_counts || {};
+  let catTotal = DATA.rows_total || DATA.rows.length;
+  let catEmbedded = DATA.rows.length;
+  if (ffs === 'all') {
+    catTotal = embedStats.total !== undefined ? embedStats.total : (DATA.rows_total || DATA.rows.length);
+    catEmbedded = embedStats.embedded !== undefined ? embedStats.embedded : DATA.rows.length;
+  } else if (ffs === 'active') {
+    catTotal = embedStats.active_total !== undefined ? embedStats.active_total : (DATA.rows_total || DATA.rows.length);
+    catEmbedded = embedStats.active_embedded !== undefined ? embedStats.active_embedded : DATA.rows.length;
+  } else if (byStatusStats[ffs]) {
+    catTotal = byStatusStats[ffs].total;
+    catEmbedded = byStatusStats[ffs].embedded;
+  }
+  const isTruncated = catEmbedded < catTotal;
+  const truncMsg = isTruncated ? `顯示 ${catEmbedded}／共 ${catTotal} 筆，完整內容請看 CSV` : '';
+  const truncEl = document.getElementById('embedTruncNotice');
+  if (truncEl) {
+    if (isTruncated) {
+      truncEl.style.display = '';
+      truncEl.textContent = `⚠ 明細已截斷：${truncMsg}（目前條件符合 ${filtered.length} 筆）`;
+    } else {
+      truncEl.style.display = 'none';
+      truncEl.textContent = '';
+    }
+  }
+  document.getElementById('rowCount').textContent = isTruncated
+    ? `符合 ${filtered.length} 筆（${truncMsg}）`
+    : `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`;
   document.getElementById('pageInfo').textContent = `第 ${page}／${totalPages} 頁`;
   document.getElementById('prevPage').disabled = page <= 1;
   document.getElementById('nextPage').disabled = page >= totalPages;

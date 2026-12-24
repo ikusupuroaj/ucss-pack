@@ -1,198 +1,238 @@
 {
   "source_url": "https://ubuntu.com/about/release-cycle",
-  "distro_info_source": "distro-info-data (/usr/share/distro-info/ubuntu.csv)",
+  "date_precision": "month-end",
+  "note": "嚴格依 https://ubuntu.com/about/release-cycle 官方表格整理；官方僅公布月份，所有日期一律採用該月最後一天（YYYY-MM-DD 月底）。已過支援期非 LTS 版本亦依相同月份月底規則標註。",
   "queried_at": "2026-12-24",
   "releases": {
     "14.04": {
       "version": "14.04",
       "codename": "Trusty Tahr",
       "lts": true,
-      "release": "2014-04-17",
-      "standard_eol": "2019-04-25",
-      "esm_eol": "2024-04-25",
-      "legacy_eol": "2029-04-25"
+      "release_date": "2014-04-30",
+      "standard_eol": "2019-04-30",
+      "esm_eol": "2024-05-31",
+      "legacy_eol": "2029-05-31",
+      "date_note": "官方僅公布月份（Apr 2014 / Apr 2019 / May 2024 / May 2029），採該月最後一天"
     },
     "16.04": {
       "version": "16.04",
       "codename": "Xenial Xerus",
       "lts": true,
-      "release": "2016-04-21",
+      "release_date": "2016-04-30",
       "standard_eol": "2021-04-30",
-      "esm_eol": "2026-04-23",
-      "legacy_eol": "2031-04-30"
+      "esm_eol": "2026-05-31",
+      "legacy_eol": "2031-05-31",
+      "date_note": "官方僅公布月份（Apr 2016 / Apr 2021 / May 2026 / May 2031），採該月最後一天"
     },
     "16.10": {
       "version": "16.10",
       "codename": "Yakkety Yak",
       "lts": false,
-      "release": "2016-10-13",
-      "standard_eol": "2017-07-20",
-      "esm_eol": null
+      "release_date": "2016-10-31",
+      "standard_eol": "2017-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "17.04": {
       "version": "17.04",
       "codename": "Zesty Zapus",
       "lts": false,
-      "release": "2017-04-13",
-      "standard_eol": "2018-01-13",
-      "esm_eol": null
+      "release_date": "2017-04-30",
+      "standard_eol": "2018-01-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "17.10": {
       "version": "17.10",
       "codename": "Artful Aardvark",
       "lts": false,
-      "release": "2017-10-19",
-      "standard_eol": "2018-07-19",
-      "esm_eol": null
+      "release_date": "2017-10-31",
+      "standard_eol": "2018-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "18.04": {
       "version": "18.04",
       "codename": "Bionic Beaver",
       "lts": true,
-      "release": "2018-04-26",
+      "release_date": "2018-04-30",
       "standard_eol": "2023-05-31",
-      "esm_eol": "2028-04-26",
-      "legacy_eol": "2033-04-28"
+      "esm_eol": "2028-05-31",
+      "legacy_eol": "2033-05-31",
+      "date_note": "官方僅公布月份（Apr 2018 / May 2023 / May 2028 / May 2033），採該月最後一天"
     },
     "18.10": {
       "version": "18.10",
       "codename": "Cosmic Cuttlefish",
       "lts": false,
-      "release": "2018-10-18",
-      "standard_eol": "2019-07-18",
-      "esm_eol": null
+      "release_date": "2018-10-31",
+      "standard_eol": "2019-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "19.04": {
       "version": "19.04",
       "codename": "Disco Dingo",
       "lts": false,
-      "release": "2019-04-18",
-      "standard_eol": "2020-01-23",
-      "esm_eol": null
+      "release_date": "2019-04-30",
+      "standard_eol": "2020-01-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "19.10": {
       "version": "19.10",
       "codename": "Eoan Ermine",
       "lts": false,
-      "release": "2019-10-17",
-      "standard_eol": "2020-07-17",
-      "esm_eol": null
+      "release_date": "2019-10-31",
+      "standard_eol": "2020-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "20.04": {
       "version": "20.04",
       "codename": "Focal Fossa",
       "lts": true,
-      "release": "2020-04-23",
-      "standard_eol": "2025-05-29",
-      "esm_eol": "2030-04-23",
-      "legacy_eol": "2035-04-26"
+      "release_date": "2020-04-30",
+      "standard_eol": "2025-05-31",
+      "esm_eol": "2030-05-31",
+      "legacy_eol": "2035-05-31",
+      "date_note": "官方僅公布月份（Apr 2020 / May 2025 / May 2030 / May 2035），採該月最後一天"
     },
     "20.10": {
       "version": "20.10",
       "codename": "Groovy Gorilla",
       "lts": false,
-      "release": "2020-10-22",
-      "standard_eol": "2021-07-22",
-      "esm_eol": null
+      "release_date": "2020-10-31",
+      "standard_eol": "2021-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "21.04": {
       "version": "21.04",
       "codename": "Hirsute Hippo",
       "lts": false,
-      "release": "2021-04-22",
-      "standard_eol": "2022-01-20",
-      "esm_eol": null
+      "release_date": "2021-04-30",
+      "standard_eol": "2022-01-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "21.10": {
       "version": "21.10",
       "codename": "Impish Indri",
       "lts": false,
-      "release": "2021-10-14",
-      "standard_eol": "2022-07-14",
-      "esm_eol": null
+      "release_date": "2021-10-31",
+      "standard_eol": "2022-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "22.04": {
       "version": "22.04",
       "codename": "Jammy Jellyfish",
       "lts": true,
-      "release": "2022-04-21",
-      "standard_eol": "2027-06-01",
-      "esm_eol": "2032-04-21",
-      "legacy_eol": "2037-04-30"
+      "release_date": "2022-04-30",
+      "standard_eol": "2027-05-31",
+      "esm_eol": "2032-05-31",
+      "legacy_eol": "2037-05-31",
+      "date_note": "官方僅公布月份（Apr 2022 / May 2027 / May 2032 / May 2037），採該月最後一天"
     },
     "22.10": {
       "version": "22.10",
       "codename": "Kinetic Kudu",
       "lts": false,
-      "release": "2022-10-20",
-      "standard_eol": "2023-07-20",
-      "esm_eol": null
+      "release_date": "2022-10-31",
+      "standard_eol": "2023-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "23.04": {
       "version": "23.04",
       "codename": "Lunar Lobster",
       "lts": false,
-      "release": "2023-04-20",
-      "standard_eol": "2024-01-25",
-      "esm_eol": null
+      "release_date": "2023-04-30",
+      "standard_eol": "2024-01-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "23.10": {
       "version": "23.10",
       "codename": "Mantic Minotaur",
       "lts": false,
-      "release": "2023-10-12",
-      "standard_eol": "2024-07-11",
-      "esm_eol": null
+      "release_date": "2023-10-31",
+      "standard_eol": "2024-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "24.04": {
       "version": "24.04",
       "codename": "Noble Numbat",
       "lts": true,
-      "release": "2024-04-25",
+      "release_date": "2024-04-30",
       "standard_eol": "2029-05-31",
-      "esm_eol": "2034-04-25",
-      "legacy_eol": "2039-04-28"
+      "esm_eol": "2034-05-31",
+      "legacy_eol": "2039-05-31",
+      "date_note": "官方僅公布月份（Apr 2024 / May 2029 / May 2034 / May 2039），採該月最後一天"
     },
     "24.10": {
       "version": "24.10",
       "codename": "Oracular Oriole",
       "lts": false,
-      "release": "2024-10-10",
-      "standard_eol": "2025-07-10",
-      "esm_eol": null
+      "release_date": "2024-10-31",
+      "standard_eol": "2025-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "25.04": {
       "version": "25.04",
       "codename": "Plucky Puffin",
       "lts": false,
-      "release": "2025-04-17",
-      "standard_eol": "2026-01-15",
-      "esm_eol": null
+      "release_date": "2025-04-30",
+      "standard_eol": "2026-01-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "25.10": {
       "version": "25.10",
       "codename": "Questing Quokka",
       "lts": false,
-      "release": "2025-10-09",
-      "standard_eol": "2026-07-09",
-      "esm_eol": null
+      "release_date": "2025-10-31",
+      "standard_eol": "2026-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（已過支援期非 LTS 版本），採該月最後一天"
     },
     "26.04": {
       "version": "26.04",
       "codename": "Resolute Raccoon",
       "lts": true,
-      "release": "2026-04-23",
-      "standard_eol": "2031-05-29",
-      "esm_eol": "2036-04-23",
-      "legacy_eol": "2041-04-30"
+      "release_date": "2026-04-30",
+      "standard_eol": "2031-05-31",
+      "esm_eol": "2036-05-31",
+      "legacy_eol": "2041-05-31",
+      "date_note": "官方僅公布月份（Apr 2026 / May 2031 / May 2036 / May 2041），採該月最後一天"
     },
     "26.10": {
       "version": "26.10",
       "codename": "Standard Release 26.10",
       "lts": false,
-      "release": "2026-10-15",
-      "standard_eol": "2027-07-15",
-      "esm_eol": null
+      "release_date": "2026-10-31",
+      "standard_eol": "2027-07-31",
+      "esm_eol": null,
+      "legacy_eol": null,
+      "date_note": "官方僅公布月份（Oct 2026 / Jul 2027），採該月最後一天"
     }
   }
 }

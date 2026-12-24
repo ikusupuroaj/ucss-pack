@@ -1053,5 +1053,657 @@ console.log(JSON.stringify({{ activeCount, naCount, allCount, tbody: _els['tbody
             self.assertEqual(meta_stale["ubuntu"]["age_days"], 23)
 
 
+def _run_report_js_probe(tmp_dir: str, html_text: str, probe_js: str) -> dict:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        raise unittest.SkipTest("node binary not available")
+    script_src = _extract_script_block(html_text)
+    harness = f"""
+const _els = {{}};
+const _mkEl = (init={{}}) => Object.assign({{
+  textContent: '',
+  innerHTML: '',
+  value: '',
+  checked: false,
+  style: {{}},
+  disabled: false,
+  classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+  addEventListener(){{}},
+  appendChild(){{}},
+  querySelectorAll(){{ return []; }},
+  dataset: {{}},
+}}, init);
+_els['fFixStatus'] = _mkEl({{ value: 'active' }});
+_els['fEng'] = _mkEl({{ value: '0' }});
+_els['hLevel'] = _mkEl({{ value: '' }});
+const document = {{
+  getElementById: (id) => (_els[id] || (_els[id] = _mkEl())),
+  querySelectorAll: () => [],
+  createElement: () => _mkEl(),
+}};
+const window = {{ location: {{ protocol: 'http:' }} }};
+{script_src}
+{probe_js}
+"""
+    js_path = os.path.join(tmp_dir, "probe.js")
+    with open(js_path, "w", encoding="utf-8") as f:
+        f.write(harness)
+    proc = subprocess.run([node_bin, js_path], capture_output=True, text=True, check=True)
+    return json.loads(proc.stdout)
+
+
+class TestBatch3ReviewFixes(unittest.TestCase):
+    """Tests for the 6 Batch 3 acceptance review fixes."""
+
+    def test_balanced_embed_over_3000_preserves_all_fix_status_and_truncation_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            osv_files = {}
+            trivy_vulns = []
+            grype_matches = []
+            dpkg_lines = []
+
+            # Build 3,500 findings covering all 5 fix_status values:
+            # available (1500), pro (600), none (500), unknown (500), not_affected (400)
+            specs = [
+                ("available", 1500),
+                ("pro", 600),
+                ("none", 500),
+                ("unknown", 500),
+                ("not_affected", 400),
+            ]
+            idx = 0
+            for st, count in specs:
+                for _ in range(count):
+                    idx += 1
+                    cve = f"CVE-2026-{idx:05d}"
+                    pkg = f"pkg-{st}-{idx:04d}"
+                    inst_ver = "1.0-2" if st == "not_affected" else "1.0-1"
+                    dpkg_lines.append(f"Package: {pkg}\nStatus: install ok installed\nVersion: {inst_ver}\n")
+                    trivy_vulns.append({
+                        "VulnerabilityID": cve,
+                        "PkgName": pkg,
+                        "InstalledVersion": inst_ver,
+                        "FixedVersion": "",
+                        "Severity": "HIGH" if st in ("available", "pro") else "MEDIUM",
+                    })
+                    if st == "available":
+                        osv_files[f"osv/cve/2026/UBUNTU-{cve}.json"] = {
+                            "id": f"UBUNTU-{cve}",
+                            "upstream": [cve],
+                            "modified": "2026-12-23T00:00:00Z",
+                            "affected": [{
+                                "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": pkg},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}],
+                                "ecosystem_specific": {"availability": "No subscription required"},
+                            }],
+                        }
+                    elif st == "pro":
+                        osv_files[f"osv/cve/2026/UBUNTU-{cve}.json"] = {
+                            "id": f"UBUNTU-{cve}",
+                            "upstream": [cve],
+                            "modified": "2026-12-23T00:00:00Z",
+                            "affected": [{
+                                "package": {"ecosystem": "Ubuntu:Pro:24.04:LTS", "name": pkg},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2+esm1"}]}],
+                                "ecosystem_specific": {"availability": "Available with Ubuntu Pro"},
+                            }],
+                        }
+                    elif st == "none":
+                        osv_files[f"osv/cve/2026/UBUNTU-{cve}.json"] = {
+                            "id": f"UBUNTU-{cve}",
+                            "upstream": [cve],
+                            "modified": "2026-12-23T00:00:00Z",
+                            "affected": [{
+                                "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": pkg},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                            }],
+                        }
+                    elif st == "not_affected":
+                        osv_files[f"osv/cve/2026/UBUNTU-{cve}.json"] = {
+                            "id": f"UBUNTU-{cve}",
+                            "upstream": [cve],
+                            "modified": "2026-12-23T00:00:00Z",
+                            "affected": [{
+                                "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": pkg},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0-2"}]}],
+                                "ecosystem_specific": {"availability": "No subscription required"},
+                            }],
+                        }
+                    # st == "unknown" intentionally omitted from OSV index
+
+            _build_osv_tar(tar_path, osv_files, compression="xz")
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rep_dir = os.path.join(tmp, "20261224-110001")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            rootfs = os.path.join(tmp, "collected", "u24-big")
+            os.makedirs(os.path.join(rootfs, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=ubuntu\nVERSION_ID="24.04"\n')
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write("\n".join(dpkg_lines))
+
+            _write_host(
+                rep_dir,
+                "u24-big",
+                src=rootfs,
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-45-generic"},
+                trivy_vulns=trivy_vulns,
+                grype_matches=grype_matches,
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                html_text = f.read()
+            data = _extract_embedded_data(html_text)
+            self.assertEqual(data["rows_total"], 3500)
+            self.assertEqual(len(data["rows"]), 3000)
+
+            by_st = data["embed_stats"]["by_status"]
+            for st, expected_total in specs:
+                self.assertEqual(by_st[st]["total"], expected_total)
+                self.assertGreaterEqual(by_st[st]["embedded"], 100, msg=f"{st} must reserve >=100 rows in embed")
+
+            # Verify JS filtering in Node for active, all, and each of the 5 fix_status values
+            probe = """
+const modes = ['active', 'all', 'available', 'pro', 'none', 'unknown', 'not_affected'];
+const results = {};
+for (const m of modes) {
+  _els['fFixStatus'].value = m;
+  renderTable();
+  results[m] = {
+    count: filtered.length,
+    rowCountText: _els['rowCount'].textContent,
+    truncText: _els['embedTruncNotice'].textContent,
+  };
+}
+console.log(JSON.stringify(results));
+"""
+            res = _run_report_js_probe(tmp, html_text, probe)
+            for st, expected_total in specs:
+                self.assertGreaterEqual(res[st]["count"], 100)
+                emb_cnt = by_st[st]["embedded"]
+                if emb_cnt < expected_total:
+                    expected_msg = f"顯示 {emb_cnt}／共 {expected_total} 筆，完整內容請看 CSV"
+                    self.assertIn(expected_msg, res[st]["rowCountText"])
+                    self.assertIn(expected_msg, res[st]["truncText"])
+
+            # Check 'all' and 'active' truncation notices too
+            self.assertIn("顯示 3000／共 3500 筆，完整內容請看 CSV", res["all"]["rowCountText"])
+            self.assertIn("顯示 3000／共 3500 筆，完整內容請看 CSV", res["all"]["truncText"])
+            act_emb = data["embed_stats"]["active_embedded"]
+            act_tot = data["embed_stats"]["active_total"]
+            self.assertLess(act_emb, act_tot)
+            self.assertIn(f"顯示 {act_emb}／共 {act_tot} 筆，完整內容請看 CSV", res["active"]["rowCountText"])
+
+    def test_canonical_data_date_and_stale_missing_banners_in_html(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            def _gen_and_probe(name: str, db_arg: str, mod_date: str):
+                db_p = db_arg
+                if mod_date:
+                    tar_p = os.path.join(tmp, f"{name}.tar.xz")
+                    _build_osv_tar(
+                        tar_p,
+                        {
+                            "osv/cve/2026/UBUNTU-CVE-2026-6001.json": {
+                                "id": "UBUNTU-CVE-2026-6001",
+                                "upstream": ["CVE-2026-6001"],
+                                "modified": f"{mod_date}T00:00:00Z",
+                                "affected": [{
+                                    "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "curl"},
+                                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.5.0-2"}]}],
+                                }],
+                            }
+                        },
+                        compression="xz",
+                    )
+                    ubuntu_status.update(db_path=db_p, from_tar=tar_p)
+                rep_d = os.path.join(tmp, f"rep-{name}")
+                _write_host(
+                    rep_d,
+                    "u24",
+                    runtime={"os_pretty": "Ubuntu 24.04.1 LTS"},
+                    trivy_metadata={"OS": {"Family": "ubuntu", "Name": "24.04"}},
+                    trivy_vulns=[{
+                        "VulnerabilityID": "CVE-2026-6001",
+                        "PkgName": "curl",
+                        "InstalledVersion": "8.5.0-1",
+                        "Severity": "MEDIUM",
+                    }],
+                )
+                report_gen.cmd_report(rep_d, exc_path, today_str="2026-12-24", ubuntu_db=db_p)
+                with open(os.path.join(rep_d, "report.html"), encoding="utf-8") as f:
+                    html_txt = f.read()
+                probe = """
+console.log(JSON.stringify({
+  head: _els['canonicalMetaHead'].textContent,
+  banner: _els['canonicalBanner'].innerHTML,
+}));
+"""
+                return _run_report_js_probe(tmp, html_txt, probe)
+
+            # Fresh DB (2026-12-23, age 1 day)
+            res_ok = _gen_and_probe("ok", os.path.join(tmp, "ok.sqlite"), "2026-12-23")
+            self.assertIn("Canonical 官方資料：2026-12-23", res_ok["head"])
+            self.assertEqual(res_ok["banner"], "")
+
+            # Stale DB (2026-12-10, age 14 days > 7)
+            res_stale = _gen_and_probe("stale", os.path.join(tmp, "stale.sqlite"), "2026-12-10")
+            self.assertIn("Canonical 官方資料：2026-12-10", res_stale["head"])
+            self.assertIn("已過期", res_stale["banner"])
+            self.assertIn("2026-12-10", res_stale["banner"])
+
+            # Missing DB
+            res_miss = _gen_and_probe("missing", os.path.join(tmp, "missing.sqlite"), "")
+            self.assertIn("缺少索引", res_miss["head"])
+            self.assertIn("缺少 Canonical 官方漏洞索引", res_miss["banner"])
+
+    def test_mid_query_sqlite_database_error_downgrades_all_ubuntu_deb_and_zeros_not_affected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-7001.json": {
+                        "id": "UBUNTU-CVE-2026-7001",
+                        "upstream": ["CVE-2026-7001"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:20.04:LTS", "name": "curl"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "7.68.0-1ubuntu2.20"}]}],
+                            "ecosystem_specific": {"availability": "No subscription required"},
+                        }],
+                    },
+                    "osv/cve/2026/UBUNTU-CVE-2026-7002.json": {
+                        "id": "UBUNTU-CVE-2026-7002",
+                        "upstream": ["CVE-2026-7002"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "git"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:2.25.1-1ubuntu3.14+esm1"}]}],
+                            "ecosystem_specific": {"availability": "Available with Ubuntu Pro"},
+                        }],
+                    },
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rep_dir = os.path.join(tmp, "20261224-110003")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            rootfs = os.path.join(tmp, "collected", "u20")
+            os.makedirs(os.path.join(rootfs, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=ubuntu\nVERSION_ID="20.04"\n')
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: curl\nStatus: install ok installed\nVersion: 7.68.0-1ubuntu2.25\n\n"
+                    "Package: git\nStatus: install ok installed\nVersion: 1:2.25.1-1ubuntu3.13\n"
+                )
+
+            _write_host(
+                rep_dir,
+                "u20",
+                src=rootfs,
+                runtime={"os_pretty": "Ubuntu 20.04.6 LTS", "kernel_running": "5.4.0-1133-kvm"},
+                trivy_vulns=[
+                    {
+                        "VulnerabilityID": "CVE-2026-7001",
+                        "PkgName": "curl",
+                        "InstalledVersion": "7.68.0-1ubuntu2.25",
+                        "Severity": "HIGH",
+                    },
+                    {
+                        "VulnerabilityID": "CVE-2026-7002",
+                        "PkgName": "git",
+                        "InstalledVersion": "1:2.25.1-1ubuntu3.13",
+                        "Severity": "HIGH",
+                    },
+                ],
+                grype_matches=[
+                    {
+                        "vulnerability": {"id": "CVE-2026-7099", "severity": "Medium", "fix": {"state": "fixed", "versions": ["5.2.0"]}},
+                        "artifact": {"name": "django", "version": "4.2.0", "type": "python", "purl": "pkg:pypi/django@4.2.0"},
+                    }
+                ],
+            )
+
+            orig_lookup = ubuntu_status.UbuntuStatusDB.lookup
+            call_counter = {"n": 0}
+
+            def flaky_lookup(self_db, release, source, cve):
+                call_counter["n"] += 1
+                if call_counter["n"] == 1:
+                    # 1st lookup succeeds (returns curl not_affected or git pro)
+                    return orig_lookup(self_db, release, source, cve)
+                raise sqlite3.DatabaseError("database disk image is malformed")
+
+            with mock.patch.object(ubuntu_status.UbuntuStatusDB, "lookup", flaky_lookup):
+                report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                html_text = f.read()
+            data = _extract_embedded_data(html_text)
+
+            self.assertEqual(summary["db_metadata"]["ubuntu"]["status"], "corrupted")
+            self.assertIn("malformed", summary["db_metadata"]["ubuntu"]["error"])
+            self.assertEqual(summary["kpis"]["not_affected"], 0)
+
+            deb_rows = [r for r in data["rows"] if r["eco_group"] == "deb"]
+            self.assertEqual(len(deb_rows), 2)
+            for r in deb_rows:
+                self.assertEqual(r["fix_status"], "unknown")
+                self.assertEqual(r["fix_source"], "ubuntu_db_corrupted")
+                self.assertFalse(r["fixed"])
+                self.assertEqual(r["fixed_version"], "")
+
+            # Non-deb language package still follows engine
+            py_rows = [r for r in data["rows"] if r["eco_group"] == "pypi"]
+            self.assertEqual(len(py_rows), 1)
+            self.assertEqual(py_rows[0]["fix_status"], "available")
+            self.assertEqual(py_rows[0]["fix_source"], "engine")
+
+            # Verify HTML banner renders corruption alert
+            res_js = _run_report_js_probe(
+                tmp,
+                html_text,
+                'console.log(JSON.stringify({ head: _els["canonicalMetaHead"].textContent, banner: _els["canonicalBanner"].innerHTML }));',
+            )
+            self.assertIn("索引損壞", res_js["head"])
+            self.assertIn("Canonical 官方漏洞索引損壞", res_js["banner"])
+            self.assertIn("malformed", res_js["banner"])
+
+    def test_ubuntu_releases_json_matches_official_release_cycle_month_end(self):
+        rel_path = os.path.join(PACK_DIR, "data", "ubuntu_releases.json")
+        with open(rel_path, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(doc["source_url"], "https://ubuntu.com/about/release-cycle")
+        self.assertIn("官方僅公布月份", doc.get("note", ""))
+
+        expected = {
+            "14.04": ("2014-04-30", "2019-04-30", "2024-05-31", "2029-05-31"),
+            "16.04": ("2016-04-30", "2021-04-30", "2026-05-31", "2031-05-31"),
+            "18.04": ("2018-04-30", "2023-05-31", "2028-05-31", "2033-05-31"),
+            "20.04": ("2020-04-30", "2025-05-31", "2030-05-31", "2035-05-31"),
+            "22.04": ("2022-04-30", "2027-05-31", "2032-05-31", "2037-05-31"),
+            "24.04": ("2024-04-30", "2029-05-31", "2034-05-31", "2039-05-31"),
+            "26.04": ("2026-04-30", "2031-05-31", "2036-05-31", "2041-05-31"),
+            "26.10": ("2026-10-31", "2027-07-31", None, None),
+        }
+        rels = doc["releases"]
+        for ver, (rel_d, std_d, esm_d, leg_d) in expected.items():
+            self.assertEqual(rels[ver]["release_date"], rel_d, msg=ver)
+            self.assertEqual(rels[ver]["standard_eol"], std_d, msg=ver)
+            self.assertEqual(rels[ver]["esm_eol"], esm_d, msg=ver)
+            self.assertEqual(rels[ver]["legacy_eol"], leg_d, msg=ver)
+
+    def test_reports_index_list_reports_four_fix_counts_and_web_index_html(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reports_root = os.path.join(tmp, "reports")
+            new_rep = os.path.join(reports_root, "20261224-120002")
+            old_rep = os.path.join(reports_root, "20261220-120001")
+            os.makedirs(new_rep, exist_ok=True)
+            os.makedirs(old_rep, exist_ok=True)
+
+            with open(os.path.join(new_rep, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 2,
+                    "generated_at": "2026-12-24 12:00:02 CST (+0800)",
+                    "targets": ["u24"],
+                    "kpis": {
+                        "active_findings": 10,
+                        "high_fixable": 3,
+                        "fixable_total": 5,
+                        "fix_available": 2,
+                        "fix_pro": 3,
+                        "fix_none": 4,
+                        "fix_unknown": 1,
+                    },
+                }, f)
+            with open(os.path.join(old_rep, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 1,
+                    "generated_at": "2026-12-20 12:00:01 CST (+0800)",
+                    "targets": ["legacy-host"],
+                    "kpis": {
+                        "active_findings": 8,
+                        "high_fixable": 1,
+                        "fixable_total": 2,
+                    },
+                }, f)
+
+            report_gen.update_reports_index(reports_root)
+            with open(os.path.join(reports_root, "index.json"), encoding="utf-8") as f:
+                idx = json.load(f)
+            by_dir = {e["dir"]: e for e in idx}
+            self.assertEqual(by_dir["20261224-120002"]["fix_available"], 2)
+            self.assertEqual(by_dir["20261224-120002"]["fix_pro"], 3)
+            self.assertEqual(by_dir["20261224-120002"]["fix_none"], 4)
+            self.assertEqual(by_dir["20261224-120002"]["fix_unknown"], 1)
+            self.assertNotIn("fix_available", by_dir["20261220-120001"])
+
+            ctx = web_console.ConsoleContext(root_dir=Path(tmp), bind="127.0.0.1", port=18473, token="")
+            listed = {e["dir"]: e for e in ctx.list_reports()}
+            self.assertEqual(listed["20261224-120002"]["fix_available"], 2)
+            self.assertEqual(listed["20261224-120002"]["fix_pro"], 3)
+            self.assertEqual(listed["20261224-120002"]["fix_none"], 4)
+            self.assertEqual(listed["20261224-120002"]["fix_unknown"], 1)
+            self.assertNotIn("fix_available", listed["20261220-120001"])
+
+            with open(os.path.join(PACK_DIR, "web", "index.html"), encoding="utf-8") as f:
+                console_html = f.read()
+            self.assertNotIn("多數暫無官方修補", console_html)
+            self.assertIn("一般更新可修", console_html)
+            self.assertIn("需 Ubuntu Pro", console_html)
+            self.assertIn("目前沒有修補", console_html)
+            self.assertIn("未確認", console_html)
+
+    def test_6a_index_present_but_no_record_returns_unknown_not_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-8001.json": {
+                        "id": "UBUNTU-CVE-2026-8001",
+                        "upstream": ["CVE-2026-8001"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "curl"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.5.0-2"}]}],
+                        }],
+                    }
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            with ubuntu_status.UbuntuStatusDB(db_path=db_path) as db:
+                res = report_gen.resolve_fix_status(
+                    {
+                        "id": "CVE-2026-9999",
+                        "eco_group": "deb",
+                        "source_package": "openssl",
+                        "packages": [{"name": "openssl", "version": "3.0.13-0ubuntu3", "source_version": "3.0.13-0ubuntu3", "is_meta": False}],
+                        "engine_fix_details": {"grype": {"state": "wont-fix", "fixed_version": ""}},
+                    },
+                    is_ubuntu_target=True,
+                    ubuntu_release="24.04",
+                    ubuntu_db=db,
+                )
+            self.assertEqual(res["fix_status"], "unknown")
+            self.assertEqual(res["fix_source"], "canonical_osv")
+            self.assertFalse(res["fixed"])
+
+    def test_6b_standard_installed_but_pro_has_higher_fix_returns_pro_not_not_affected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-8002.json": {
+                        "id": "UBUNTU-CVE-2026-8002",
+                        "upstream": ["CVE-2026-8002"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [
+                            {
+                                "package": {"ecosystem": "Ubuntu:20.04:LTS", "name": "openssl"},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1.1f-1ubuntu2.20"}]}],
+                                "ecosystem_specific": {"availability": "No subscription required"},
+                            },
+                            {
+                                "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "openssl"},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1.1f-1ubuntu2.22+esm1"}]}],
+                                "ecosystem_specific": {"availability": "Available with Ubuntu Pro"},
+                            },
+                        ],
+                    }
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            with ubuntu_status.UbuntuStatusDB(db_path=db_path) as db:
+                res = report_gen.resolve_fix_status(
+                    {
+                        "id": "CVE-2026-8002",
+                        "eco_group": "deb",
+                        "source_package": "openssl",
+                        "packages": [{"name": "openssl", "version": "1.1.1f-1ubuntu2.21", "source_version": "1.1.1f-1ubuntu2.21", "is_meta": False}],
+                        "engine_fix_details": {},
+                    },
+                    is_ubuntu_target=True,
+                    ubuntu_release="20.04",
+                    ubuntu_db=db,
+                )
+            self.assertEqual(res["fix_status"], "pro")
+            self.assertTrue(res["fixed"])
+            self.assertEqual(res["fixed_version"], "1.1.1f-1ubuntu2.22+esm1")
+
+    def test_6c_source_version_differs_from_binary_version_uses_source_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-8003.json": {
+                        "id": "UBUNTU-CVE-2026-8003",
+                        "upstream": ["CVE-2026-8003"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "foo"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2-4"}]}],
+                            "ecosystem_specific": {"availability": "No subscription required"},
+                        }],
+                    },
+                    "osv/cve/2026/UBUNTU-CVE-2026-8004.json": {
+                        "id": "UBUNTU-CVE-2026-8004",
+                        "upstream": ["CVE-2026-8004"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "bar"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2-2"}]}],
+                            "ecosystem_specific": {"availability": "No subscription required"},
+                        }],
+                    },
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rep_dir = os.path.join(tmp, "20261224-110006")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            rootfs = os.path.join(tmp, "collected", "u24")
+            os.makedirs(os.path.join(rootfs, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=ubuntu\nVERSION_ID="24.04"\n')
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    # Case A: binary has epoch 2:0.9-1 (> 1.2-4!), but Source version is 1.2-3 (< 1.2-4) -> must be available!
+                    "Package: foo-bin\n"
+                    "Status: install ok installed\n"
+                    "Version: 2:0.9-1\n"
+                    "Source: foo (1.2-3)\n\n"
+                    # Case B: binary version is 0.9-1 (< 1.2-2!), but Source version is 1.2-3 (>= 1.2-2) -> must be not_affected!
+                    "Package: bar-bin\n"
+                    "Status: install ok installed\n"
+                    "Version: 0.9-1\n"
+                    "Source: bar (1.2-3)\n"
+                )
+
+            _write_host(
+                rep_dir,
+                "u24",
+                src=rootfs,
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS"},
+                trivy_vulns=[
+                    {"VulnerabilityID": "CVE-2026-8003", "PkgName": "foo-bin", "InstalledVersion": "2:0.9-1", "Severity": "HIGH"},
+                    {"VulnerabilityID": "CVE-2026-8004", "PkgName": "bar-bin", "InstalledVersion": "0.9-1", "Severity": "HIGH"},
+                ],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            by_cve = {r["id"]: r for r in data["rows"]}
+
+            self.assertEqual(by_cve["CVE-2026-8003"]["source_version"], "1.2-3")
+            self.assertEqual(by_cve["CVE-2026-8003"]["fix_status"], "available")
+            self.assertTrue(by_cve["CVE-2026-8003"]["fixed"])
+
+            self.assertEqual(by_cve["CVE-2026-8004"]["source_version"], "1.2-3")
+            self.assertEqual(by_cve["CVE-2026-8004"]["fix_status"], "not_affected")
+            self.assertFalse(by_cve["CVE-2026-8004"]["fixed"])
+
+    def test_6d_dpkg_ver_cmp_vs_ver_cmp_differences(self):
+        # 1. Explicit cases where dpkg_ver_cmp and ver_cmp disagree (~ / -rc / epoch 1: / v-prefix)
+        self.assertEqual(report_gen.ver_cmp("1.0-rc1", "1.0"), -1)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1.0-rc1", "1.0"), 1)
+
+        self.assertEqual(report_gen.ver_cmp("1.0-rc1", "1.0~rc1"), 0)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1.0-rc1", "1.0~rc1"), 1)
+
+        self.assertEqual(report_gen.ver_cmp("1:1.0-rc1", "1:1.0"), -1)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1:1.0-rc1", "1:1.0"), 1)
+
+        self.assertEqual(report_gen.ver_cmp("1:1.0-beta1", "1:1.0~beta1"), 0)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1:1.0-beta1", "1:1.0~beta1"), 1)
+
+        self.assertEqual(report_gen.ver_cmp("v1.0-1", "1.0-1"), 0)
+        self.assertEqual(report_gen.dpkg_ver_cmp("v1.0-1", "1.0-1"), 1)
+
+        # 2. Tilde (~) and epoch (1:) strict Debian Policy §5.6.12 ordering
+        self.assertEqual(report_gen.dpkg_ver_cmp("1.0~", "1.0"), -1)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1:1.0~ubuntu1", "1:1.0"), -1)
+        self.assertEqual(report_gen.dpkg_ver_cmp("1:0.9-1", "2.0-1"), 1)
+
+        # 3. Dotted meta kernel version trap (5.4.0.1133.129 vs 5.4.0-1139.148)
+        self.assertEqual(report_gen.dpkg_ver_cmp("5.4.0.1133.129", "5.4.0-1139.148"), 1)
+        self.assertEqual(report_gen.ver_cmp("5.4.0.1133.129", "5.4.0-1139.148"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

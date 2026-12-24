@@ -428,12 +428,14 @@ class UbuntuStatusDB:
         self._conn = None
         self._meta = {}
         self.available = False
+        self.corrupted = False
         self.error = ""
         self._open()
 
     def _open(self):
         if not os.path.isfile(self.db_path) or os.path.getsize(self.db_path) <= 0:
             self.error = "missing"
+            self.corrupted = False
             return
         try:
             uri = f"file:{urllib.parse.quote(self.db_path, safe='/')}?mode=ro"
@@ -448,10 +450,12 @@ class UbuntuStatusDB:
             if cnt <= 0:
                 conn.close()
                 self.error = "empty"
+                self.corrupted = True
                 return
             self._conn = conn
             self._meta = meta
             self.available = True
+            self.corrupted = False
             self.error = ""
         except Exception as exc:
             if self._conn is not None:
@@ -461,6 +465,7 @@ class UbuntuStatusDB:
                     pass
                 self._conn = None
             self.available = False
+            self.corrupted = True
             self.error = str(exc)
 
     def is_available(self) -> bool:
@@ -490,19 +495,25 @@ class UbuntuStatusDB:
             f"SELECT cve, ecosystem, source, fixed, availability, ubuntu_priority, modified "
             f"FROM osv_records WHERE cve = ? AND source = ? AND ecosystem IN ({placeholders});"
         )
-        cur = self._conn.execute(sql, (cid, src, *ecos))
-        out = []
-        for r in cur:
-            out.append({
-                "cve": r["cve"],
-                "ecosystem": r["ecosystem"],
-                "source": r["source"],
-                "fixed": r["fixed"],
-                "availability": r["availability"],
-                "ubuntu_priority": r["ubuntu_priority"],
-                "modified": r["modified"],
-            })
-        return out
+        try:
+            cur = self._conn.execute(sql, (cid, src, *ecos))
+            out = []
+            for r in cur:
+                out.append({
+                    "cve": r["cve"],
+                    "ecosystem": r["ecosystem"],
+                    "source": r["source"],
+                    "fixed": r["fixed"],
+                    "availability": r["availability"],
+                    "ubuntu_priority": r["ubuntu_priority"],
+                    "modified": r["modified"],
+                })
+            return out
+        except sqlite3.DatabaseError as exc:
+            self.corrupted = True
+            self.available = False
+            self.error = str(exc)
+            raise
 
     def close(self):
         if self._conn is not None:
@@ -557,7 +568,11 @@ def _main(argv=None) -> int:
             if not db.is_available():
                 print(json.dumps({"ok": False, "error": db.error or "unavailable", "records": []}, ensure_ascii=False))
                 return 1
-            recs = db.lookup(args.release, args.source, args.cve)
+            try:
+                recs = db.lookup(args.release, args.source, args.cve)
+            except sqlite3.DatabaseError as exc:
+                print(json.dumps({"ok": False, "error": str(exc), "records": []}, ensure_ascii=False))
+                return 1
             print(json.dumps({
                 "ok": True,
                 "release": args.release,

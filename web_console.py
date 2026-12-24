@@ -705,7 +705,7 @@ class ConsoleContext:
                     if not isinstance(doc, dict):
                         continue
                     kpis = doc.get("kpis") or {}
-                    entries.append({
+                    entry = {
                         "dir": dname,
                         "generated_at": doc.get("generated_at") or "",
                         "scan_mode": doc.get("scan_mode") or "online",
@@ -717,7 +717,13 @@ class ConsoleContext:
                         "fixable_total": kpis.get("fixable_total", 0),
                         "fix_pro": kpis.get("fix_pro", 0),
                         "report_url": f"{dname}/report.html",
-                    })
+                    }
+                    if "fix_available" in kpis:
+                        entry["fix_available"] = kpis.get("fix_available", 0)
+                        entry["fix_pro"] = kpis.get("fix_pro", 0)
+                        entry["fix_none"] = kpis.get("fix_none", 0)
+                        entry["fix_unknown"] = kpis.get("fix_unknown", 0)
+                    entries.append(entry)
 
             # Enrich with summary KPIs (e.g. fixable_total) while keeping newest-first order
             enriched = []
@@ -730,12 +736,26 @@ class ConsoleContext:
                 if not sum_path.is_file() and not rep_html.is_file():
                     continue
                 copy_item = dict(item)
-                if ("fixable_total" not in copy_item or "fix_pro" not in copy_item or "schema_version" not in copy_item) and sum_path.is_file():
+                needs_enrich = (
+                    "fixable_total" not in copy_item
+                    or "fix_pro" not in copy_item
+                    or "fix_available" not in copy_item
+                    or "fix_none" not in copy_item
+                    or "fix_unknown" not in copy_item
+                    or "schema_version" not in copy_item
+                )
+                if needs_enrich and sum_path.is_file():
                     doc = report_gen.load_json_safe(str(sum_path))
                     if isinstance(doc, dict):
                         kpis = doc.get("kpis") or {}
                         copy_item["fixable_total"] = kpis.get("fixable_total", 0)
                         copy_item["fix_pro"] = kpis.get("fix_pro", 0)
+                        if "fix_available" in kpis:
+                            copy_item["fix_available"] = kpis.get("fix_available", 0)
+                        if "fix_none" in kpis:
+                            copy_item["fix_none"] = kpis.get("fix_none", 0)
+                        if "fix_unknown" in kpis:
+                            copy_item["fix_unknown"] = kpis.get("fix_unknown", 0)
                         copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
                         copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
                         copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
