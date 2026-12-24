@@ -145,8 +145,14 @@ def build_offline_notice(scan_mode: str, guard, today_str: str = "", raw_dir: st
     return lines
 
 
+KILLED_REASONS = ("killed_137", "exit_137")  # exit_137 是舊報告的寫法
+KILLED_TEXT = "被系統中斷，可能是記憶體不足"
+
+
 def engine_reason_text(reason: str) -> str:
-    """OSV 離線資料庫相關代碼轉成白話；其他代碼原樣回傳。"""
+    """OSV 離線資料庫與被系統中斷的代碼轉成白話；其他代碼原樣回傳。"""
+    if reason in KILLED_REASONS:
+        return KILLED_TEXT
     if reason.startswith("offline_db_missing:"):
         return "缺少 OSV 離線資料庫：" + reason.split(":", 1)[1].replace(",", "、")
     if reason == "offline_db_unknown":
@@ -2558,7 +2564,7 @@ def evaluate_host_lamp(
                 st = str((eng_statuses.get(e) or {}).get("status") or "no_record")
                 st_lbl = ENGINE_STATUS_LABELS.get(st, st)
                 reason = str((eng_statuses.get(e) or {}).get("reason") or "")
-                if reason.startswith("offline_db"):
+                if reason.startswith("offline_db") or reason in KILLED_REASONS:
                     st_lbl += f"，{engine_reason_text(reason)}"
                 eng_parts.append(f"{e_name} {st_lbl}")
             incomplete_reasons.append("、".join(eng_parts))
@@ -4555,6 +4561,8 @@ const ENG_STATUS_TEXT = {
   no_record: '無執行紀錄',
 };
 
+const engReasonText = r => (r === 'killed_137' || r === 'exit_137') ? '被系統中斷，可能是記憶體不足' : r;
+
 function fmtEngAggregateLabel(stCounts) {
   const counts = stCounts || {};
   const okN = counts.ok || 0;
@@ -4665,7 +4673,7 @@ function renderHosts() {
       const st = engObj.status || 'ok';
       if (st === 'ok') return `總計 ${engObj.total}（可修 ${engObj.fixable}／無修 ${engObj.unfixable}）`;
       const txt = ENG_STATUS_TEXT[st] || st;
-      return `<strong>${esc(txt)}</strong>${engObj.reason ? `（${esc(engObj.reason)}）` : ''}`;
+      return `<strong>${esc(txt)}</strong>${engObj.reason ? `（${esc(engReasonText(engObj.reason))}）` : ''}`;
     };
     const addrStr = t.host_addr ? (t.host_port ? `${t.host_addr}:${t.host_port}` : t.host_addr) : '';
     const hasMeta = Boolean(t.owner || addrStr || t.host_notes);
@@ -4703,7 +4711,7 @@ function renderHosts() {
         <div class="kv"><b>已記錄套件數</b>${t.pkg_count}</div>
         <div class="kv"><b>已載入模組數</b>${t.module_count}</div>
         <div class="kv"><b>Trivy</b>${fmtDetail(hT)}</div>
-        <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(hS.reason)}）` : ''}`}</div>
+        <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(engReasonText(hS.reason))}）` : ''}`}</div>
         <div class="kv"><b>Grype</b>${fmtDetail(hG)}</div>
         <div class="kv"><b>OSV-Scanner</b>${fmtDetail(hO)}</div>
         ${t.kev_checked === false ? '<div class="kv"><b>已知遭利用檢查</b><span class="pill warn">未檢查是否已知遭利用</span></div>' : ''}
@@ -4746,7 +4754,7 @@ function fmtHostEngCell(stObj, countVal) {
   }
   const pillCls = st === 'not_selected' ? 'exc' : (st === 'failed' ? 'crit' : 'incomplete');
   const txt = ENG_STATUS_TEXT[st] || st;
-  const rsn = stObj && stObj.reason ? ` <span class="small">(${esc(stObj.reason)})</span>` : '';
+  const rsn = stObj && stObj.reason ? ` <span class="small">(${esc(engReasonText(stObj.reason))})</span>` : '';
   return `<span class="pill ${pillCls}">${esc(txt)}</span>${rsn}`;
 }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import glob
 import hashlib
 import http.server
 import io
@@ -28,7 +29,7 @@ import report_gen  # noqa: E402
 PACK_FILES = ("scanpack.sh", "report_gen.py", "ubuntu_status.py", "collector.py", "offline_guard.py", "osv_db.py", "pro_probe.py")
 
 FAKE_TOOL = r'''#!/usr/bin/env python3
-import json, os, signal, sys, time, urllib.request
+import json, os, signal, sys, time, urllib.request, zipfile
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 if args[:1] == ["--version"]:
     print("Version: 0.0.0")
@@ -38,7 +39,27 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"tool": tool, "args": args,
                         "env": {k: v for k, v in os.environ.items() if any(x in k for x in keys)}}) + "\n")
 mode = os.environ.get("FAKE_MODE", "")
+if tool == "osv-scanner":  # 記下實際看到的資料庫
+    root = os.environ["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"]
+    seen = {"root": root, "dbs": {}}
+    base = os.path.join(root, "osv-scalibr")
+    for eco in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        path = os.path.join(base, eco, "all.zip")
+        info = seen["dbs"][eco] = {"link": os.path.islink(path), "records": None}
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                info["records"] = {n: z.read(n).decode("utf-8", "replace") for n in z.namelist()}
+    json.dump(seen, open(os.environ["FAKE_LOG"] + ".db", "w"))
+    if mode == "osv-killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    if mode == "osv-sleep":
+        open(os.environ["FAKE_LOG"] + ".sleeping", "w").close()
+        time.sleep(3)
+    if mode == "osv-fail":
+        sys.exit(127)
 if tool == "trivy":
+    if mode == "killed":
+        os.kill(os.getpid(), signal.SIGKILL)
     if mode == "connect":
         try:
             urllib.request.urlopen("https://example.invalid:443/secret-path?token=abc", timeout=10)
@@ -480,6 +501,163 @@ class TestA8Refuse(PackCase):
                 self.assertIn("離線模式", proc.stdout + proc.stderr)
                 self.assertNotIn("[下載]", proc.stdout)
                 self.assertNotIn("[安裝]", proc.stdout)
+
+
+def advisory(*names: str) -> str:
+    return json.dumps({"id": "X", "summary": "保留", "affected": [
+        {"package": {"ecosystem": "Ubuntu:24.04:LTS", "name": n}, "versions": ["1"]} for n in names]})
+
+
+class TestSlimNames(unittest.TestCase):
+    def test_every_source_of_names(self) -> None:
+        sbom = {"components": [
+            {"name": "comp-name", "purl": "pkg:deb/ubuntu/libstdc%2B%2B6@1?arch=amd64&upstream=gcc-12%4012.3",
+             "properties": [{"name": "syft:metadata:source", "value": "meta-src"},
+                            {"name": "syft:location:0:path", "value": "/not/a/name"}],
+             "components": [{"name": "nested", "purl": "pkg:rpm/rocky/sub@1?upstream=two%2Cthree%401"}]},
+            {"purl": "pkg:rpm/rocky/bash-doc@5?upstream=bash-sh-5.1.8-6.el9.src.rpm"}]}
+        names = osv_db.package_names(sbom)
+        for want in ("comp-name", "libstdc++6", "gcc-12", "meta-src", "nested", "sub", "two", "three",
+                     "bash-doc", "bash-sh"):
+            self.assertIn(want, names)
+        self.assertNotIn("/not/a/name", names)
+
+
+class TestSlim(PackCase):
+    BROKEN = '{"id": "B", "affected": [{"package": {"name": "bash"'
+    ODD = '{"id": "O", "affected": {"package": {"name": "bash"}}}'
+    ESCAPED = '{"id": "E", "affected": [{"package": {"name": "ba\\u0073h"}}]}'
+
+    def write_db(self, eco: str, records: dict) -> str:
+        path = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), eco)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with zipfile.ZipFile(path, "w") as z:
+            for name, body in records.items():
+                z.writestr(name, body)
+        return path
+
+    def setup_dbs(self) -> None:
+        self.write_db("Ubuntu", {
+            "kernel.json": advisory("linux", "linux-aws", "bash", "linux-azure", "bash"),
+            "other.json": advisory("firefox"), "broken.json": self.BROKEN,
+            "odd.json": self.ODD, "escaped.json": self.ESCAPED})
+        self.write_db("PyPI", {"p.json": "{}"})
+        self.write_db("Debian", {"d.json": advisory("bash")})
+
+    def seen(self) -> dict:
+        with open(self.log + ".db") as f:
+            return json.load(f)
+
+    def assert_no_temp(self) -> None:
+        self.assertEqual(glob.glob(os.path.join(self.pack, "cache", ".osv-slim.*")), [])
+
+    def test_scanner_sees_slim_db_and_temp_is_removed(self) -> None:
+        self.setup_dbs()
+        original = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), "Ubuntu")
+        with open(original, "rb") as f:
+            before = f.read()
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        seen = self.seen()
+        self.assertTrue(seen["root"].startswith(os.path.join(self.pack, "cache", ".osv-slim.")), seen["root"])
+        ubuntu = seen["dbs"]["Ubuntu"]
+        self.assertFalse(ubuntu["link"])
+        records = ubuntu["records"]
+        self.assertEqual(sorted(records), ["broken.json", "escaped.json", "kernel.json", "odd.json"])
+        self.assertEqual((records["broken.json"], records["odd.json"]), (self.BROKEN, self.ODD))
+        doc = json.loads(records["kernel.json"])
+        self.assertEqual([a["package"]["name"] for a in doc["affected"]], ["bash", "bash"])
+        self.assertEqual((doc["id"], doc["summary"]), ("X", "保留"))
+        self.assertEqual(json.loads(records["escaped.json"])["affected"][0]["package"]["name"], "bash")
+        self.assertTrue(seen["dbs"]["PyPI"]["link"])
+        self.assertTrue(seen["dbs"]["Debian"]["link"])  # SBOM 不需要的不精簡
+        with open(original, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assert_no_temp()
+        self.assertNotIn("[WARN]", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.report_dir(), "raw", "host1-osv-slim.err.log")))
+
+    def test_image_target_uses_slim_db(self) -> None:
+        self.setup_dbs()
+        tar = shutil.make_archive(os.path.join(self.tmp, "img"), "tar", self.batch)
+        proc = self.run_sh("auto", "scan", "image", tar, "trivy,grype,osv", "--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(self.seen()["dbs"]["Ubuntu"]["link"])
+        self.assert_no_temp()
+
+    def test_bad_zip_falls_back_to_full_db(self) -> None:
+        self.add_dbs("Ubuntu", "PyPI")
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.seen()["root"], os.path.join(self.pack, "cache", "osv"))
+        self.assertIn("[WARN] host1/osv 無法精簡離線資料庫，改用完整資料庫", proc.stderr)
+        self.assertIn("BadZipFile", self.load("raw", "host1-osv-slim.err.log"))
+        self.assertEqual(self.load("raw", "host1-engines.json")["osv"]["status"], "ok")
+        self.assert_no_temp()
+
+    def test_engine_failure_removes_temp(self) -> None:
+        self.setup_dbs()
+        proc = self.scan("--offline", FAKE_MODE="osv-fail")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(".osv-slim.", self.seen()["root"])
+        self.assert_no_temp()
+
+    def test_term_removes_temp(self) -> None:
+        self.setup_dbs()
+        for whole_group in (True, False):
+            with self.subTest(whole_group=whole_group):
+                marker = self.log + ".sleeping"
+                if os.path.exists(marker):
+                    os.unlink(marker)
+                proc = subprocess.Popen(
+                    ["bash", os.path.join(self.pack, "scanpack.sh"), "auto", "scan", "collected",
+                     self.batch, "osv", "--offline"],
+                    env={**self.env, "FAKE_MODE": "osv-sleep"}, start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(200):
+                    if os.path.exists(marker):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(os.path.exists(marker))
+                if whole_group:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+                self.assertEqual(proc.wait(timeout=20), 143)
+                self.assert_no_temp()
+                time.sleep(1)
+
+    def test_online_does_not_slim(self) -> None:
+        self.setup_dbs()
+        proc = self.scan()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.seen()["root"], os.path.join(self.pack, "cache", "osv"))
+        self.assertNotIn("--offline", self.calls()["osv-scanner"]["args"])
+        self.assertFalse(os.path.exists(os.path.join(self.report_dir(), "raw", "host1-osv-slim.err.log")))
+        self.assert_no_temp()
+
+
+class TestKilled137(PackCase):
+    TEXT = "被系統中斷，可能是記憶體不足"
+
+    def test_reason_warning_and_report(self) -> None:
+        self.add_dbs("Ubuntu", "PyPI")
+        for mode, engine in (("osv-killed", "osv"), ("killed", "trivy")):
+            with self.subTest(engine=engine):
+                proc = self.scan("--offline", FAKE_MODE=mode)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                rec = self.load("raw", "host1-engines.json")[engine]
+                self.assertEqual((rec["status"], rec["exit_code"], rec["reason"]), ("failed", 137, "killed_137"))
+                self.assertIn("被系統強制結束，最可能是記憶體不足；可用 sudo dmesg 確認", proc.stderr)
+                html = self.load("report.html")
+                self.assertRegex(html, r'"label": "[^"]*' + self.TEXT)
+                self.assertIn("engReasonText(engObj.reason)", html)
+                time.sleep(1)
+
+    def test_old_reports_show_the_same_text(self) -> None:
+        for reason in ("exit_137", "killed_137"):
+            self.assertEqual(report_gen.engine_reason_text(reason), self.TEXT)
+        self.assertEqual(report_gen.engine_reason_text("exit_3"), "exit_3")
 
 
 if __name__ == "__main__":

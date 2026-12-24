@@ -4,6 +4,8 @@
 用法：
   osv_db.py missing <sbom.cdx.json>   印出缺少的資料庫（逗號分隔）；SBOM 無法讀取時結束碼 1
   osv_db.py download                  下載全部資料庫（約 1.4 GB）
+  osv_db.py slim <sbom.cdx.json> <outdir>
+                                      在 outdir 建出只含這台主機套件的資料庫（省記憶體）
 資料庫位置：$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/<ecosystem>/all.zip
 """
 from __future__ import annotations
@@ -12,6 +14,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -31,6 +34,10 @@ PURL_ECOSYSTEMS = (
     ("cargo", "crates.io"), ("gem", "RubyGems"), ("composer", "Packagist"), ("nuget", "NuGet"),
 )
 ECOSYSTEMS = tuple(eco for _, eco in PURL_ECOSYSTEMS)
+# 只精簡作業系統類：單筆通報列出大量版本與套件，整筆載入會耗盡記憶體
+OS_ECOSYSTEMS = ("Ubuntu", "Debian", "Rocky Linux", "Red Hat", "AlmaLinux", "Alpine")
+SOURCE_PROPERTIES = ("syft:metadata:source", "syft:metadata:sourceRpm", "syft:metadata:originPackage")
+NAME_VALUE_RE = re.compile(rb'"name"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def cache_dir() -> str:
@@ -112,6 +119,106 @@ def download_all() -> int:
     return 0
 
 
+def package_names(sbom: dict) -> set:
+    """這台主機可能被比對到的套件名稱；寧多勿少，比對用原字串。"""
+    names = set()
+
+    def add(value) -> None:
+        value = str(value or "")
+        if not value:
+            return
+        names.add(value)
+        if value.endswith(".src.rpm"):  # name-version-release.src.rpm
+            names.add(value.rsplit("-", 2)[0])
+
+    pending = list(sbom.get("components") or [])
+    while pending:
+        comp = pending.pop()
+        if not isinstance(comp, dict):
+            continue
+        pending.extend(comp.get("components") or [])
+        add(comp.get("name"))
+        for prop in comp.get("properties") or []:
+            if isinstance(prop, dict) and prop.get("name") in SOURCE_PROPERTIES:
+                add(prop.get("value"))
+        purl = str(comp.get("purl") or "").split("#", 1)[0]
+        path, _, query = purl.partition("?")
+        add(unquote(path.rsplit("/", 1)[-1].split("@", 1)[0]))
+        for pair in query.split("&"):
+            key, _, value = pair.partition("=")
+            if key == "upstream":
+                for part in unquote(value).split(","):
+                    add(part.split("@", 1)[0])
+    return names
+
+
+def clearly_unrelated(raw: bytes, wanted: set) -> bool:
+    """不解析 JSON 的快速判斷；只要有一點不確定就回 False，交給完整解析。"""
+    body = raw.strip()
+    if not (body.startswith(b"{") and body.endswith(b"}")):
+        return False
+    found = NAME_VALUE_RE.findall(body)
+    return bool(found) and not any(n in wanted or b"\\" in n for n in found)
+
+
+def slim_record(raw: bytes, names: set):
+    """回傳要寫入的內容；None＝整筆與這台主機無關。看不懂的一律原樣保留。"""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        affected = doc["affected"]
+        if not isinstance(affected, list):
+            return raw
+        kept = []
+        for item in affected:
+            if not isinstance(item, dict):
+                return raw
+            if "package" not in item:  # 沒有套件名稱就不可能比對到
+                continue
+            name = item["package"]["name"]
+            if not isinstance(name, str):
+                return raw
+            if name in names:
+                kept.append(item)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return raw
+    if not kept:
+        return None
+    doc["affected"] = kept
+    return json.dumps(doc, separators=(",", ":")).encode("ascii")
+
+
+def slim_zip(src: str, dest: str, names: set) -> None:
+    wanted = {n.encode("utf-8", "surrogatepass") for n in names}
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
+        for info in zin.infolist():
+            raw = zin.read(info)  # 一次只放一筆；CRC 不符會拋例外
+            if clearly_unrelated(raw, wanted):
+                continue
+            out = slim_record(raw, names)
+            if out is not None:
+                zout.writestr(info.filename, out)
+
+
+def slim(sbom_path: str, outdir: str, root: str = "") -> None:
+    """作業系統類且 SBOM 需要的精簡；其他已有的資料庫用符號連結指向原檔。"""
+    root = root or cache_dir()
+    with open(sbom_path, encoding="utf-8", errors="replace") as f:
+        sbom = json.load(f)
+    need = required_ecosystems(sbom)
+    names = package_names(sbom)
+    base = os.path.join(root, "osv-scalibr")
+    for eco in sorted(set(os.listdir(base)) | set(need)):
+        src = db_path(root, eco)
+        if eco not in need and not os.path.isfile(src):
+            continue
+        dest = db_path(outdir, eco)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if eco in need and eco in OS_ECOSYSTEMS:
+            slim_zip(src, dest, names)
+        else:
+            os.symlink(os.path.abspath(src), dest)
+
+
 def main(argv: list) -> int:
     if argv[:1] == ["download"]:
         return download_all()
@@ -123,6 +230,9 @@ def main(argv: list) -> int:
             return 1
         have = status()
         print(",".join(eco for eco in need if not have[eco]["present"]))
+        return 0
+    if len(argv) == 3 and argv[0] == "slim":
+        slim(argv[1], argv[2])  # 任何錯誤都讓結束碼非 0，呼叫端改用完整資料庫
         return 0
     print(__doc__, file=sys.stderr)
     return 2

@@ -14,6 +14,11 @@ cleanup_temps() {
   done
 }
 trap cleanup_temps EXIT INT TERM
+OSV_SLIM_DIR=""
+osv_slim_cleanup() {
+  [ -z "$OSV_SLIM_DIR" ] || rm -rf "$OSV_SLIM_DIR" 2>/dev/null || true
+  OSV_SLIM_DIR=""
+}
 PACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${SCANPACK_BIN_DIR:-${PACK_DIR}/bin}"
 CACHE_DIR="${SCANPACK_CACHE_DIR:-${PACK_DIR}/cache}"
@@ -95,7 +100,7 @@ offline_guard_start() {
   python3 "${PACK_DIR}/offline_guard.py" "${raw_dir}/offline_guard.json" "$port_file" \
     </dev/null >/dev/null 2>"${raw_dir}/offline_guard.err.log" &
   GUARD_PID=$!
-  trap 'offline_guard_stop; [ "$BASH_SUBSHELL" -ne 0 ] || cleanup_temps' EXIT
+  trap 'offline_guard_stop; osv_slim_cleanup; [ "$BASH_SUBSHELL" -ne 0 ] || cleanup_temps' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   while [ "$i" -lt 100 ] && [ ! -s "$port_file" ] && kill -0 "$GUARD_PID" 2>/dev/null; do
@@ -906,6 +911,7 @@ run_engine_cmd() {
     else
       status="failed"
       reason="exit_${rc}"
+      [ "$rc" -ne 137 ] || reason="killed_137"
     fi
   else
     if [ "$rc" -eq 0 ]; then
@@ -917,12 +923,15 @@ run_engine_cmd() {
     else
       status="failed"
       reason="exit_${rc}"
+      [ "$rc" -ne 137 ] || reason="killed_137"
     fi
   fi
   LAST_ENGINE_STATUS="$status"
   record_engine_status "$raw_dir" "$target_name" "$eng" "$status" "$rc" "$reason"
   if [ "$status" = "failed" ]; then
-    _log_scan_warn "[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}${reason:+，${reason}}，詳見 raw/${target_name}-${eng}.err.log）"
+    local hint=""
+    [ "$rc" -ne 137 ] || hint="：被系統強制結束，最可能是記憶體不足；可用 sudo dmesg 確認"
+    _log_scan_warn "[WARN] ${target_name}/${eng} 執行失敗（exit ${rc}${reason:+，${reason}}，詳見 raw/${target_name}-${eng}.err.log）${hint}"
   fi
   return 0
 }
@@ -948,8 +957,20 @@ run_osv_engine() {
       return 0
     fi
     set -- "$@" --offline
+    # OSV-Scanner 會把命中的整筆通報載入記憶體；先建只含這台主機套件的資料庫
+    local slim_log="${raw_dir}/${name}-osv-slim.err.log"
+    if OSV_SLIM_DIR="$(mktemp -d "${CACHE_DIR}/.osv-slim.XXXXXX" 2>"$slim_log")" \
+      && _TEMP_PATHS+=("$OSV_SLIM_DIR") \
+      && python3 "${PACK_DIR}/osv_db.py" slim "${raw_dir}/${name}.cdx.json" "$OSV_SLIM_DIR" >"$slim_log" 2>&1; then
+      rm -f "$slim_log"
+      set -- env "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=${OSV_SLIM_DIR}" "$@"
+    else
+      osv_slim_cleanup
+      _log_scan_warn "[WARN] ${name}/osv 無法精簡離線資料庫，改用完整資料庫（較耗記憶體，詳見 raw/${name}-osv-slim.err.log）"
+    fi
   fi
   run_engine_cmd "$name" osv "$raw_dir" "$@"
+  osv_slim_cleanup
 }
 
 scan_rootfs_target() {

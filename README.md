@@ -102,7 +102,7 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 - 各工具都設為離線（Trivy、Syft、Grype、OSV-Scanner 各自的離線設定）。
 - 掃描期間另外啟動只聽 `127.0.0.1` 的攔截程式（`offline_guard.py`），拒絕並記錄經由代理設定的 HTTP／HTTPS 連線（只記主機、埠、時間），結果寫在 `raw/offline_guard.json` 並顯示在報告上方。攔截程式啟動失敗時掃描會中止。
 - 這不是網路層的封鎖：不理會代理設定的連線攔不到。需要更嚴格的保證時，請另以防火牆或實體隔離處理。
-- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。
+- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。掃描前會先依主機套件清單做一份暫時的精簡資料庫（比對結果不變、記憶體用量大幅減少），掃完即刪。
 - 離線模式下 `auto update` 與 `self-update`（含 `--check`）會拒絕執行。SSH 採集屬內部連線，不受影響。
 - 要離線掃描含 Java（JAR）的內容時，先在可連網時下載 Trivy 的 Java 資料庫，否則 Trivy 可能失敗並顯示「掃描不完整」：`TRIVY_CACHE_DIR="$PWD/cache/trivy" ./bin/trivy image --download-java-db-only`。
 
