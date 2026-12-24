@@ -705,6 +705,7 @@ class ConsoleContext:
                     if not isinstance(doc, dict):
                         continue
                     kpis = doc.get("kpis") or {}
+                    kev_total_val = kpis["kev_total"] if ("kev_total" in kpis and kpis["kev_total"] is not None) else None
                     entry = {
                         "dir": dname,
                         "generated_at": doc.get("generated_at") or "",
@@ -715,10 +716,16 @@ class ConsoleContext:
                         "active_count": kpis.get("active_findings", 0),
                         "high_fixable": kpis.get("high_fixable", 0),
                         "fixable_total": kpis.get("fixable_total", 0),
-                        "kev_total": kpis.get("kev_total", 0),
+                        "kev_total": kev_total_val,
                         "fix_pro": kpis.get("fix_pro", 0),
                         "report_url": f"{dname}/report.html",
                     }
+                    if "kev_unchecked_targets" in kpis and kpis["kev_unchecked_targets"] is not None:
+                        entry["kev_unchecked_targets"] = kpis["kev_unchecked_targets"]
+                    if "total_targets" in kpis and kpis["total_targets"] is not None:
+                        entry["total_targets"] = kpis["total_targets"]
+                    elif "target_count" in kpis and kpis["target_count"] is not None:
+                        entry["total_targets"] = kpis["target_count"]
                     if "fix_available" in kpis:
                         entry["fix_available"] = kpis.get("fix_available", 0)
                         entry["fix_pro"] = kpis.get("fix_pro", 0)
@@ -726,7 +733,8 @@ class ConsoleContext:
                         entry["fix_unknown"] = kpis.get("fix_unknown", 0)
                     entries.append(entry)
 
-            # Enrich with summary KPIs (e.g. fixable_total) while keeping newest-first order
+            # Enrich & normalize with summary KPIs while keeping newest-first order
+            idx_dirty = False
             enriched = []
             for item in entries:
                 if not isinstance(item, dict) or not item.get("dir"):
@@ -746,26 +754,52 @@ class ConsoleContext:
                     or "fix_unknown" not in copy_item
                     or "schema_version" not in copy_item
                 )
-                if needs_enrich and sum_path.is_file():
+                needs_kev_sync = (
+                    copy_item.get("kev_total") in (0, None)
+                    or "kev_unchecked_targets" not in copy_item
+                    or "total_targets" not in copy_item
+                )
+                if (needs_enrich or needs_kev_sync) and sum_path.is_file():
                     doc = report_gen.load_json_safe(str(sum_path))
                     if isinstance(doc, dict):
                         kpis = doc.get("kpis") or {}
-                        copy_item["fixable_total"] = kpis.get("fixable_total", 0)
-                        copy_item["kev_total"] = kpis.get("kev_total", 0)
-                        copy_item["fix_pro"] = kpis.get("fix_pro", 0)
-                        if "fix_available" in kpis:
-                            copy_item["fix_available"] = kpis.get("fix_available", 0)
-                        if "fix_none" in kpis:
-                            copy_item["fix_none"] = kpis.get("fix_none", 0)
-                        if "fix_unknown" in kpis:
-                            copy_item["fix_unknown"] = kpis.get("fix_unknown", 0)
-                        copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
-                        copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
-                        copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
-                        copy_item["schema_version"] = doc.get("schema_version") or 1
+                        expected_kev = kpis["kev_total"] if ("kev_total" in kpis and kpis["kev_total"] is not None) else None
+                        if copy_item.get("kev_total") != expected_kev:
+                            copy_item["kev_total"] = expected_kev
+                            if idx_file.is_file() and item.get("kev_total") == 0 and expected_kev is None:
+                                item["kev_total"] = None
+                                idx_dirty = True
+                        if "kev_unchecked_targets" in kpis and kpis["kev_unchecked_targets"] is not None:
+                            copy_item["kev_unchecked_targets"] = kpis["kev_unchecked_targets"]
+                        if "total_targets" in kpis and kpis["total_targets"] is not None:
+                            copy_item["total_targets"] = kpis["total_targets"]
+                        elif "target_count" in kpis and kpis["target_count"] is not None:
+                            copy_item["total_targets"] = kpis["target_count"]
+                        if needs_enrich:
+                            copy_item["fixable_total"] = kpis.get("fixable_total", 0)
+                            copy_item["fix_pro"] = kpis.get("fix_pro", 0)
+                            if "fix_available" in kpis:
+                                copy_item["fix_available"] = kpis.get("fix_available", 0)
+                            if "fix_none" in kpis:
+                                copy_item["fix_none"] = kpis.get("fix_none", 0)
+                            if "fix_unknown" in kpis:
+                                copy_item["fix_unknown"] = kpis.get("fix_unknown", 0)
+                            copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
+                            copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
+                            copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
+                            copy_item["schema_version"] = doc.get("schema_version") or 1
                 copy_item.setdefault("report_url", f"{dname}/report.html")
                 copy_item["has_report_html"] = rep_html.is_file()
                 enriched.append(copy_item)
+
+            if idx_dirty and idx_file.is_file():
+                try:
+                    report_gen._atomic_write(
+                        str(idx_file),
+                        lambda f: json.dump(entries, f, ensure_ascii=False, indent=2),
+                    )
+                except OSError:
+                    pass
 
             enriched.sort(key=lambda e: (str(e.get("generated_at") or ""), str(e.get("dir") or "")), reverse=True)
             return enriched

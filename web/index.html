@@ -2313,6 +2313,23 @@
     }
 
     // Reports
+    function formatKevSummaryText(rep) {
+      if (!rep) return '';
+      if (rep.kev_total === null || rep.kev_total === undefined) {
+        return '已知遭利用：未確認（舊版報告）';
+      }
+      const kevTotal = Number(rep.kev_total || 0);
+      const totalTargets = Number(rep.total_targets ?? rep.target_count ?? (Array.isArray(rep.hosts) ? rep.hosts.length : 0));
+      const kevUnchecked = Number(rep.kev_unchecked_targets ?? 0);
+      if (kevUnchecked > 0) {
+        if (totalTargets > 0 && kevUnchecked >= totalTargets) {
+          return '已知遭利用：未確認（未執行 Grype）';
+        }
+        return `已知遭利用：${kevTotal.toLocaleString()} 筆（另有 ${kevUnchecked} 台未檢查）`;
+      }
+      return `已知遭利用：${kevTotal.toLocaleString()} 筆`;
+    }
+
     async function loadReports() {
       const res = await api('/api/reports');
       state.reports = res.reports || [];
@@ -2323,11 +2340,11 @@
       if (latest) {
         const activeTotal = Number(latest.active_count ?? 0);
         const highFixable = Number(latest.high_fixable ?? 0);
-        const kevTotal = latest.kev_total !== undefined ? Number(latest.kev_total || 0) : null;
+        const kevText = formatKevSummaryText(latest);
         const fixableTotal = latest.fixable_total !== undefined ? Number(latest.fixable_total) : highFixable;
         document.getElementById('kpiHighFixableVal').textContent = String(highFixable);
         document.getElementById('kpiHighFixableNote').textContent =
-          (kevTotal !== null ? `已知遭利用 ${kevTotal.toLocaleString()} 筆 · ` : '')
+          (kevText ? `${kevText} · ` : '')
           + `最新報告最優先項目 · 來自 ${Array.isArray(latest.hosts) ? latest.hosts.length : 0} 個目標`;
         document.getElementById('kpiFixableVal').textContent = String(fixableTotal);
         if (latest.fix_available !== undefined && latest.fix_available !== null) {
@@ -2368,6 +2385,7 @@
         const url = `/reports/${encodedDir}/report.html`;
         const csvUrl = `/reports/${encodedDir}/findings.csv`;
         const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '—';
+        const kevSummary = formatKevSummaryText(r);
         const modeBadge = r.scan_mode === 'offline'
           ? '<span class="p-badge p-badge--warning">Offline</span>'
           : '<span class="p-badge p-badge--info">Online</span>';
@@ -2377,7 +2395,7 @@
         return `<tr>
           <td title="${esc(genAt || dir)}"><strong class="mono">${esc(dir)}</strong>${genCompact ? `<div class="small text-muted">${esc(genCompact)}</div>` : ''}</td>
           <td>${modeBadge}</td>
-          <td class="small">${esc(hostsStr)}</td>
+          <td class="small"><div>${esc(hostsStr)}</div>${kevSummary ? `<div class="small text-muted">${esc(kevSummary)}</div>` : ''}</td>
           <td class="mono">${r.active_count ?? 0}</td>
           <td class="mono">${r.high_fixable ?? 0}</td>
           <td>

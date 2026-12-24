@@ -644,5 +644,514 @@ console.log(JSON.stringify({ kpis: kpis.slice(0, 4), kevCount, actionHtml: _els[
             self.assertNotIn("三工具共識 3/3", guide_html)
 
 
+class TestBatch4Repairs5Items(unittest.TestCase):
+    """Tests for the 5 Batch-4 repairs: pro-only crit lamp, round-robin non-KEV, KEV merge, Grype KPI, legacy index, rec counts, and 1200px table."""
+
+    def test_a_pro_only_high_vuln_sets_host_lamp_crit(self):
+        # Unit level: only fix_status="pro" HIGH/CRITICAL (no KEV, no available)
+        lamp = report_gen.evaluate_host_lamp(
+            [{"severity": "HIGH", "fix_status": "pro", "kev": False, "epss": 0.01}],
+            grype_ran=True,
+        )
+        self.assertEqual(lamp["level"], "crit")
+        self.assertEqual(lamp["label"], "先處理")
+
+        # End-to-end cmd_report: Ubuntu host with ONLY pro-fixable HIGH CVE -> crit
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-7101.json": {
+                        "id": "UBUNTU-CVE-2026-7101",
+                        "upstream": ["CVE-2026-7101"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "openssl"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.1.1f-1ubuntu2.24"}]}],
+                            "ecosystem_specific": {"availability": "Available with Ubuntu Pro"},
+                        }],
+                    }
+                },
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rep_dir = os.path.join(tmp, "reports", "20261224-160001")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            rootfs = os.path.join(tmp, "collected", "u20-pro")
+            os.makedirs(os.path.join(rootfs, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=ubuntu\nVERSION_ID="20.04"\n')
+            with open(os.path.join(rootfs, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write("Package: openssl\nStatus: install ok installed\nVersion: 1.1.1f-1ubuntu2.20\n")
+
+            _write_host(
+                rep_dir,
+                "u20-pro",
+                src=rootfs,
+                runtime={"os_pretty": "Ubuntu 20.04.6 LTS", "kernel_running": "5.4.0-100-generic"},
+                trivy_vulns=[{
+                    "VulnerabilityID": "CVE-2026-7101",
+                    "PkgName": "openssl",
+                    "InstalledVersion": "1.1.1f-1ubuntu2.20",
+                    "FixedVersion": "",
+                    "Severity": "HIGH",
+                }],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            card = data["target_cards"][0]
+            self.assertEqual(card["level"], "crit")
+            self.assertEqual(card["label"], "先處理")
+
+    def test_b_non_kev_recommendations_round_robin_across_hosts(self):
+        rows = []
+        # host-a has 3 CRITICAL items, host-b has 2 HIGH items, host-c has 2 MEDIUM items (all non-KEV)
+        for idx, pkg in enumerate(["a1", "a2", "a3"]):
+            rows.append({
+                "target": "host-a", "id": f"CVE-2026-800{idx}", "eco_group": "deb",
+                "source_package": pkg, "package": pkg, "version": "1.0",
+                "fix_status": "available", "fixed": True, "fixed_version": "1.1",
+                "kev": False, "excepted": False, "severity": "CRITICAL", "epss": 0.02, "risk": 5.0, "engine_count": 1,
+            })
+        for idx, pkg in enumerate(["b1", "b2"]):
+            rows.append({
+                "target": "host-b", "id": f"CVE-2026-810{idx}", "eco_group": "deb",
+                "source_package": pkg, "package": pkg, "version": "1.0",
+                "fix_status": "available", "fixed": True, "fixed_version": "1.1",
+                "kev": False, "excepted": False, "severity": "HIGH", "epss": 0.02, "risk": 4.0, "engine_count": 1,
+            })
+        for idx, pkg in enumerate(["c1", "c2"]):
+            rows.append({
+                "target": "host-c", "id": f"CVE-2026-820{idx}", "eco_group": "deb",
+                "source_package": pkg, "package": pkg, "version": "1.0",
+                "fix_status": "available", "fixed": True, "fixed_version": "1.1",
+                "kev": False, "excepted": False, "severity": "MEDIUM", "epss": 0.02, "risk": 3.0, "engine_count": 1,
+            })
+
+        recs, total = report_gen.build_recommendations_with_total(rows, limit=12)
+        self.assertEqual(total, 7)
+        self.assertEqual(
+            [(r["target"], r["package"]) for r in recs],
+            [
+                ("host-a", "a1"),
+                ("host-b", "b1"),
+                ("host-c", "c1"),
+                ("host-a", "a2"),
+                ("host-b", "b2"),
+                ("host-c", "c2"),
+                ("host-a", "a3"),
+            ],
+        )
+
+    def test_c_kev_flag_preserved_across_multi_package_and_multi_engine_merge(self):
+        # 1. Multi-engine merge (Trivy without kev + Grype with kev + OSV without kev, in both orders)
+        for engine_order in (
+            [("trivy", False), ("grype", True), ("osv", False)],
+            [("grype", True), ("trivy", False), ("osv", False)],
+        ):
+            findings = {}
+            for eng, has_kev in engine_order:
+                report_gen._merge_finding(
+                    findings,
+                    target="h1",
+                    cid="CVE-2026-9001",
+                    pkg="libssl3",
+                    ver="3.0.2-0ubuntu1",
+                    fixed_ver="3.0.2-0ubuntu2",
+                    is_fixed=True,
+                    sev="HIGH",
+                    eco="ubuntu",
+                    engine=eng,
+                    title="ssl bug",
+                    kev=has_kev,
+                )
+            self.assertEqual(len(findings), 1)
+            rec = next(iter(findings.values()))
+            self.assertTrue(rec["kev"], msg=f"KEV lost for order {engine_order}")
+
+        # 2. Multi-package source aggregation: libfoo (no kev) + libfoo-dev (kev=True) -> merged group has kev=True
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "reports", "20261224-160002")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+            rootfs = os.path.join(tmp, "collected", "h-multi")
+            os.makedirs(os.path.join(rootfs, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=rocky\nVERSION_ID="9.4"\n')
+            _write_host(
+                rep_dir,
+                "h-multi",
+                src=rootfs,
+                runtime={"os_pretty": "Rocky Linux 9.4"},
+                trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                trivy_results=[{
+                    "Target": "os",
+                    "Type": "redhat",
+                    "Vulnerabilities": [{
+                        "VulnerabilityID": "CVE-2026-9002",
+                        "PkgName": "foo-libs",
+                        "SrcName": "foo",
+                        "InstalledVersion": "1.0-1",
+                        "FixedVersion": "1.0-2",
+                        "Severity": "HIGH",
+                    }],
+                }],
+                grype_matches=[{
+                    "vulnerability": {
+                        "id": "CVE-2026-9002",
+                        "severity": "High",
+                        "fix": {"state": "fixed", "versions": ["1.0-2"]},
+                        "knownExploited": [{"cve": "CVE-2026-9002"}],
+                    },
+                    "artifact": {
+                        "name": "foo-devel",
+                        "version": "1.0-1",
+                        "type": "rpm",
+                        "purl": "pkg:rpm/rocky/foo-devel@1.0-1?upstream=foo-1.0-1.src.rpm",
+                    },
+                }],
+            )
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+            self.assertEqual(summary["kpis"]["kev_total"], 1)
+            km = summary["key_meta"]["h-multi|CVE-2026-9002|rpm|foo"]
+            self.assertTrue(km["kev"])
+            self.assertEqual(len(data["rows"]), 1)
+            self.assertTrue(data["rows"][0]["kev"])
+            self.assertEqual(sorted(data["rows"][0]["affected_packages"]), ["foo-devel", "foo-libs"])
+
+    def test_d1_overview_kev_kpi_all_unchecked_and_partial_unchecked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            # Case A: ALL hosts did NOT run Grype (2 hosts, both not_selected)
+            rep_all = os.path.join(tmp, "reports", "20261224-161001")
+            for hname in ("h1", "h2"):
+                _write_host(
+                    rep_all,
+                    hname,
+                    runtime={"os_pretty": "Rocky Linux 9.4"},
+                    trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                    engines_status={
+                        "trivy": {"status": "ok", "exit_code": 0, "reason": ""},
+                        "syft": {"status": "ok", "exit_code": 0, "reason": ""},
+                        "grype": {"status": "not_selected", "exit_code": None, "reason": "not_selected"},
+                        "osv": {"status": "ok", "exit_code": 0, "reason": ""},
+                    },
+                    trivy_results=[{
+                        "Target": "os",
+                        "Type": "redhat",
+                        "Vulnerabilities": [{
+                            "VulnerabilityID": "CVE-2026-9101",
+                            "PkgName": "curl",
+                            "InstalledVersion": "7.76.1-1",
+                            "FixedVersion": "7.76.1-2",
+                            "Severity": "MEDIUM",
+                        }],
+                    }],
+                )
+            report_gen.cmd_report(rep_all, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_all, "summary.json"), encoding="utf-8") as f:
+                sum_all = json.load(f)
+            self.assertEqual(sum_all["kpis"]["total_targets"], 2)
+            self.assertEqual(sum_all["kpis"]["grype_checked_targets"], 0)
+            self.assertEqual(sum_all["kpis"]["kev_unchecked_targets"], 2)
+
+            with open(os.path.join(rep_all, "report.html"), encoding="utf-8") as f:
+                html_all = f.read()
+            res_all = _run_report_js_probe(
+                tmp,
+                html_all,
+                "console.log(JSON.stringify({ kpiHtml: _els['kpiBox'].innerHTML }));",
+            )
+            first_card = re.search(r'<div class="kpi ([^"]*)">(.*?)</div>\s*<div class="kpi', res_all["kpiHtml"])
+            self.assertIsNotNone(first_card)
+            self.assertEqual(first_card.group(1).strip(), "warn")
+            self.assertNotIn("ok", first_card.group(1))
+            self.assertIn('<div class="val">未確認</div>', first_card.group(2))
+            self.assertNotIn('<div class="val">0</div>', first_card.group(2))
+            self.assertIn("未執行 Grype", first_card.group(2))
+
+            # Case B: PARTIAL hosts ran Grype (1 ok with 0 KEV, 2 not_selected) -> val=0, class=warn (NOT ok!), sub="另有 2 台未檢查"
+            rep_part = os.path.join(tmp, "reports", "20261224-161002")
+            _write_host(
+                rep_part,
+                "h-ok",
+                runtime={"os_pretty": "Rocky Linux 9.4"},
+                trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                grype_matches=[],
+            )
+            for hname in ("h-no1", "h-no2"):
+                _write_host(
+                    rep_part,
+                    hname,
+                    runtime={"os_pretty": "Rocky Linux 9.4"},
+                    trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                    engines_status={
+                        "trivy": {"status": "ok", "exit_code": 0, "reason": ""},
+                        "syft": {"status": "ok", "exit_code": 0, "reason": ""},
+                        "grype": {"status": "failed", "exit_code": 1, "reason": "db_missing"},
+                        "osv": {"status": "ok", "exit_code": 0, "reason": ""},
+                    },
+                )
+            report_gen.cmd_report(rep_part, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_part, "summary.json"), encoding="utf-8") as f:
+                sum_part = json.load(f)
+            self.assertEqual(sum_part["kpis"]["total_targets"], 3)
+            self.assertEqual(sum_part["kpis"]["grype_checked_targets"], 1)
+            self.assertEqual(sum_part["kpis"]["kev_unchecked_targets"], 2)
+
+            with open(os.path.join(rep_part, "report.html"), encoding="utf-8") as f:
+                html_part = f.read()
+            res_part = _run_report_js_probe(
+                tmp,
+                html_part,
+                "console.log(JSON.stringify({ kpiHtml: _els['kpiBox'].innerHTML }));",
+            )
+            first_part = re.search(r'<div class="kpi ([^"]*)">(.*?)</div>\s*<div class="kpi', res_part["kpiHtml"])
+            self.assertIsNotNone(first_part)
+            self.assertEqual(first_part.group(1).strip(), "warn")
+            self.assertIn('<div class="val">0</div>', first_part.group(2))
+            self.assertIn("另有 2 台未檢查", first_part.group(2))
+
+    def test_d2_legacy_kev_null_autofix_index_json_and_web_index_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reports_root = os.path.join(tmp, "reports")
+            legacy_dir = os.path.join(reports_root, "20261210-100001")
+            all_un_dir = os.path.join(reports_root, "20261224-100002")
+            part_un_dir = os.path.join(reports_root, "20261224-100003")
+            os.makedirs(legacy_dir, exist_ok=True)
+            os.makedirs(all_un_dir, exist_ok=True)
+            os.makedirs(part_un_dir, exist_ok=True)
+
+            # Legacy summary.json without kev_total
+            with open(os.path.join(legacy_dir, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 1,
+                    "generated_at": "2026-12-10 10:00:01 CST (+0800)",
+                    "targets": ["legacy-host"],
+                    "kpis": {"active_findings": 5, "high_fixable": 1, "fixable_total": 2},
+                }, f)
+
+            # New report: all targets unchecked
+            with open(os.path.join(all_un_dir, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 2,
+                    "generated_at": "2026-12-24 10:00:02 CST (+0800)",
+                    "targets": ["h1", "h2"],
+                    "kpis": {
+                        "active_findings": 4,
+                        "high_fixable": 1,
+                        "fixable_total": 2,
+                        "kev_total": 0,
+                        "total_targets": 2,
+                        "grype_checked_targets": 0,
+                        "kev_unchecked_targets": 2,
+                    },
+                }, f)
+
+            # New report: partial unchecked (2 KEV, 1 of 3 unchecked)
+            with open(os.path.join(part_un_dir, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({
+                    "schema_version": 2,
+                    "generated_at": "2026-12-24 10:00:03 CST (+0800)",
+                    "targets": ["h1", "h2", "h3"],
+                    "kpis": {
+                        "active_findings": 9,
+                        "high_fixable": 3,
+                        "fixable_total": 5,
+                        "kev_total": 2,
+                        "total_targets": 3,
+                        "grype_checked_targets": 2,
+                        "kev_unchecked_targets": 1,
+                    },
+                }, f)
+
+            # Pre-write stale index.json where legacy report was erroneously recorded with kev_total: 0
+            idx_path = os.path.join(reports_root, "index.json")
+            with open(idx_path, "w", encoding="utf-8") as f:
+                json.dump([
+                    {
+                        "dir": "20261224-100003",
+                        "generated_at": "2026-12-24 10:00:03 CST (+0800)",
+                        "hosts": ["h1", "h2", "h3"],
+                        "active_count": 9,
+                        "high_fixable": 3,
+                        "fixable_total": 5,
+                        "kev_total": 2,
+                        "fix_pro": 0,
+                        "schema_version": 2,
+                    },
+                    {
+                        "dir": "20261210-100001",
+                        "generated_at": "2026-12-10 10:00:01 CST (+0800)",
+                        "hosts": ["legacy-host"],
+                        "active_count": 5,
+                        "high_fixable": 1,
+                        "fixable_total": 2,
+                        "kev_total": 0,
+                        "fix_pro": 0,
+                        "schema_version": 1,
+                    },
+                ], f)
+
+            # list_reports() must auto-fix stale kev_total=0 -> None and bring kev_unchecked_targets & total_targets
+            ctx = web_console.ConsoleContext(root_dir=Path(tmp), bind="127.0.0.1", port=18473, token="")
+            listed = {e["dir"]: e for e in ctx.list_reports()}
+            self.assertIsNone(listed["20261210-100001"]["kev_total"])
+            self.assertEqual(listed["20261224-100003"]["kev_total"], 2)
+            self.assertEqual(listed["20261224-100003"]["kev_unchecked_targets"], 1)
+            self.assertEqual(listed["20261224-100003"]["total_targets"], 3)
+
+            # Also verify update_reports_index() sets legacy kev_total to None and carries unchecked/total fields
+            report_gen.update_reports_index(reports_root)
+            with open(idx_path, encoding="utf-8") as f:
+                idx_after = {e["dir"]: e for e in json.load(f)}
+            self.assertIsNone(idx_after["20261210-100001"]["kev_total"])
+            self.assertEqual(idx_after["20261224-100002"]["kev_total"], 0)
+            self.assertEqual(idx_after["20261224-100002"]["kev_unchecked_targets"], 2)
+            self.assertEqual(idx_after["20261224-100002"]["total_targets"], 2)
+            self.assertEqual(idx_after["20261224-100003"]["kev_total"], 2)
+            self.assertEqual(idx_after["20261224-100003"]["kev_unchecked_targets"], 1)
+            self.assertEqual(idx_after["20261224-100003"]["total_targets"], 3)
+
+            # Verify read-only reports_root does not crash list_reports() when auto-fixing stale kev_total=0
+            with open(idx_path, "w", encoding="utf-8") as f:
+                json.dump([
+                    {
+                        "dir": "20261210-100001",
+                        "generated_at": "2026-12-10 10:00:01 CST (+0800)",
+                        "hosts": ["legacy-host"],
+                        "active_count": 5,
+                        "high_fixable": 1,
+                        "fixable_total": 2,
+                        "kev_total": 0,
+                        "fix_pro": 0,
+                        "schema_version": 1,
+                    },
+                ], f)
+            os.chmod(reports_root, 0o555)
+            try:
+                listed_ro = {e["dir"]: e for e in ctx.list_reports()}
+                self.assertIsNone(listed_ro["20261210-100001"]["kev_total"])
+            finally:
+                os.chmod(reports_root, 0o755)
+
+            # Verify fallback when index.json is deleted
+            os.remove(idx_path)
+            listed_fallback = {e["dir"]: e for e in ctx.list_reports()}
+            self.assertIsNone(listed_fallback["20261210-100001"]["kev_total"])
+            self.assertEqual(listed_fallback["20261224-100002"]["kev_unchecked_targets"], 2)
+            self.assertEqual(listed_fallback["20261224-100003"]["kev_unchecked_targets"], 1)
+
+            # Verify web/index.html JS rendering of all 3 KEV report labels
+            node_bin = shutil.which("node")
+            if node_bin:
+                with open(os.path.join(PACK_DIR, "web", "index.html"), encoding="utf-8") as f:
+                    idx_html = f.read()
+                m = re.search(r"(function formatKevSummaryText\(rep\).*?^\s{4}\})", idx_html, re.DOTALL | re.MULTILINE)
+                self.assertIsNotNone(m)
+                probe_js = f"""
+{m.group(1)}
+console.log(JSON.stringify({{
+  legacy: formatKevSummaryText({json.dumps(idx_after["20261210-100001"])}),
+  allUnchecked: formatKevSummaryText({json.dumps(idx_after["20261224-100002"])}),
+  partialUnchecked: formatKevSummaryText({json.dumps(idx_after["20261224-100003"])}),
+}}));
+"""
+                jp = os.path.join(tmp, "probe_web_idx.js")
+                with open(jp, "w", encoding="utf-8") as f:
+                    f.write(probe_js)
+                out = json.loads(subprocess.run([node_bin, jp], capture_output=True, text=True, check=True).stdout)
+                self.assertEqual(out["legacy"], "已知遭利用：未確認（舊版報告）")
+                self.assertEqual(out["allUnchecked"], "已知遭利用：未確認（未執行 Grype）")
+                self.assertEqual(out["partialUnchecked"], "已知遭利用：2 筆（另有 1 台未檢查）")
+
+    def test_d3_recommendations_total_and_shown_label_and_1200px_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            # Truncated case: 15 distinct fixable packages -> shown=12, total=15
+            rep_trunc = os.path.join(tmp, "reports", "20261224-162001")
+            vulns_15 = [
+                {
+                    "VulnerabilityID": f"CVE-2026-95{i:02d}",
+                    "PkgName": f"pkg-long-name-example-{i:02d}",
+                    "InstalledVersion": "1.0.0-1",
+                    "FixedVersion": "1.0.0-2",
+                    "Severity": "HIGH",
+                }
+                for i in range(15)
+            ]
+            _write_host(
+                rep_trunc,
+                "very-long-hostname-prod-01",
+                runtime={"os_pretty": "Rocky Linux 9.4"},
+                trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                trivy_results=[{"Target": "os", "Type": "redhat", "Vulnerabilities": vulns_15}],
+            )
+            report_gen.cmd_report(rep_trunc, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_trunc, "summary.json"), encoding="utf-8") as f:
+                sum_trunc = json.load(f)
+            self.assertEqual(sum_trunc["kpis"]["recommendations_total"], 15)
+            self.assertEqual(sum_trunc["kpis"]["recommendations_shown"], 12)
+
+            with open(os.path.join(rep_trunc, "report.html"), encoding="utf-8") as f:
+                html_trunc = f.read()
+            res_trunc = _run_report_js_probe(
+                tmp,
+                html_trunc,
+                "renderTable(); console.log(JSON.stringify({ summary: _els['actionSummary'].textContent, tbody: _els['tbody'].innerHTML }));",
+            )
+            self.assertEqual(res_trunc["summary"], "顯示 12／共 15 組可處理項目，其餘請看 CSV")
+
+            # Verify 1200px layout protections: .table-wrap + .findings-table + no td.nowrap clipping
+            self.assertIn('<div class="table-wrap">', html_trunc)
+            self.assertIn('<table class="findings-table">', html_trunc)
+            self.assertIn("overflow-wrap:anywhere; word-break:break-word;", html_trunc)
+            self.assertNotIn('<td class="nowrap">', res_trunc["tbody"])
+            self.assertNotIn('<td class="mono nowrap">', res_trunc["tbody"])
+
+            # Non-truncated case: 3 distinct fixable packages -> shown=3, total=3
+            rep_small = os.path.join(tmp, "reports", "20261224-162002")
+            _write_host(
+                rep_small,
+                "h-small",
+                runtime={"os_pretty": "Rocky Linux 9.4"},
+                trivy_metadata={"OS": {"Family": "rocky", "Name": "9.4"}},
+                trivy_results=[{"Target": "os", "Type": "redhat", "Vulnerabilities": vulns_15[:3]}],
+            )
+            report_gen.cmd_report(rep_small, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_small, "summary.json"), encoding="utf-8") as f:
+                sum_small = json.load(f)
+            self.assertEqual(sum_small["kpis"]["recommendations_total"], 3)
+            self.assertEqual(sum_small["kpis"]["recommendations_shown"], 3)
+
+            with open(os.path.join(rep_small, "report.html"), encoding="utf-8") as f:
+                html_small = f.read()
+            res_small = _run_report_js_probe(
+                tmp,
+                html_small,
+                "console.log(JSON.stringify({ summary: _els['actionSummary'].textContent }));",
+            )
+            self.assertEqual(res_small["summary"], "顯示 3／共 3 組可處理項目")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2503,9 +2503,10 @@ def evaluate_host_lamp(
     }
 
 
-def build_recommendations(active_rows: list, limit: int = 12) -> list:
+def build_recommendations_with_total(active_rows: list, limit: int = 12) -> tuple:
     """Build P0-2 / P1-1 prioritized recommendations grouped by (target, eco_group, source_package).
 
+    Returns (combined_recommendations, total_actionable_groups).
     - Uses unified finding_sort_key() for priority.
     - Step 2 version aggregation: takes max of Step 1 fixed versions within each group.
     - Lists ALL KEV groups first, followed by non-KEV groups in round-robin across targets.
@@ -2617,6 +2618,12 @@ def build_recommendations(active_rows: list, limit: int = 12) -> list:
     combined = kev_groups + rr_non_kev[:max(0, eff_limit - len(kev_groups))]
     for g in combined:
         g.pop("_sort_key", None)
+    return combined, len(group_items)
+
+
+def build_recommendations(active_rows: list, limit: int = 12) -> list:
+    """Build P0-2 / P1-1 prioritized recommendations grouped by (target, eco_group, source_package)."""
+    combined, _ = build_recommendations_with_total(active_rows, limit=limit)
     return combined
 
 
@@ -3136,6 +3143,7 @@ def update_reports_index(reports_root: str):
         if not isinstance(doc, dict):
             continue
         kpis = doc.get("kpis") or {}
+        kev_total_val = kpis["kev_total"] if ("kev_total" in kpis and kpis["kev_total"] is not None) else None
         entry = {
             "dir": dname,
             "generated_at": doc.get("generated_at") or "",
@@ -3146,10 +3154,16 @@ def update_reports_index(reports_root: str):
             "active_count": kpis.get("active_findings", 0),
             "high_fixable": kpis.get("high_fixable", 0),
             "fixable_total": kpis.get("fixable_total", 0),
-            "kev_total": kpis.get("kev_total", 0),
+            "kev_total": kev_total_val,
             "fix_pro": kpis.get("fix_pro", 0),
             "report_url": f"{dname}/report.html",
         }
+        if "kev_unchecked_targets" in kpis and kpis["kev_unchecked_targets"] is not None:
+            entry["kev_unchecked_targets"] = kpis["kev_unchecked_targets"]
+        if "total_targets" in kpis and kpis["total_targets"] is not None:
+            entry["total_targets"] = kpis["total_targets"]
+        elif "target_count" in kpis and kpis["target_count"] is not None:
+            entry["total_targets"] = kpis["target_count"]
         if "fix_available" in kpis:
             entry["fix_available"] = kpis.get("fix_available", 0)
             entry["fix_pro"] = kpis.get("fix_pro", 0)
@@ -3693,7 +3707,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         str(c.get("name") or ""),
     ))
 
-    top_actions = build_recommendations(active_rows, limit=12)
+    top_actions, recommendations_total = build_recommendations_with_total(active_rows, limit=12)
+    recommendations_shown = len(top_actions)
+    total_targets_cnt = len(targets)
+    grype_checked_targets_cnt = sum(
+        1 for t in targets
+        if ((target_engines[t["name"]].get("engines") or {}).get("grype") or {}).get("status") == "ok"
+    )
+    kev_unchecked_targets_cnt = total_targets_cnt - grype_checked_targets_cnt
 
     db_metadata = collect_db_metadata(ubuntu_db=ubuntu_db_path, today_str=ref_today)
     if ubuntu_db_corrupted:
@@ -3781,9 +3802,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "hosts": hosts_summary,
         "packages": packages_by_target,
         "kpis": {
-            "target_count": len(targets),
+            "target_count": total_targets_cnt,
+            "total_targets": total_targets_cnt,
+            "grype_checked_targets": grype_checked_targets_cnt,
+            "kev_unchecked_targets": kev_unchecked_targets_cnt,
             "active_findings": len(active_rows),
             "kev_total": kev_total_cnt,
+            "recommendations_total": recommendations_total,
+            "recommendations_shown": recommendations_shown,
             "fixable_total": fixable_all,
             "unfixable_total": unfixable_all,
             "fix_available": fix_available_cnt,
@@ -3863,6 +3889,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "target_cards": target_cards,
         "top_actions": top_actions,
         "recommendations": top_actions,
+        "recommendations_total": recommendations_total,
+        "recommendations_shown": recommendations_shown,
         "blindspots": blindspots,
         "host_diffs": host_diffs,
         "diff_unmatched": diff_unmatched,
@@ -3912,6 +3940,7 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .kpi.warn .val { color:var(--warn); }
 .kpi.ok .val { color:var(--ok); }
 .kpi .lbl { font-size:12px; color:var(--muted); margin-top:4px; }
+.kpi .sub { font-size:11.5px; color:var(--muted); margin-top:3px; line-height:1.35; }
 .charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; }
 .chart-box { border:1px solid var(--line); border-radius:8px; padding:14px; display:flex; align-items:center; gap:16px; background:#fff; }
 .chart-legend { font-size:12.5px; line-height:1.7; }
@@ -3928,7 +3957,9 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .host-acc summary:hover { background:#FAFAFA; }
 .host-body { padding:12px 16px 16px; border-top:1px solid #EFEFEF; background:#FCFCFC; display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; font-size:13px; }
 .kv b { color:var(--muted); font-weight:500; font-size:11.5px; display:block; }
-.pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; font-weight:600; white-space:nowrap; }
+.pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; color:#fff; font-weight:600; white-space:nowrap; max-width:100%; }
+.pill.wrap-pill { white-space:normal; overflow-wrap:anywhere; line-height:1.35; }
+.tag-list { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
 .pill.crit { background:var(--crit); } .pill.warn { background:var(--warn); } .pill.ok { background:var(--ok); }
 .pill.eol { background:#5E2750; } .pill.eol-alert { background:var(--orange); } .pill.incomplete { background:#D46010; } .pill.eng { background:var(--aub2); } .pill.exc { background:#666; }
 .diff-unmatched-card { border:1px solid #F2C4AE; border-left:4px solid var(--orange); background:#FFF7F3; border-radius:8px; padding:12px 16px; margin-bottom:14px; }
@@ -3948,8 +3979,11 @@ h3 { margin:14px 0 8px; font-size:14px; color:var(--aub2); }
 .controls { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
 input[type="text"], select { padding:6px 10px; border:1px solid var(--line); border-radius:4px; font-size:13px; font-family:inherit; }
 .row-count { margin-left:auto; font-size:12px; color:var(--muted); }
+.table-wrap { overflow-x:auto; width:100%; max-width:100%; }
 table { width:100%; border-collapse:collapse; font-size:12.5px; table-layout:fixed; }
-th, td { border-bottom:1px solid #EAEAEA; padding:8px; text-align:left; vertical-align:top; }
+table.findings-table { min-width:1060px; }
+th, td { border-bottom:1px solid #EAEAEA; padding:8px; text-align:left; vertical-align:top; overflow-wrap:anywhere; word-break:break-word; }
+table.findings-table th, table.findings-table td { padding:8px 6px; }
 th { background:#F2F2F2; position:sticky; top:0; z-index:1; font-weight:600; }
 tr.data-row { cursor:pointer; }
 tr.data-row:hover { background:#FAF6F8; }
@@ -4020,6 +4054,7 @@ footer a { color:var(--aub2); }
     </div>
     <div class="card">
       <h2>建議先處理的套件</h2>
+      <div id="actionSummary" class="small" style="margin:-4px 0 10px;"></div>
       <ul class="action-list" id="actionList"></ul>
     </div>
   </section>
@@ -4149,11 +4184,11 @@ footer a { color:var(--aub2); }
         <span class="row-count" id="rowCount"></span>
       </div>
       <div id="embedTruncNotice" class="note-box" style="display:none;margin-bottom:10px;"></div>
-      <div style="overflow-x:auto;">
-        <table>
+      <div class="table-wrap">
+        <table class="findings-table">
           <colgroup>
-            <col style="width:11%"><col style="width:16%"><col style="width:20%">
-            <col style="width:17%"><col style="width:9%"><col style="width:9%"><col style="width:10%"><col style="width:8%">
+            <col style="width:10%"><col style="width:15%"><col style="width:19%">
+            <col style="width:18%"><col style="width:9%"><col style="width:9%"><col style="width:11%"><col style="width:9%">
           </colgroup>
           <thead>
             <tr>
@@ -4285,8 +4320,25 @@ function donutCard(title, segments) {
 }
 
 const k = DATA.kpis;
+let kpiKevDisplay = Number(k.kev_total || 0);
+let kpiKevCls = kpiKevDisplay > 0 ? 'crit' : 'ok';
+let kpiKevSub = '';
+{
+  const _totalTgts = Number((k.total_targets ?? k.target_count ?? (DATA.target_cards || []).length) || 0);
+  const _kevUnchk = Number(
+    (k.kev_unchecked_targets ?? (DATA.target_cards || []).filter(t => t.kev_checked === false).length) || 0
+  );
+  if (_totalTgts > 0 && _kevUnchk >= _totalTgts) {
+    kpiKevDisplay = '未確認';
+    kpiKevCls = 'warn';
+    kpiKevSub = '未執行 Grype，無法確認';
+  } else if (_kevUnchk > 0) {
+    kpiKevCls = kpiKevDisplay > 0 ? 'crit' : 'warn';
+    kpiKevSub = `另有 ${_kevUnchk} 台未檢查`;
+  }
+}
 document.getElementById('kpiBox').innerHTML = [
-  ['已知遭利用', k.kev_total || 0, (k.kev_total || 0) > 0 ? 'crit' : 'ok'],
+  ['已知遭利用', kpiKevDisplay, kpiKevCls, kpiKevSub],
   ['一般更新可修', k.fix_available || 0, ''],
   ['需 Ubuntu Pro', k.fix_pro || 0, (k.fix_pro || 0) > 0 ? 'warn' : ''],
   ['未確認', k.fix_unknown || 0, (k.fix_unknown || 0) > 0 ? 'warn' : ''],
@@ -4299,7 +4351,7 @@ document.getElementById('kpiBox').innerHTML = [
   ['三套都報（可信度）', k.consensus_3, ''],
   ['已接受例外', k.excepted_count, ''],
   ['到期例外', k.expired_exceptions || 0, (k.expired_exceptions || 0) > 0 ? 'warn' : ''],
-].map(([l,v,cls]) => `<div class="kpi ${cls}"><div class="val">${v}</div><div class="lbl">${esc(l)}</div></div>`).join('');
+].map(([l,v,cls,sub]) => `<div class="kpi ${cls}"><div class="val">${esc(v)}</div><div class="lbl">${esc(l)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`).join('');
 
 const ovAlerts = [];
 if ((k.kev_total || 0) > 0) {
@@ -4390,6 +4442,19 @@ document.getElementById('engCompareBox').innerHTML = [
     <div class="small" style="margin-top:6px;">原始掃描筆數：${aggFallback ? esc(aggFallback) : (st.raw_total || 0)}${nonOkTags ? `｜${esc(nonOkTags)}` : ''}</div>
   </div>`;
 }).join('');
+
+const recTotal = Number(DATA.recommendations_total ?? k.recommendations_total ?? DATA.top_actions.length ?? 0);
+const recShown = Number(DATA.recommendations_shown ?? k.recommendations_shown ?? DATA.top_actions.length ?? 0);
+const actionSummaryEl = document.getElementById('actionSummary');
+if (actionSummaryEl) {
+  if (recTotal > recShown) {
+    actionSummaryEl.textContent = `顯示 ${recShown}／共 ${recTotal} 組可處理項目，其餘請看 CSV`;
+  } else if (recTotal > 0) {
+    actionSummaryEl.textContent = `顯示 ${recShown}／共 ${recTotal} 組可處理項目`;
+  } else {
+    actionSummaryEl.textContent = '';
+  }
+}
 
 document.getElementById('actionList').innerHTML = DATA.top_actions.length
   ? DATA.top_actions.map((a,i) => {
@@ -4680,9 +4745,9 @@ function renderTable() {
       r.excepted ? '<span class="pill exc">例外</span>' : '',
       r.expired_exception ? '<span class="pill warn">例外已到期</span>' : '',
       r.in_triage ? '<span class="pill eng">評估中</span>' : '',
-      r.partial_exception ? `<span class="pill warn">${esc(r.partial_exception)}</span>` : '',
+      r.partial_exception ? `<span class="pill warn wrap-pill">${esc(r.partial_exception)}</span>` : '',
       r.invalid_exception_date ? '<span class="pill crit">到期日格式錯誤</span>' : '',
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join('');
     const hasExcInfo = Boolean(r.excepted || r.expired_exception || r.in_triage || r.partial_exception || r.invalid_exception_date);
     const pkgsList = Array.isArray(r.packages) ? r.packages : [];
     const pkgDetailText = pkgsList.map(p => p.version ? `${p.name}@${p.version}` : p.name).join(', ');
@@ -4691,14 +4756,14 @@ function renderTable() {
     const kevTxt = r.kev_checked === false ? '未確認（未執行 Grype）' : (r.kev ? '是（已知遭利用）' : '否');
     return `
     <tr class="data-row" data-idx="${start + i}">
-      <td class="nowrap">${esc(r.target)}</td>
-      <td class="mono nowrap">${esc(r.id)} ${excTags}</td>
+      <td class="wrap-any">${esc(r.target)}</td>
+      <td class="mono wrap-any"><div>${esc(r.id)}</div>${excTags ? `<div class="tag-list">${excTags}</div>` : ''}</td>
       <td class="mono wrap-any">${esc(r.package)}${multiPkgHint}<br><span class="small">${esc(r.version)}</span></td>
       <td class="mono wrap-any">${fmtFixCell(r)}</td>
       <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
-      <td class="nowrap">${fmtKevCell(r)}</td>
-      <td class="nowrap"><span class="pill eng">可信度 ${r.engine_count}/3</span> <span class="small">${esc(r.engines.join(','))}</span></td>
-      <td class="small nowrap">${r.epss ? (r.epss*100).toFixed(2)+'%' : '-'} / ${r.risk ? r.risk.toFixed(2) : '-'}</td>
+      <td>${fmtKevCell(r)}</td>
+      <td><span class="pill eng">可信度 ${r.engine_count}/3</span><div class="small wrap-any" style="margin-top:3px;">${esc(r.engines.join(', '))}</div></td>
+      <td class="small wrap-any">${r.epss ? (r.epss*100).toFixed(2)+'%' : '-'} / ${r.risk ? r.risk.toFixed(2) : '-'}</td>
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="8">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
@@ -4895,31 +4960,31 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
     const reenteredCnt = hd.reentered_count || reenteredList.length || 0;
     const reenteredHtml = reenteredCnt > 0 ? `
       <h3>例外失效，重新列入（${reenteredCnt}）</h3>
-      <table><colgroup><col style="width:18%"><col style="width:20%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:12%"></colgroup>
+      <div class="table-wrap"><table><colgroup><col style="width:18%"><col style="width:20%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:12%"></colgroup>
       <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th><th>原因／狀態</th></tr></thead>
       <tbody>${reenteredList.map(x => {
         const info = [x.exception_status, x.exception_reason].filter(Boolean).join('：') || '-';
-        return `<tr><td><span class="pill warn">例外失效，重新列入</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(info)}</td></tr>`;
-      }).join('')}</tbody></table>` : '';
+        return `<tr><td><span class="pill warn">例外失效，重新列入</span></td><td class="mono wrap-any">${esc(x.id)}</td><td class="mono wrap-any">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(info)}</td></tr>`;
+      }).join('')}</tbody></table></div>` : '';
 
     const newlyExcList = hd.newly_excepted || [];
     const newlyExcCnt = hd.newly_excepted_count || newlyExcList.length || 0;
     const newlyExcHtml = newlyExcCnt > 0 ? `
       <h3>已設例外（${newlyExcCnt}）</h3>
-      <table><colgroup><col style="width:14%"><col style="width:22%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:14%"></colgroup>
+      <div class="table-wrap"><table><colgroup><col style="width:14%"><col style="width:22%"><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:14%"></colgroup>
       <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th><th>例外原因</th></tr></thead>
-      <tbody>${newlyExcList.map(x => `<tr><td><span class="pill exc">已設例外</span></td><td class="mono">${esc(x.id)}</td><td class="mono">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(x.exception_reason || '-')}</td></tr>`).join('')}</tbody></table>` : '';
+      <tbody>${newlyExcList.map(x => `<tr><td><span class="pill exc">已設例外</span></td><td class="mono wrap-any">${esc(x.id)}</td><td class="mono wrap-any">${esc(x.package)}</td><td>${esc(x.severity || '-')}</td><td>${renderFixLabel(x, hasFix)}</td><td class="small">${esc(x.exception_reason || '-')}</td></tr>`).join('')}</tbody></table></div>` : '';
 
     let pkgHtml = '';
     if (hd.pkg_diff_available) {
       const prows = [
-        ...(hd.pkg_upgraded || []).map(p => `<tr><td><span class="pill eng">版本變更</span></td><td class="mono">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.old)} → ${esc(p.new)}</td></tr>`),
-        ...(hd.pkg_added || []).map(p => `<tr><td><span class="pill warn">新安裝</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
-        ...(hd.pkg_removed || []).map(p => `<tr><td><span class="pill exc">已移除</span></td><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.ver)}</td></tr>`),
+        ...(hd.pkg_upgraded || []).map(p => `<tr><td><span class="pill eng">版本變更</span></td><td class="mono wrap-any">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.old)} → ${esc(p.new)}</td></tr>`),
+        ...(hd.pkg_added || []).map(p => `<tr><td><span class="pill warn">新安裝</span></td><td class="mono wrap-any">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.ver)}</td></tr>`),
+        ...(hd.pkg_removed || []).map(p => `<tr><td><span class="pill exc">已移除</span></td><td class="mono wrap-any">${esc(p.name)}</td><td class="mono wrap-any">${esc(p.ver)}</td></tr>`),
       ].join('') || '<tr><td colspan="3">套件清單無變化。</td></tr>';
       pkgHtml = `<h3>套件變化（版本變更 ${hd.pkg_upgraded_total}｜新安裝 ${hd.pkg_added_total}｜已移除 ${hd.pkg_removed_total}）</h3>
-        <table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:56%"></colgroup>
-        <thead><tr><th>動作</th><th>套件</th><th>版本變化</th></tr></thead><tbody>${prows}</tbody></table>`;
+        <div class="table-wrap"><table><colgroup><col style="width:16%"><col style="width:28%"><col style="width:56%"></colgroup>
+        <thead><tr><th>動作</th><th>套件</th><th>版本變化</th></tr></thead><tbody>${prows}</tbody></table></div>`;
     } else {
       pkgHtml = '<div class="small" style="margin-top:8px;">前一份報告尚未記錄套件清冊（需由 Syft SBOM 產生），下次掃描起會自動比較套件變化。</div>';
     }
@@ -4959,8 +5024,8 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
         ${(hd.prev_image_id || hd.cur_image_id) ? `<div class="small" style="margin-bottom:8px;">映像指紋：<span class="mono">${esc(hd.prev_image_id || '-')}</span> → <span class="mono">${esc(hd.cur_image_id || '-')}</span></div>` : ''}
         ${fixSummaryBanner}
         <h3>漏洞變化（已解決 ${hd.resolved_count}｜新增 ${hd.added_count}｜持續 ${hd.persisted_count}）</h3>
-        <table><colgroup><col style="width:12%"><col style="width:24%"><col style="width:36%"><col style="width:14%"><col style="width:14%"></colgroup>
-        <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th></tr></thead><tbody>${cveRows}</tbody></table>
+        <div class="table-wrap"><table><colgroup><col style="width:12%"><col style="width:24%"><col style="width:36%"><col style="width:14%"><col style="width:14%"></colgroup>
+        <thead><tr><th>狀態</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th><th>修補狀態</th></tr></thead><tbody>${cveRows}</tbody></table></div>
         ${reenteredHtml}
         ${newlyExcHtml}
         ${pkgHtml}
