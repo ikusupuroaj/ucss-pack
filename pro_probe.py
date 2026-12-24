@@ -65,13 +65,17 @@ def _client(root):
         return None, None
     installed = False
     versions = []
+    unsure = False
     for line in out.splitlines():
         cols = line.split("\t")
-        if len(cols) == 3 and cols[1].split()[-1:] == ["installed"]:
+        state = cols[1].split()[-1:] if len(cols) == 3 else []
+        if state and state[0] not in ("installed", "not-installed", "config-files"):
+            unsure = True  # half-configured, unpacked, triggers-pending...
+        if state == ["installed"]:
             installed = True
             if _major_minor(cols[2]):
                 versions.append(cols[2])
-    return installed, (max(versions, key=_major_minor) if versions else None)
+    return (None if unsure and not installed else installed), (max(versions, key=_major_minor) if versions else None)
 
 
 def _source_active(path, text):
@@ -120,9 +124,12 @@ def probe(root="/"):
     elif (token_state == "absent" and status.get("attached") is True
           and mm and mm < PUBLIC_TOKEN_SINCE):
         res.update(attached=True, basis="status_cache")
+    elif (token_state != "absent" or status.get("attached") is True
+          or os.path.exists(os.path.join(base, "private", "machine-token.json"))):
+        pass  # evidence is broken or contradictory: stay unknown
     elif installed is False:
         res.update(attached=False, basis="no_client")
-    elif token_state == "absent" and mm and mm >= PUBLIC_TOKEN_SINCE:
+    elif mm and mm >= PUBLIC_TOKEN_SINCE:
         res.update(attached=False, basis="version_rule")
     if res["attached"] is False:
         res.update(esm_infra="disabled", esm_apps="disabled")

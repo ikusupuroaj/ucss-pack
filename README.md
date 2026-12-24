@@ -97,13 +97,14 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 
 ## 離線模式
 
-三種啟用方式效果相同：`--offline`、網頁勾選「離線模式」、環境變數 `UCSS_OFFLINE=1`。
+啟用方式（效果相同）：`--offline`、網頁「啟動掃描」勾選「離線模式」、文字選單掃描時選「離線」、環境變數 `UCSS_OFFLINE=1`。`UCSS_OFFLINE` 填了看不懂的值時會直接停止，不會改用線上掃描。網頁與文字選單的「採集後掃描」預設是線上。
 
 - 各工具都設為離線（Trivy、Syft、Grype、OSV-Scanner 各自的離線設定）。
 - 掃描期間另外啟動只聽 `127.0.0.1` 的攔截程式（`offline_guard.py`），拒絕並記錄經由代理設定的 HTTP／HTTPS 連線（只記主機、埠、時間），結果寫在 `raw/offline_guard.json` 並顯示在報告上方。攔截程式啟動失敗時掃描會中止。
 - 這不是網路層的封鎖：不理會代理設定的連線攔不到。需要更嚴格的保證時，請另以防火牆或實體隔離處理。
 - OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。
 - 離線模式下 `auto update` 與 `self-update`（含 `--check`）會拒絕執行。SSH 採集屬內部連線，不受影響。
+- 要離線掃描含 Java（JAR）的內容時，先在可連網時下載 Trivy 的 Java 資料庫，否則 Trivy 可能失敗並顯示「掃描不完整」：`TRIVY_CACHE_DIR="$PWD/cache/trivy" ./bin/trivy image --download-java-db-only`。
 
 ## Canonical Ubuntu Data & Fix Status
 
@@ -129,13 +130,14 @@ python3 ubuntu_status.py info        # show index status and data date
 
 Canonical data covers Ubuntu only. For non-Ubuntu hosts (and non-deb packages) the scanner engines' results are used.
 
-> **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**.
+> **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**. v0.3.5 also needs Trivy 0.63 or newer, so update the tools before scanning.
 
 ### 客戶是否已啟用 Ubuntu Pro
 
 報告的主機清單有「Ubuntu Pro」欄，總覽有台數摘要，「需 Ubuntu Pro」的建議文字會依狀態調整（啟用、直接更新、開啟 ESM、續約）。
 
-- 採集為唯讀：不執行 `pro`／`ua` 指令、不在標的主機寫檔。由 `pro_probe.py` 在標的主機上先篩選，只回傳用戶端版本、是否啟用、到期日、`esm-infra`／`esm-apps` 狀態與判斷依據；帳號、合約、token 不會離開標的主機。
+- 採集為唯讀：不執行 `pro`／`ua` 指令、不在標的主機寫檔。由 `pro_probe.py` 在標的主機上先篩選，只回傳用戶端版本、是否啟用、到期日、`esm-infra`／`esm-apps` 狀態與判斷依據；這項採集不會帶出帳號、合約或 token。
+- 自訂的 `app_paths` 會整包帶回，內容由使用者負責。工具會排除 Pro 用戶端的資料、憑證與 log（含經由符號連結），但請不要填 `/etc`、`/var` 這類大範圍路徑。
 - 「未確認」不代表未啟用。標的沒有 `python3`、資料不足，或採集資料是舊版（需重新採集）時都會顯示未確認。
 - 到期日以採集日期比對；一般帳號讀不到到期日時只顯示「已啟用」。
 - Rocky、Alpine 與容器映像顯示「不適用」。

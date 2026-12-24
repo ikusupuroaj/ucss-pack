@@ -65,7 +65,22 @@ offline_env_apply() {
   export GRYPE_EXTERNAL_SOURCES_ENABLE=false
   export GRYPE_DB_VALIDATE_AGE=false
 }
-if is_offline; then offline_env_apply; fi
+if is_offline; then
+  offline_env_apply
+else
+  # 寫錯值時不可默默變成線上掃描
+  case "$(printf '%s' "${UCSS_OFFLINE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    ""|0|false|no|online) ;;
+    *)
+      echo "ERROR: 看不懂 UCSS_OFFLINE='${UCSS_OFFLINE}'。離線請設 1，線上請設 0 或取消設定。已停止，未執行任何動作。" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+mode_label() {
+  if is_offline; then echo "離線（不連網）"; else echo "線上（OSV 會把套件清單送到 api.osv.dev 查詢）"; fi
+}
 
 refuse_if_offline() {
   is_offline || return 0
@@ -1864,7 +1879,7 @@ PY
         ok_cnt="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $2}')"
         out_dir="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $3}')"
         if [ "${ok_cnt:-0}" -gt 0 ] 2>/dev/null && [ -n "$out_dir" ]; then
-          if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n採集目錄：\n  ${out_dir}\n\n是否立即掃描這次採集的結果？" "立即掃描" "返回清單"; then
+          if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n採集目錄：\n  ${out_dir}\n\n是否立即掃描這次採集的結果？\n連網模式：$(mode_label)" "立即掃描" "返回清單"; then
             # No engine prompt here: same default as `auto scan`, so missing ones are recorded as skipped.
             local scan_eng="trivy grype osv"
             if [ -n "$TUI" ]; then
@@ -1954,10 +1969,20 @@ menu_scan() {
       tui_msg "未選取可用工具" "您勾選的工具均尚未安裝，請先選擇「1) 安裝／更新掃描工具」完成安裝。"
       return 0
     fi
+    local net="1"
+    if is_offline; then
+      net="2"
+    else
+      net="$("$TUI" --title "選擇連網模式" --menu "這次掃描要連網嗎？" 12 76 2 \
+        "1" "線上：OSV 會把套件清單送到 api.osv.dev 查詢" \
+        "2" "離線：各工具不連網，只用本機資料庫" \
+        3>&1 1>&2 2>&3 || true)"
+    fi
+    [ -n "$net" ] || return 0
     local sumf scan_ok=true
     sumf="$(mktemp)"
     _TEMP_PATHS+=("$sumf")
-    if ! ( run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
+    if ! ( [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
       scan_ok=false
     fi
     local result_txt
@@ -1989,7 +2014,15 @@ menu_scan() {
       echo "錯誤：所選工具均尚未安裝。"
       return 0
     fi
-    run_scan_job "$mode" "$path_arg" "$engines" false "" || true
+    local net="1"
+    if is_offline; then
+      net="2"
+    else
+      read -r -p "連網模式 1) 線上（OSV 會把套件清單送到 api.osv.dev） 2) 離線 [1]: " net || return 0
+      net="${net:-1}"
+      [ "$net" = "1" ] || [ "$net" = "2" ] || { echo "請輸入 1 或 2。"; return 0; }
+    fi
+    ( [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" false "" ) || true
   fi
 }
 
@@ -2138,7 +2171,7 @@ main_menu() {
       else
         menu_opts+=(--cancel-button "離開")
       fi
-      choice="$("$TUI" "${menu_opts[@]}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}" 21 78 9 \
+      choice="$("$TUI" "${menu_opts[@]}" --menu "專案路徑：${PACK_DIR}\n工具版本：${ver_line}$(is_offline && printf '\\n連網模式：離線')" 21 78 9 \
         "1" "安裝／更新掃描工具與 ucss-pack" \
         "2" "被掃描機器清單與 SSH 唯讀採集" \
         "3" "開始掃描（瀏覽選取資料夾或 .tar）" \
@@ -2153,6 +2186,7 @@ main_menu() {
       echo ""
       echo "=== ucss-pack v${VERSION}（${PACK_DIR}）==="
       echo "工具版本：${ver_line}"
+      if is_offline; then echo "連網模式：離線"; fi
       echo "  1) 安裝／更新掃描工具與 ucss-pack  2) 被掃描機器清單與 SSH 採集"
       echo "  3) 開始掃描（資料夾 / .tar）       4) 查看最近報告清單"
       echo "  5) 啟動網頁預覽／管理介面          6) 管理例外清單"

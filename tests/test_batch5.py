@@ -607,7 +607,7 @@ class TestSelectedButMissingEngines(unittest.TestCase):
             env["SCANPACK_LIB_ONLY"] = "1"
             proc = subprocess.run(
                 ["bash", "-c", 'source "$1" && TUI="" && menu_scan', "bash", os.path.join(PACK_DIR, "scanpack.sh")],
-                input=f"1\n{os.path.join(tmp, 'src')}\ntrivy grype\n",
+                input=f"1\n{os.path.join(tmp, 'src')}\ntrivy grype\n1\n",
                 capture_output=True, text=True, env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)

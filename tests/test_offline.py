@@ -168,6 +168,50 @@ class TestA1Settings(PackCase):
                 self.assert_no_guard()
                 time.sleep(1)  # 報告目錄以秒命名
 
+    def test_image_target_is_offline_too(self) -> None:
+        self.add_dbs("Ubuntu", "PyPI")
+        tar = shutil.make_archive(os.path.join(self.tmp, "img"), "tar", self.batch)
+        proc = self.run_sh("auto", "scan", "image", tar, "trivy,grype,osv", "--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.check_offline()
+
+    def test_every_target_uses_the_shared_engine_paths(self) -> None:
+        # local 模式需要 Linux 套件資料庫，這裡直接檢查程式：不可有繞過共用設定的呼叫
+        with open(os.path.join(PACK_DIR, "scanpack.sh"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        trivy = [ln for ln in lines if '"${BIN_DIR}/trivy" fs' in ln or '"${BIN_DIR}/trivy" image --input' in ln]
+        self.assertEqual(len(trivy), 3)
+        self.assertTrue(all('"${TRIVY_FLAGS[@]}"' in ln for ln in trivy), trivy)
+        osv = [lines[i - 1].strip() for i, ln in enumerate(lines) if '"${BIN_DIR}/osv-scanner" scan' in ln]
+        self.assertEqual(osv, ['run_osv_engine "$name" "$raw_dir" \\'] * 3)
+
+    def test_unknown_value_stops_instead_of_going_online(self) -> None:
+        for val in ("on", "y", "enabled", "2"):
+            with self.subTest(val=val):
+                proc = self.scan(UCSS_OFFLINE=val)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("UCSS_OFFLINE", proc.stderr)
+        self.assertEqual(self.calls(), {})
+        for val in ("0", "false", " NO "):
+            self.assertEqual(self.run_sh("--version", UCSS_OFFLINE=val).returncode, 0, val)
+
+    def test_text_menu_offline_choice_and_update_refusal(self) -> None:
+        self.add_dbs("Ubuntu", "PyPI")
+        def menu(keys, **env):
+            return subprocess.run(["bash", os.path.join(self.pack, "scanpack.sh")], input=keys, text=True,
+                                  env={**self.env, "SKIP_WELCOME": "1", **env}, capture_output=True, timeout=90)
+        out = menu(f"3\n1\n{self.batch}\n\n2\n0\n")
+        self.assertIn("REPORT_DIR=", out.stdout, out.stderr)
+        self.check_offline()
+        out = menu("1\n0\n", UCSS_OFFLINE="1")
+        self.assertIn("不執行需要連網的安裝", out.stdout)
+        self.assertIn("連網模式：離線", out.stdout)
+
+    def test_web_api_passes_offline(self) -> None:
+        with open(os.path.join(PACK_DIR, "web_console.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(src.count('.append("--offline")'), 2)  # 啟動掃描、採集後掃描
+
     def test_online_unchanged(self) -> None:
         proc = self.scan()
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -212,7 +256,7 @@ class TestA2Guard(PackCase):
         finally:
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-        self.assertEqual(lines[0], "離線模式：未偵測到對外連線")
+        self.assertEqual(lines[0], "離線模式：未偵測到經由代理的 HTTP／HTTPS 對外連線")
         self.assertIn("2026-12-01（已超過 7 天", lines[1])
         self.assertEqual(lines[2], "Grype 資料庫日期：未確認")
         self.assertEqual(legacy[0], "離線標記（舊版未強制）")
@@ -234,6 +278,7 @@ class TestA3A4Osv(PackCase):
         rec = self.load("raw", "host1-engines.json")["osv"]
         self.assertEqual((rec["status"], rec["reason"]), ("skipped", "offline_db_missing:PyPI"))
         card = self.load("report.html")
+        self.assertRegex(card, r'"label": "掃描不完整[^"]*缺少 OSV 離線資料庫：PyPI')
         self.assertIn("缺少 OSV 離線資料庫：PyPI", card)
         self.assertIn('"level": "incomplete"', card)
 
@@ -285,6 +330,39 @@ class TestA5GuardStartFailure(PackCase):
         self.assertIn("離線攔截程式無法啟動", proc.stderr)
         self.assertEqual(self.calls(), {})
         self.assertEqual([d for d in os.listdir(os.path.join(self.pack, "reports")) if d.startswith("2")], [])
+
+
+class TestGuardProcess(PackCase):
+    def start(self, wrapper: bool):
+        log, port = os.path.join(self.tmp, "g.json"), os.path.join(self.tmp, "g.port")
+        cmd = [sys.executable, "-B", os.path.join(self.pack, "offline_guard.py"), log, port]
+        if wrapper:  # 由一個會被砍掉的父程序啟動
+            cmd = [sys.executable, "-c", "import subprocess,sys; subprocess.Popen(sys.argv[1:]).wait()", *cmd]
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if os.path.exists(port):
+                break
+            time.sleep(0.05)
+        return proc, log
+
+    def test_exits_when_parent_is_killed_and_log_is_not_clean(self) -> None:
+        proc, log = self.start(True)
+        proc.kill()
+        proc.wait()
+        for _ in range(60):
+            if not guard_pids(self.tmp):
+                break
+            time.sleep(0.1)
+        self.assert_no_guard()
+        with open(log) as f:
+            doc = json.load(f)
+        self.assertFalse(doc["active"])
+        lines = report_gen.build_offline_notice("offline", doc, "2026-12-24")
+        self.assertIn("紀錄可能不完整", lines[0])
+
+    def test_listens_on_loopback_only(self) -> None:
+        with open(os.path.join(PACK_DIR, "offline_guard.py"), encoding="utf-8") as f:
+            self.assertIn('Server(("127.0.0.1", 0), Handler)', f.read())
 
 
 class TestA6NoLeftovers(PackCase):

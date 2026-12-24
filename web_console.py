@@ -1721,7 +1721,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if auto_scan and not engines:
                 engines = ["trivy", "grype", "osv"]
 
-            env = self.ctx.build_subprocess_env()
+            offline = bool(body.get("offline", False))
+            env = self.ctx.build_subprocess_env(offline=offline)
             scanpack_sh = str(self.ctx.scanpack_sh)
             root_dir = str(self.ctx.root_dir)
 
@@ -1764,6 +1765,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
                 eng_csv = ",".join(engines)
                 scan_cmd = [scanpack_sh, "auto", "scan", "collected", out_dir, eng_csv]
+                if offline:
+                    scan_cmd.append("--offline")
                 log(f"--- 接續執行弱點掃描（{eng_csv}）---")
                 log(f"$ {' '.join(scan_cmd)}")
                 sproc = subprocess.Popen(

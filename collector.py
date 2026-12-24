@@ -32,7 +32,6 @@ import pro_probe  # noqa: E402
 
 with open(pro_probe.__file__, encoding="ascii") as _f:
     _PRO_PROBE_SOURCE = _f.read()
-_PRO_DATA_DIR = "/var/lib/ubuntu-advantage"
 TZ_TPE = timezone(timedelta(hours=8))
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -142,7 +141,7 @@ def normalize_app_paths(raw) -> list[str]:
             raise ValidationError(f"app_paths 不可為根目錄 '/'：{p}")
         if ".." in parts or "." in parts:
             raise ValidationError(f"app_paths 不可包含 '..' 或 '.'：{p}")
-        norm = posixpath.normpath(p)
+        norm = "/" + "/".join(parts)  # normpath 會保留開頭的 "//"
         if norm in ("/", "//"):
             raise ValidationError(f"app_paths 不可為根目錄 '/'：{p}")
         if norm not in seen:
@@ -633,8 +632,13 @@ import os, stat, sys, tarfile
 
 seen_dirs = set()
 
+def is_pro_file(path):
+    # Ubuntu Pro client data, credentials and logs, also when reached through a symlink
+    name = os.path.basename(path)
+    return "ubuntu-advantage" in path or name == "machine-token.json" or name.startswith(("ubuntu-pro.log", "ubuntu-pro-client"))
+
 def add_path(tf, rel_path):
-    if rel_path == "var/lib/ubuntu-advantage":
+    if is_pro_file(rel_path) or is_pro_file(os.path.realpath(rel_path)):
         return
     try:
         st = os.stat(rel_path)
@@ -682,11 +686,6 @@ def _build_remote_collect_script(nonce: str, app_paths: list[str], pro_root: str
     pro_cmd = "python3 -I -B -c " + shlex.quote(_PRO_PROBE_SOURCE)
     if pro_root:
         pro_cmd += " " + shlex.quote(pro_root)
-    # The Pro client directory holds account/contract data: never let app_paths carry it out.
-    app_paths = [p for p in app_paths if not (os.path.normpath(p) + "/").startswith(_PRO_DATA_DIR + "/")]
-    tar_exclude = ""
-    if any((_PRO_DATA_DIR + "/").startswith(os.path.normpath(p) + "/") for p in app_paths):
-        tar_exclude = "--exclude=" + _PRO_DATA_DIR[1:] + " "
     quoted_apps = " ".join(shlex.quote(p) for p in app_paths) if app_paths else ""
     return f"""#!/bin/sh
 emit_sec() {{
@@ -740,48 +739,69 @@ fi
 
 printf '===UCSS_TAR_BEGIN_{nonce}===\\n'
 
+# root is empty in real use (tests point it at a fake filesystem)
+root={shlex.quote(pro_root)}
 set --
 for p in /etc/os-release /etc/machine-id /var/run/reboot-required /var/run/reboot-required.pkgs; do
-  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
+  if [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -f "$root$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
 
-if [ ! -L /var/lib/dpkg/status ] && [ -r /var/lib/dpkg/status ] && [ -f /var/lib/dpkg/status ]; then
+if [ ! -L "$root/var/lib/dpkg/status" ] && [ -r "$root/var/lib/dpkg/status" ] && [ -f "$root/var/lib/dpkg/status" ]; then
   set -- "$@" "var/lib/dpkg/status"
 fi
 
 for p in /var/lib/rpm/rpmdb.sqlite /var/lib/rpm/rpmdb.sqlite-shm /var/lib/rpm/rpmdb.sqlite-wal; do
-  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
+  if [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -f "$root$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
-if [ ! -f /var/lib/rpm/rpmdb.sqlite ]; then
+if [ ! -f "$root/var/lib/rpm/rpmdb.sqlite" ]; then
   for p in /var/lib/rpm/Packages /var/lib/rpm/Packages.db; do
-    if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
+    if [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -f "$root$p" ]; then
       set -- "$@" "${{p#/}}"
     fi
   done
 fi
 
-if [ ! -L /lib/apk/db/installed ] && [ -r /lib/apk/db/installed ] && [ -f /lib/apk/db/installed ]; then
+if [ ! -L "$root/lib/apk/db/installed" ] && [ -r "$root/lib/apk/db/installed" ] && [ -f "$root/lib/apk/db/installed" ]; then
   set -- "$@" "lib/apk/db/installed"
 fi
 
+# Ubuntu Pro client data (account, contract, credentials) must never be packed, even via
+# app_paths or symlinks. Only hosts that have the client need the extra tar options.
+has_pro=
+for p in /var/lib/ubuntu-advantage /etc/ubuntu-advantage /etc/apt/auth.conf.d/90ubuntu-advantage; do
+  [ -e "$root$p" ] && has_pro=1
+done
+
 for p in {quoted_apps}; do
-  if [ ! -L "$p" ] && [ -r "$p" ] && [ -f "$p" ]; then
+  if [ -d "$root$p" ]; then
+    real=$(cd -P -- "$root$p" 2>/dev/null && pwd -P)
+  else
+    real=$(cd -P -- "$(dirname -- "$root$p")" 2>/dev/null && pwd -P)/$(basename -- "$p")
+  fi
+  case "$real" in
+    *ubuntu-advantage*|*/machine-token.json|*/ubuntu-pro.log*|*/ubuntu-pro-client*) continue ;;
+  esac
+  if [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -f "$root$p" ]; then
     set -- "$@" "${{p#/}}"
-  elif [ ! -L "$p" ] && [ -r "$p" ] && [ -d "$p" ]; then
+  elif [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -d "$root$p" ]; then
     set -- "$@" "${{p#/}}"
   fi
 done
 
 if [ "$#" -gt 0 ]; then
   if command -v tar >/dev/null 2>&1; then
-    tar -C / {tar_exclude}-czf - "$@"
+    if [ -n "$has_pro" ]; then
+      tar -C "$root/" --exclude='*ubuntu-advantage*' --exclude='*machine-token.json' --exclude='*ubuntu-pro.log*' --exclude='*ubuntu-pro-client*' -czf - "$@"
+    else
+      tar -C "$root/" -czf - "$@"
+    fi
   elif command -v python3 >/dev/null 2>&1; then
     (
-      cd / && python3 - "$@" <<'UCSS_PY_TAR_EOF'
+      cd "$root/" && python3 - "$@" <<'UCSS_PY_TAR_EOF'
 {_REMOTE_PY_TAR_SCRIPT}
 UCSS_PY_TAR_EOF
     )

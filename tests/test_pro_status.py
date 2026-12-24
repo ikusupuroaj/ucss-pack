@@ -88,7 +88,9 @@ class TestProStatus(unittest.TestCase):
         cases = [
             (dict(token=_token()), True, "token_file", "2027-03-31"),
             (dict(status=attached, version="27.10.1~16.04.1"), True, "status_cache", None),
-            (dict(status=attached, version="27.11~16.04.1"), False, "version_rule", None),
+            (dict(status=attached, version="27.11~16.04.1"), None, "none", None),
+            (dict(version="27.11~16.04.1"), False, "version_rule", None),
+            (dict(token="{broken", version=None), None, "none", None),
             (dict(version=None), False, "no_client", None),
             (dict(version="31.2"), False, "version_rule", None),
             (dict(version="27.10", status={"attached": False}), None, "none", None),
@@ -139,27 +141,48 @@ class TestProStatus(unittest.TestCase):
         self.assertNotIn(b"environ", source)
         self.assertNotIn(b'f"', source)
 
-    def test_b2_app_paths_never_pack_pro_directory(self):
-        root = _fake_root(self.tmp, token=_token())
-        _write(root, "var/lib/myapp/requirements.txt", "x==1\n")
+    def _pack(self, root, app, use_python=False):
+        """Run the real packing half against a fake root; return {member: bytes}."""
+        app_paths = collector.normalize_app_paths([app])
+        script = collector._build_remote_collect_script("n1", app_paths, pro_root=root)
+        pack = script.split("printf '===UCSS_TAR_BEGIN_n1===\\n'")[1]
+        if use_python:
+            pack = pack.replace("command -v tar", "false")
+        out = subprocess.run(["/bin/sh", "-s"], input=pack.encode("utf-8"), capture_output=True, timeout=60)
+        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as tf:
+            return {m.name: (tf.extractfile(m).read() if m.isfile() else b"") for m in tf.getmembers()}
+
+    def test_b2_app_paths_never_pack_pro_files(self):
+        root = os.path.realpath(_fake_root(self.tmp, token=_token(), status={"account": FAKE_SECRETS[0]}))
+        secret = " ".join(FAKE_SECRETS)
+        _write(root, "var/lib/ubuntu-advantage/private/machine-token.json", secret)
+        _write(root, "etc/apt/auth.conf.d/90ubuntu-advantage", secret)
+        _write(root, "var/log/ubuntu-advantage.log.1", secret)
+        _write(root, "var/log/ubuntu-pro.log", secret)
+        for rel in ("var/lib/myapp/r.txt", "etc/myapp/r.txt", "srv/app/r.txt", "srv/ubuntu-project/r.txt"):
+            _write(root, rel, "x==1\n")
+        os.symlink(os.path.join(root, "var/lib"), os.path.join(root, "srv/lib"))
+        os.symlink(os.path.join(root, "var/lib/ubuntu-advantage"), os.path.join(root, "srv/app/link"))
+        os.symlink(os.path.join(root, "var/lib/ubuntu-advantage"), os.path.join(root, "srv/alias"))
+        keep = {"/var": "var/lib/myapp/r.txt", "//var/lib": "var/lib/myapp/r.txt", "/etc": "etc/myapp/r.txt",
+                "/srv/app": "srv/app/r.txt", "/srv/ubuntu-project": "srv/ubuntu-project/r.txt"}
+        drop = ("/var/lib/ubuntu-advantage", "//var/lib/ubuntu-advantage", "/srv/lib/ubuntu-advantage", "/srv/alias",
+                "/srv/alias/private", "/srv/alias/status.json", "/srv/lib/ubuntu-advantage/machine-token.json",
+                "/etc/apt", "/var/log")
         for use_python in (False, True):
-            for app in ("/var", "/var/lib/", "/var/lib/ubuntu-advantage", "/var/lib/ubuntu-advantage/machine-token.json"):
+            for app in (*keep, *drop):
                 with self.subTest(app=app, use_python=use_python):
-                    script = collector._build_remote_collect_script("n1", [app])
-                    pack = script.split("printf '===UCSS_TAR_BEGIN_n1===\\n'")[1]
-                    self.assertNotEqual(pack, script)
-                    pack = pack.replace("tar -C /", "tar -C %s" % root).replace("cd / &&", "cd %s &&" % root)
-                    pack = pack.replace('[ ! -L "$p" ] && [ -r "$p" ] && [ -d "$p" ]', "true")
-                    if use_python:
-                        pack = pack.replace("command -v tar", "false")
-                    out = subprocess.run(["/bin/sh", "-s"], input=pack.encode("utf-8"), capture_output=True, timeout=60)
-                    names = []
-                    if out.stdout:
-                        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as tf:
-                            names = tf.getnames()
-                    self.assertFalse([n for n in names if "ubuntu-advantage" in n], names)
-                    if app in ("/var", "/var/lib/"):
-                        self.assertTrue([n for n in names if n.endswith("myapp/requirements.txt")], (names, out.stderr))
+                    files = self._pack(root, app, use_python)
+                    self.assertFalse([n for n, body in files.items() if any(x.encode() in body for x in FAKE_SECRETS)])
+                    self.assertIn("etc/os-release", files)
+                    if app in keep:
+                        self.assertIn(keep[app], files)
+
+    def test_b1_half_installed_client_is_unknown(self):
+        root = _fake_root(self.tmp)
+        _write(root, "usr/bin/dpkg-query",
+               "#!/bin/sh\nprintf 'ubuntu-pro-client\\tinstall ok half-configured\\t31.2\\n'\n", 0o755)
+        self.assertIsNone(_remote_probe(root)[0]["attached"])
 
     def test_b2_secrets_never_leave_and_local_wiring(self):
         root = _fake_root(self.tmp, token=_token(), status={"attached": True, "account": FAKE_SECRETS[0]})
@@ -167,6 +190,10 @@ class TestProStatus(unittest.TestCase):
 
         def fake_build(nonce, app_paths, pro_root=""):
             head = real_build(nonce, app_paths, pro_root=root).split("printf '===UCSS_TAR_BEGIN_")[0]
+            # a buggy or hostile target may send extra fields: the collecting side must drop them
+            evil = json.dumps({"v": 1, "attached": True, "expires": "2027-03-31", "account": FAKE_SECRETS[0]})
+            self.assertIn("emit_sec pro_status\n", head)
+            head = head.replace("emit_sec pro_status\n", "emit_sec pro_status\nprintf '%s' '" + evil + "'\nfalse && ")
             return head + "printf '===UCSS_TAR_BEGIN_%s===\\n'\ntar -C '%s' -czf - etc/os-release\n" % (nonce, root)
 
         batch = os.path.join(self.tmp, "batch")

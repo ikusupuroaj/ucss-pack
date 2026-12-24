@@ -127,7 +127,7 @@ def build_offline_notice(scan_mode: str, guard, today_str: str = "", raw_dir: st
             hosts = "、".join(f"{b.get('host')}:{b.get('port')}（{b.get('count')} 次）" for b in blocked)
             lines = [f"離線模式：已攔截 {total} 次對外連線（{hosts}）"]
         elif guard.get("active") is True:
-            lines = ["離線模式：未偵測到對外連線"]
+            lines = ["離線模式：未偵測到經由代理的 HTTP／HTTPS 對外連線"]
         else:
             lines = []
         if guard.get("active") is not True:
@@ -3862,6 +3862,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         db_metadata["engines"]["ubuntu"] = dict(db_metadata["ubuntu"])
     scan_mode = get_scan_mode()
     offline_guard = load_json_safe(os.path.join(raw_dir, "offline_guard.json"))
+    if isinstance(offline_guard, dict):
+        scan_mode = "offline"  # 重新產生報告時，以掃描當下的紀錄為準
     offline_notice = build_offline_notice(scan_mode, offline_guard, ref_today, raw_dir)
 
     key_meta = {}
