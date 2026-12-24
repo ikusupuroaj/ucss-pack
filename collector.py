@@ -26,6 +26,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 PACK_DIR = os.path.dirname(os.path.abspath(__file__))
+if PACK_DIR not in sys.path:
+    sys.path.insert(0, PACK_DIR)
+import pro_probe  # noqa: E402
+
+with open(pro_probe.__file__, encoding="ascii") as _f:
+    _PRO_PROBE_SOURCE = _f.read()
 TZ_TPE = timezone(timedelta(hours=8))
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -668,7 +674,11 @@ sys.stdout.buffer.flush()
 """.strip()
 
 
-def _build_remote_collect_script(nonce: str, app_paths: list[str]) -> str:
+def _build_remote_collect_script(nonce: str, app_paths: list[str], pro_root: str = "") -> str:
+    # pro_root is for tests only (fake filesystem); real collection leaves it empty.
+    pro_cmd = "python3 -I -B -c " + shlex.quote(_PRO_PROBE_SOURCE)
+    if pro_root:
+        pro_cmd += " " + shlex.quote(pro_root)
     quoted_apps = " ".join(shlex.quote(p) for p in app_paths) if app_paths else ""
     return f"""#!/bin/sh
 emit_sec() {{
@@ -713,6 +723,11 @@ fi
 emit_sec livepatch
 if command -v canonical-livepatch >/dev/null 2>&1; then
   canonical-livepatch status 2>&1 || true
+fi
+
+emit_sec pro_status
+if command -v python3 >/dev/null 2>&1; then
+  {pro_cmd} </dev/null 2>/dev/null || true
 fi
 
 printf '===UCSS_TAR_BEGIN_{nonce}===\\n'
@@ -1009,6 +1024,17 @@ def _collect_single_host(host_entry: dict, batch_dir: str) -> dict:
         files_count += 1
     if meta.get("livepatch", "").strip():
         _write_meta_file(host_dir, "meta/livepatch", meta["livepatch"])
+        files_count += 1
+
+    if "pro_status" in meta:
+        # Re-validate on the collecting side; unknown fields are dropped, bad data becomes {}.
+        try:
+            pro = pro_probe.sanitize(json.loads(meta["pro_status"]))
+        except Exception:
+            pro = {}
+        if pro:
+            pro["collected_at"] = now_tpe_str()[:10]
+        _write_meta_file(host_dir, "meta/pro_status.json", json.dumps(pro) + "\n")
         files_count += 1
 
     etc_osrel = os.path.join(host_dir, "etc", "os-release")

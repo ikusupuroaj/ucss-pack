@@ -583,7 +583,7 @@ class TestBatch4P11NearestVersionAndRecommendations(unittest.TestCase):
 
             rec_by_pkg = {(r["target"], r["package"]): r for r in recs}
             self.assertEqual(rec_by_pkg[("u20", "linux-kvm")]["to_ver"], "5.4.0-1158.167")
-            self.assertEqual(rec_by_pkg[("u20", "linux-kvm")]["action_text"], "啟用 Ubuntu Pro 後更新 linux-kvm 至 5.4.0-1158.167")
+            self.assertEqual(rec_by_pkg[("u20", "linux-kvm")]["action_text"], "啟用 Ubuntu Pro 後更新 linux-kvm 至 5.4.0-1158.167（尚未確認是否已啟用）")
             self.assertEqual(rec_by_pkg[("rocky9", "openssl")]["action_text"], "暫無修補，請先隔離或採取緩解措施")
             self.assertEqual(rec_by_pkg[("rocky9", "django")]["to_ver"], "5.2.19")
             self.assertTrue(rec_by_pkg[("rocky9", "django")]["cross_major"])
