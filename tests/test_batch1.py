@@ -21,6 +21,7 @@ if PACK_DIR not in sys.path:
     sys.path.insert(0, PACK_DIR)
 
 import report_gen  # noqa: E402
+import ubuntu_status  # noqa: E402
 
 
 def _extract_embedded_data(html_text: str) -> dict:
@@ -293,17 +294,39 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
 
             # host-alpha has HIGH fixable (CVE-2026-0002 in openssl) -> crit; remove osv output -> incomplete
             os.remove(os.path.join(raw_dir, "host-alpha-osv.json"))
-            # host-beta has EOL=True and low non-fixable -> eol; corrupt grype output -> incomplete
+            # host-beta is Ubuntu 20.04 (past standard EOL on 2026-12-23) with low non-fixable -> eol; corrupt grype output -> incomplete
             rt_beta_path = os.path.join(raw_dir, "host-beta-runtime.json")
             with open(rt_beta_path, encoding="utf-8") as f:
                 rt_beta = json.load(f)
-            rt_beta["eol"] = True
+            rt_beta["os_pretty"] = "Ubuntu 20.04.6 LTS"
             with open(rt_beta_path, "w", encoding="utf-8") as f:
                 json.dump(rt_beta, f)
             with open(os.path.join(raw_dir, "host-beta-grype.json"), "w", encoding="utf-8") as f:
                 f.write("{corrupt")
 
-            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23")
+            # Provide official Ubuntu status index for CVE-2026-0002 so host-alpha is fixable -> crit
+            import io, tarfile
+            tar_path = os.path.join(tmp, "osv.tar")
+            db_path = os.path.join(tmp, "status.sqlite")
+            osv_rec = {
+                "id": "UBUNTU-CVE-2026-0002",
+                "upstream": ["CVE-2026-0002"],
+                "modified": "2026-12-23T00:00:00Z",
+                "severity": [{"type": "Ubuntu", "score": "high"}],
+                "affected": [{
+                    "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "openssl"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.0.13-0ubuntu3.1"}]}],
+                    "ecosystem_specific": {"availability": "No subscription required"},
+                }],
+            }
+            with tarfile.open(tar_path, "w") as tf:
+                raw_b = json.dumps(osv_rec).encode("utf-8")
+                ti = tarfile.TarInfo("osv/cve/2026/UBUNTU-CVE-2026-0002.json")
+                ti.size = len(raw_b)
+                tf.addfile(ti, io.BytesIO(raw_b))
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-23", ubuntu_db=db_path)
             with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
                 data = _extract_embedded_data(f.read())
             cards = {c["name"]: c for c in data["target_cards"]}

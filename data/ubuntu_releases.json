@@ -1,0 +1,198 @@
+{
+  "source_url": "https://ubuntu.com/about/release-cycle",
+  "distro_info_source": "distro-info-data (/usr/share/distro-info/ubuntu.csv)",
+  "queried_at": "2026-12-24",
+  "releases": {
+    "14.04": {
+      "version": "14.04",
+      "codename": "Trusty Tahr",
+      "lts": true,
+      "release": "2014-04-17",
+      "standard_eol": "2019-04-25",
+      "esm_eol": "2024-04-25",
+      "legacy_eol": "2029-04-25"
+    },
+    "16.04": {
+      "version": "16.04",
+      "codename": "Xenial Xerus",
+      "lts": true,
+      "release": "2016-04-21",
+      "standard_eol": "2021-04-30",
+      "esm_eol": "2026-04-23",
+      "legacy_eol": "2031-04-30"
+    },
+    "16.10": {
+      "version": "16.10",
+      "codename": "Yakkety Yak",
+      "lts": false,
+      "release": "2016-10-13",
+      "standard_eol": "2017-07-20",
+      "esm_eol": null
+    },
+    "17.04": {
+      "version": "17.04",
+      "codename": "Zesty Zapus",
+      "lts": false,
+      "release": "2017-04-13",
+      "standard_eol": "2018-01-13",
+      "esm_eol": null
+    },
+    "17.10": {
+      "version": "17.10",
+      "codename": "Artful Aardvark",
+      "lts": false,
+      "release": "2017-10-19",
+      "standard_eol": "2018-07-19",
+      "esm_eol": null
+    },
+    "18.04": {
+      "version": "18.04",
+      "codename": "Bionic Beaver",
+      "lts": true,
+      "release": "2018-04-26",
+      "standard_eol": "2023-05-31",
+      "esm_eol": "2028-04-26",
+      "legacy_eol": "2033-04-28"
+    },
+    "18.10": {
+      "version": "18.10",
+      "codename": "Cosmic Cuttlefish",
+      "lts": false,
+      "release": "2018-10-18",
+      "standard_eol": "2019-07-18",
+      "esm_eol": null
+    },
+    "19.04": {
+      "version": "19.04",
+      "codename": "Disco Dingo",
+      "lts": false,
+      "release": "2019-04-18",
+      "standard_eol": "2020-01-23",
+      "esm_eol": null
+    },
+    "19.10": {
+      "version": "19.10",
+      "codename": "Eoan Ermine",
+      "lts": false,
+      "release": "2019-10-17",
+      "standard_eol": "2020-07-17",
+      "esm_eol": null
+    },
+    "20.04": {
+      "version": "20.04",
+      "codename": "Focal Fossa",
+      "lts": true,
+      "release": "2020-04-23",
+      "standard_eol": "2025-05-29",
+      "esm_eol": "2030-04-23",
+      "legacy_eol": "2035-04-26"
+    },
+    "20.10": {
+      "version": "20.10",
+      "codename": "Groovy Gorilla",
+      "lts": false,
+      "release": "2020-10-22",
+      "standard_eol": "2021-07-22",
+      "esm_eol": null
+    },
+    "21.04": {
+      "version": "21.04",
+      "codename": "Hirsute Hippo",
+      "lts": false,
+      "release": "2021-04-22",
+      "standard_eol": "2022-01-20",
+      "esm_eol": null
+    },
+    "21.10": {
+      "version": "21.10",
+      "codename": "Impish Indri",
+      "lts": false,
+      "release": "2021-10-14",
+      "standard_eol": "2022-07-14",
+      "esm_eol": null
+    },
+    "22.04": {
+      "version": "22.04",
+      "codename": "Jammy Jellyfish",
+      "lts": true,
+      "release": "2022-04-21",
+      "standard_eol": "2027-06-01",
+      "esm_eol": "2032-04-21",
+      "legacy_eol": "2037-04-30"
+    },
+    "22.10": {
+      "version": "22.10",
+      "codename": "Kinetic Kudu",
+      "lts": false,
+      "release": "2022-10-20",
+      "standard_eol": "2023-07-20",
+      "esm_eol": null
+    },
+    "23.04": {
+      "version": "23.04",
+      "codename": "Lunar Lobster",
+      "lts": false,
+      "release": "2023-04-20",
+      "standard_eol": "2024-01-25",
+      "esm_eol": null
+    },
+    "23.10": {
+      "version": "23.10",
+      "codename": "Mantic Minotaur",
+      "lts": false,
+      "release": "2023-10-12",
+      "standard_eol": "2024-07-11",
+      "esm_eol": null
+    },
+    "24.04": {
+      "version": "24.04",
+      "codename": "Noble Numbat",
+      "lts": true,
+      "release": "2024-04-25",
+      "standard_eol": "2029-05-31",
+      "esm_eol": "2034-04-25",
+      "legacy_eol": "2039-04-28"
+    },
+    "24.10": {
+      "version": "24.10",
+      "codename": "Oracular Oriole",
+      "lts": false,
+      "release": "2024-10-10",
+      "standard_eol": "2025-07-10",
+      "esm_eol": null
+    },
+    "25.04": {
+      "version": "25.04",
+      "codename": "Plucky Puffin",
+      "lts": false,
+      "release": "2025-04-17",
+      "standard_eol": "2026-01-15",
+      "esm_eol": null
+    },
+    "25.10": {
+      "version": "25.10",
+      "codename": "Questing Quokka",
+      "lts": false,
+      "release": "2025-10-09",
+      "standard_eol": "2026-07-09",
+      "esm_eol": null
+    },
+    "26.04": {
+      "version": "26.04",
+      "codename": "Resolute Raccoon",
+      "lts": true,
+      "release": "2026-04-23",
+      "standard_eol": "2031-05-29",
+      "esm_eol": "2036-04-23",
+      "legacy_eol": "2041-04-30"
+    },
+    "26.10": {
+      "version": "26.10",
+      "codename": "Standard Release 26.10",
+      "lts": false,
+      "release": "2026-10-15",
+      "standard_eol": "2027-07-15",
+      "esm_eol": null
+    }
+  }
+}

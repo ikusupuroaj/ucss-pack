@@ -715,6 +715,7 @@ class ConsoleContext:
                         "active_count": kpis.get("active_findings", 0),
                         "high_fixable": kpis.get("high_fixable", 0),
                         "fixable_total": kpis.get("fixable_total", 0),
+                        "fix_pro": kpis.get("fix_pro", 0),
                         "report_url": f"{dname}/report.html",
                     })
 
@@ -729,11 +730,12 @@ class ConsoleContext:
                 if not sum_path.is_file() and not rep_html.is_file():
                     continue
                 copy_item = dict(item)
-                if ("fixable_total" not in copy_item or "schema_version" not in copy_item) and sum_path.is_file():
+                if ("fixable_total" not in copy_item or "fix_pro" not in copy_item or "schema_version" not in copy_item) and sum_path.is_file():
                     doc = report_gen.load_json_safe(str(sum_path))
                     if isinstance(doc, dict):
                         kpis = doc.get("kpis") or {}
                         copy_item["fixable_total"] = kpis.get("fixable_total", 0)
+                        copy_item["fix_pro"] = kpis.get("fix_pro", 0)
                         copy_item["high_fixable"] = kpis.get("high_fixable", copy_item.get("high_fixable", 0))
                         copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
                         copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))

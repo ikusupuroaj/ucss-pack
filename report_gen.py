@@ -21,6 +21,13 @@ import tempfile
 import urllib.parse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from functools import cmp_to_key
+
+_PACK_DIR_DEFAULT = os.path.dirname(os.path.abspath(__file__))
+if _PACK_DIR_DEFAULT not in sys.path:
+    sys.path.insert(0, _PACK_DIR_DEFAULT)
+
+import ubuntu_status  # noqa: E402
 
 REPORT_VERSION = "v0.3.3"
 SCHEMA_VERSION = 2
@@ -32,6 +39,29 @@ KIND_LABEL = {
     "local-host": "本機掃描",
     "container-tar": "容器映像 (.tar)",
 }
+FIX_STATUS_LABELS = {
+    "available": "一般更新可修",
+    "pro": "需 Ubuntu Pro",
+    "none": "目前沒有修補",
+    "unknown": "未確認",
+    "not_affected": "官方判定已修補",
+}
+FIX_SOURCE_LABELS = {
+    "canonical_osv": "Canonical 官方",
+    "ubuntu_db_missing": "無官方索引",
+    "ubuntu_version_unknown": "版本未確認",
+    "engine": "依引擎回報",
+}
+
+
+def resolve_ubuntu_db_path(ubuntu_db: str = "", cache_dir: str = "") -> str:
+    if (ubuntu_db or "").strip():
+        return os.path.abspath(ubuntu_db.strip())
+    env_db = os.environ.get("UCSS_UBUNTU_DB", "").strip()
+    if env_db:
+        return os.path.abspath(env_db)
+    cdir = (cache_dir or "").strip() or os.environ.get("SCANPACK_CACHE_DIR", "").strip() or os.path.join(_PACK_DIR_DEFAULT, "cache")
+    return os.path.join(os.path.abspath(cdir), "ubuntu", "status.sqlite")
 
 
 def now_tpe() -> str:
@@ -47,8 +77,8 @@ def get_scan_mode() -> str:
     return "offline" if val in ("1", "true", "yes", "offline") else "online"
 
 
-def collect_db_metadata(cache_dir: str = "", root_dir: str = "") -> dict:
-    """Collect latest mtime of each engine's DB under cache/ and optional root manifest.json."""
+def collect_db_metadata(cache_dir: str = "", root_dir: str = "", ubuntu_db: str = "", today_str: str = "") -> dict:
+    """Collect latest mtime of each engine's DB under cache/, Ubuntu OSV index freshness, and optional root manifest.json."""
     root = os.path.abspath(root_dir or os.environ.get("PACK_DIR") or os.path.dirname(os.path.abspath(__file__)))
     cdir = os.path.abspath(cache_dir or os.environ.get("SCANPACK_CACHE_DIR") or os.path.join(root, "cache"))
 
@@ -116,15 +146,76 @@ def collect_db_metadata(cache_dir: str = "", root_dir: str = "") -> dict:
                 "manifest_date": str(manifest_engines.get(eng) or ""),
             }
 
+    if (ubuntu_db or "").strip():
+        ub_db_path = os.path.abspath(ubuntu_db.strip())
+    elif os.environ.get("UCSS_UBUNTU_DB", "").strip():
+        ub_db_path = os.path.abspath(os.environ["UCSS_UBUNTU_DB"].strip())
+    else:
+        ub_db_path = os.path.join(cdir, "ubuntu", "status.sqlite")
+
+    ref_today = (today_str or "").strip() or today_tpe()
+    with ubuntu_status.UbuntuStatusDB(db_path=ub_db_path) as udb:
+        if udb.is_available():
+            umeta = udb.get_meta()
+            data_date = str(umeta.get("data_date") or "").strip()
+            updated_at = str(umeta.get("updated_at") or "").strip()
+            updated_date = data_date or (updated_at[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", updated_at) else "")
+            age_days = None
+            if updated_date:
+                try:
+                    d_ref = datetime.strptime(ref_today, "%Y-%m-%d").date()
+                    d_dat = datetime.strptime(updated_date, "%Y-%m-%d").date()
+                    age_days = max(0, (d_ref - d_dat).days)
+                except ValueError:
+                    age_days = None
+            if age_days is None:
+                try:
+                    st = os.stat(ub_db_path)
+                    age_days = max(0, int((now_ts - st.st_mtime) // 86400))
+                    if not updated_date:
+                        updated_date = datetime.fromtimestamp(st.st_mtime, TZ_TPE).strftime("%Y-%m-%d")
+                except OSError:
+                    age_days = 0
+            freshness = "ok" if age_days <= 7 else "stale"
+            ubuntu_meta = {
+                "present": True,
+                "status": freshness,
+                "freshness": freshness,
+                "data_date": data_date or updated_date,
+                "updated_date": updated_date,
+                "updated_at": updated_at,
+                "max_modified": str(umeta.get("max_modified") or ""),
+                "cve_files_count": int(umeta.get("cve_files_count") or 0),
+                "rows_count": int(umeta.get("rows_count") or 0),
+                "age_days": age_days,
+                "manifest_date": str(manifest_engines.get("ubuntu") or ""),
+            }
+        else:
+            ubuntu_meta = {
+                "present": False,
+                "status": "missing",
+                "freshness": "missing",
+                "data_date": "",
+                "updated_date": "",
+                "updated_at": "",
+                "max_modified": "",
+                "cve_files_count": 0,
+                "rows_count": 0,
+                "age_days": None,
+                "manifest_date": str(manifest_engines.get("ubuntu") or ""),
+            }
+
+    engines_meta["ubuntu"] = ubuntu_meta
     return {
         "manifest_packaged_at": manifest_packaged_at,
         "engines": engines_meta,
+        "ubuntu": ubuntu_meta,
     }
 
 
 def compact_db_metadata(db_meta: dict) -> dict:
     if not isinstance(db_meta, dict):
-        return {"manifest_packaged_at": "", "engines": {}}
+        return {"manifest_packaged_at": "", "engines": {}, "ubuntu": {"present": False, "status": "missing", "freshness": "missing", "updated_date": "", "age_days": None}}
     engines = {}
     for eng in ("trivy", "grype", "osv"):
         info = (db_meta.get("engines") or {}).get(eng) or {}
@@ -133,9 +224,20 @@ def compact_db_metadata(db_meta: dict) -> dict:
             "updated_date": info.get("updated_date") or "",
             "age_days": info.get("age_days"),
         }
+    uinfo = db_meta.get("ubuntu") or (db_meta.get("engines") or {}).get("ubuntu") or {}
+    ucompact = {
+        "present": bool(uinfo.get("present")),
+        "status": uinfo.get("status") or ("ok" if uinfo.get("present") else "missing"),
+        "freshness": uinfo.get("freshness") or uinfo.get("status") or ("ok" if uinfo.get("present") else "missing"),
+        "data_date": uinfo.get("data_date") or uinfo.get("updated_date") or "",
+        "updated_date": uinfo.get("updated_date") or "",
+        "age_days": uinfo.get("age_days"),
+    }
+    engines["ubuntu"] = ucompact
     return {
         "manifest_packaged_at": db_meta.get("manifest_packaged_at") or "",
         "engines": engines,
+        "ubuntu": ucompact,
     }
 
 
@@ -259,6 +361,34 @@ def ver_cmp(a: str, b: str) -> int:
     return _cmp_ver_part(ra, rb)
 
 
+def _split_dpkg_ver(ver: str):
+    """Split Debian version per Policy §5.6.12 into (epoch: int, upstream: str, revision: str)."""
+    s = (ver or "").strip()
+    epoch = 0
+    if ":" in s:
+        ep_str, rest = s.split(":", 1)
+        if ep_str.isdigit():
+            epoch = int(ep_str)
+            s = rest
+    if "-" in s:
+        upstream, revision = s.rsplit("-", 1)
+    else:
+        upstream, revision = s, ""
+    return epoch, upstream, revision
+
+
+def dpkg_ver_cmp(a: str, b: str) -> int:
+    """Compare two Debian/Ubuntu package versions strictly per Debian Policy §5.6.12. Returns -1, 0, or 1."""
+    ea, ua, ra = _split_dpkg_ver(a)
+    eb, ub, rb = _split_dpkg_ver(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    c = _cmp_ver_part(ua, ub)
+    if c != 0:
+        return c
+    return _cmp_ver_part(ra, rb)
+
+
 _COMMIT_HASH_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
@@ -281,31 +411,33 @@ def _clean_fixed_display(fixed_ver: str, installed_ver: str = "") -> str:
     return fv
 
 
-def is_valid_fixed(fixed_ver: str, installed_ver: str = "") -> bool:
+def is_valid_fixed(fixed_ver: str, installed_ver: str = "", use_dpkg: bool = False) -> bool:
     """Return True iff fixed_ver is non-empty, not a commit hash, and strictly greater than installed_ver."""
     fv = (fixed_ver or "").strip()
     if not fv or _is_commit_hash(fv):
         return False
     iv = (installed_ver or "").strip()
-    if iv and ver_cmp(fv, iv) <= 0:
+    cmp_fn = dpkg_ver_cmp if use_dpkg else ver_cmp
+    if iv and cmp_fn(fv, iv) <= 0:
         return False
     return True
 
 
-def pick_best_fixed(a: str, b: str, installed: str = "") -> str:
-    """Select the higher valid fixed version using semantic ver_cmp()."""
+def pick_best_fixed(a: str, b: str, installed: str = "", use_dpkg: bool = False) -> str:
+    """Select the higher valid fixed version using semantic ver_cmp() or dpkg_ver_cmp()."""
     a = (a or "").strip()
     b = (b or "").strip()
     if installed:
-        if a and not is_valid_fixed(a, installed):
+        if a and not is_valid_fixed(a, installed, use_dpkg=use_dpkg):
             a = ""
-        if b and not is_valid_fixed(b, installed):
+        if b and not is_valid_fixed(b, installed, use_dpkg=use_dpkg):
             b = ""
     if not a:
         return b
     if not b:
         return a
-    return a if ver_cmp(a, b) >= 0 else b
+    cmp_fn = dpkg_ver_cmp if use_dpkg else ver_cmp
+    return a if cmp_fn(a, b) >= 0 else b
 
 
 def load_json_safe(path: str):
@@ -661,6 +793,8 @@ def parse_runtime(rt_path: str, fallback_name: str, kind: str, target_src: str =
         "image_id": str(data.get("image_id") or "").strip(),
         "container_id": str(data.get("container_id") or "").strip(),
         "os_pretty": data.get("os_pretty") or "未知",
+        "os_id": str(data.get("os_id") or "").strip(),
+        "os_version_id": str(data.get("os_version_id") or "").strip(),
         "kernel_running": data.get("kernel_running") or "N/A",
         "reboot_required": bool(data.get("reboot_required")),
         "reboot_pkgs": data.get("reboot_pkgs") or [],
@@ -674,6 +808,112 @@ def parse_runtime(rt_path: str, fallback_name: str, kind: str, target_src: str =
         "host_user": str(data.get("host_user") or host_info.get("user") or "").strip(),
         "host_notes": str(data.get("host_notes") or host_info.get("notes") or "").strip(),
     }
+
+
+def _parse_os_release_file(path: str) -> tuple:
+    """Parse ID and VERSION_ID from an os-release file."""
+    if not path or not os.path.isfile(path):
+        return ("", "")
+    os_id = ""
+    ver_id = ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                ln = line.strip()
+                if not ln or ln.startswith("#") or "=" not in ln:
+                    continue
+                k, v = ln.split("=", 1)
+                ku = k.strip().upper()
+                val = v.strip().strip('"').strip("'")
+                if ku == "ID":
+                    os_id = val
+                elif ku == "VERSION_ID":
+                    ver_id = val
+    except OSError:
+        return ("", "")
+    return (os_id, ver_id)
+
+
+def detect_ubuntu_release(
+    rt: dict,
+    kind: str,
+    target_src: str = "",
+    sbom_path: str = "",
+    trivy_path: str = "",
+) -> dict:
+    """Detect Ubuntu release strictly via: 1) etc/os-release -> 2) SBOM operating-system -> 3) Trivy Metadata.OS.
+    Never uses container os_pretty."""
+    is_container = _is_container_kind(kind)
+
+    # 1. etc/os-release (directory target_src/etc/os-release or runtime-captured os_id/os_version_id)
+    os_id = ""
+    ver_id = ""
+    if target_src and os.path.isdir(target_src):
+        os_id, ver_id = _parse_os_release_file(os.path.join(target_src, "etc", "os-release"))
+        if not os_id:
+            os_id, ver_id = _parse_os_release_file(os.path.join(target_src, "usr", "lib", "os-release"))
+    if not os_id and isinstance(rt, dict):
+        os_id = str(rt.get("os_id") or "").strip()
+        ver_id = str(rt.get("os_version_id") or "").strip()
+    if os_id:
+        if os_id.lower() == "ubuntu":
+            return {
+                "is_ubuntu": True,
+                "release": ubuntu_status.normalize_ubuntu_release(ver_id),
+                "source": "os-release",
+            }
+        return {"is_ubuntu": False, "release": "", "source": "os-release"}
+
+    # 2. SBOM operating-system component
+    sbom_doc = load_json_safe(sbom_path) if sbom_path else None
+    if isinstance(sbom_doc, dict):
+        os_comps = []
+        meta_comp = ((sbom_doc.get("metadata") or {}).get("component"))
+        if isinstance(meta_comp, dict) and meta_comp.get("type") == "operating-system":
+            os_comps.append(meta_comp)
+        for comp in sbom_doc.get("components") or []:
+            if isinstance(comp, dict) and comp.get("type") == "operating-system":
+                os_comps.append(comp)
+        for comp in os_comps:
+            cname = str(comp.get("name") or "").strip().lower()
+            cver = str(comp.get("version") or "").strip()
+            cpurl = str(comp.get("purl") or "").strip().lower()
+            if "ubuntu" in cname or "ubuntu" in cpurl:
+                return {
+                    "is_ubuntu": True,
+                    "release": ubuntu_status.normalize_ubuntu_release(cver),
+                    "source": "sbom",
+                }
+            if cname:
+                return {"is_ubuntu": False, "release": "", "source": "sbom"}
+
+    # 3. Trivy Metadata.OS
+    trivy_doc = load_json_safe(trivy_path) if trivy_path else None
+    if isinstance(trivy_doc, dict):
+        os_obj = (trivy_doc.get("Metadata") or {}).get("OS")
+        if isinstance(os_obj, dict):
+            family = str(os_obj.get("Family") or "").strip().lower()
+            name = str(os_obj.get("Name") or "").strip()
+            if family == "ubuntu":
+                return {
+                    "is_ubuntu": True,
+                    "release": ubuntu_status.normalize_ubuntu_release(name),
+                    "source": "trivy",
+                }
+            if family:
+                return {"is_ubuntu": False, "release": "", "source": "trivy"}
+
+    # 4. Non-container hosts only: fallback to os_pretty if none of 1-3 exist (NEVER for containers)
+    if not is_container and isinstance(rt, dict):
+        os_pretty = str(rt.get("os_pretty") or "").strip()
+        if "ubuntu" in os_pretty.lower():
+            return {
+                "is_ubuntu": True,
+                "release": ubuntu_status.normalize_ubuntu_release(os_pretty),
+                "source": "os_pretty_fallback",
+            }
+
+    return {"is_ubuntu": False, "release": "", "source": "none"}
 
 
 def extract_packages_from_sbom(sbom_path: str) -> dict:
@@ -1104,6 +1344,8 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     risk = src["risk"]
     title = src["title"]
     is_meta = bool(src.get("is_meta"))
+    eco_g = src.get("eco_group") or normalize_ecosystem(next(iter(src.get("ecos") or ()), ""))
+    use_dpkg = (eco_g == "deb")
 
     if rec is None:
         rec = {
@@ -1111,7 +1353,7 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "id": src["id"],
             "package": pkg_clean,
             "pkg_key": src["pkg_key"],
-            "eco_group": src.get("eco_group") or normalize_ecosystem(next(iter(src.get("ecos") or ()), "")),
+            "eco_group": eco_g,
             "source_package": src.get("source_package") or src["pkg_key"],
             "source_version": src.get("source_version") or ver,
             "source_inferred": bool(src.get("source_inferred", True)),
@@ -1125,11 +1367,15 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "risk": risk,
             "ecos": set(),
             "engines": set(),
+            "engine_fix_details": {},
+            "is_ubuntu_pkg": bool(src.get("is_ubuntu_pkg")),
             "title": title,
             "source_paths": [],
         }
         findings[key] = rec
     else:
+        if src.get("is_ubuntu_pkg"):
+            rec["is_ubuntu_pkg"] = True
         if pkg_clean and pkg_clean == pkg_clean.lower() and rec["package"] != rec["package"].lower():
             rec["package"] = pkg_clean
         if not rec["title"] and title:
@@ -1150,18 +1396,27 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             rec["fixed"] = True
             if fv:
                 if rec["is_meta"]:
-                    rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv)
+                    rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv, use_dpkg=use_dpkg)
                 else:
                     rec["fixed_version"] = _clean_fixed_display(
-                        pick_best_fixed(rec["fixed_version"], fv, ver),
+                        pick_best_fixed(rec["fixed_version"], fv, ver, use_dpkg=use_dpkg),
                         ver,
                     )
-        if not rec["is_meta"] and rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver):
+        if not rec["is_meta"] and rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver, use_dpkg=use_dpkg):
             rec["fixed_version"] = ""
             rec["fixed"] = False
 
     rec["engines"].update(src.get("engines") or ())
     rec["ecos"].update(src.get("ecos") or ())
+    for eng_k, det_v in (src.get("engine_fix_details") or {}).items():
+        if eng_k not in rec["engine_fix_details"]:
+            rec["engine_fix_details"][eng_k] = dict(det_v)
+        else:
+            prev_det = rec["engine_fix_details"][eng_k]
+            if det_v.get("fixed_version") and not prev_det.get("fixed_version"):
+                prev_det["fixed_version"] = det_v["fixed_version"]
+            if det_v.get("state") == "fixed":
+                prev_det["state"] = "fixed"
     for sp in src.get("source_paths") or ():
         if sp and not _is_temp_sbom_path(sp) and sp not in rec["source_paths"]:
             rec["source_paths"].append(sp)
@@ -1192,10 +1447,12 @@ def _merge_finding(
     purl: str = "",
     src_pkg: str = "",
     src_ver: str = "",
+    fix_state: str = "",
     source_ctx: dict = None,
 ):
     """Merge a scanner finding into staged findings keyed by (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)."""
     eco_group = normalize_ecosystem(eco, purl=purl)
+    use_dpkg = (eco_group == "deb")
     pkg_clean = (pkg or "").strip()
     pkg_key = normalize_pkg_key(pkg_clean, eco_group)
     raw_src_pkg, resolved_src_ver, src_inferred = resolve_source_package(
@@ -1218,7 +1475,7 @@ def _merge_finding(
             fv = ""
             is_fixed = False
     else:
-        if fv and not is_valid_fixed(fv, ver):
+        if fv and not is_valid_fixed(fv, ver, use_dpkg=use_dpkg):
             fv = ""
             is_fixed = False
         elif not fv and not is_fixed:
@@ -1226,6 +1483,13 @@ def _merge_finding(
 
     key = (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)
     sp = (source_path or "").strip()
+    eng_fix_details = {}
+    if engine:
+        eff_state = (fix_state or "").strip().lower() or ("fixed" if is_fixed else "unknown")
+        eng_fix_details[engine] = {
+            "state": eff_state,
+            "fixed_version": fv,
+        }
     src = {
         "target": target,
         "id": cid,
@@ -1245,6 +1509,8 @@ def _merge_finding(
         "risk": risk,
         "ecos": {eco} if eco else set(),
         "engines": {engine} if engine else set(),
+        "engine_fix_details": eng_fix_details,
+        "is_ubuntu_pkg": ("ubuntu" in (eco or "").lower()) or ("pkg:deb/ubuntu/" in (purl or "").lower()),
         "title": title,
         "source_paths": [sp] if (sp and not _is_temp_sbom_path(sp)) else [],
     }
@@ -1276,6 +1542,7 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
             src_name = str(v.get("SrcName") or "").strip()
             src_ver = str(v.get("SrcVersion") or "").strip()
             eco_g = normalize_ecosystem(res_type, purl=purl)
+            use_dpkg = (eco_g == "deb")
             raw_src_guess, _, _ = resolve_source_package(
                 eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
                 purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
@@ -1288,9 +1555,10 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
                 if not c or _is_commit_hash(c):
                     continue
                 if is_meta:
-                    fixed_ver = pick_best_fixed(fixed_ver, c)
-                elif is_valid_fixed(c, ver):
-                    fixed_ver = pick_best_fixed(fixed_ver, c, ver)
+                    fixed_ver = pick_best_fixed(fixed_ver, c, use_dpkg=use_dpkg)
+                elif is_valid_fixed(c, ver, use_dpkg=use_dpkg):
+                    fixed_ver = pick_best_fixed(fixed_ver, c, ver, use_dpkg=use_dpkg)
+            trivy_status = str(v.get("Status") or "").strip().lower()
             sev = norm_sev(v.get("Severity") or "")
             title = (v.get("Title") or v.get("Description") or "").strip()[:260]
             _merge_finding(
@@ -1309,6 +1577,7 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
                 purl=purl,
                 src_pkg=src_name,
                 src_ver=src_ver,
+                fix_state=("fixed" if fixed_ver else (trivy_status or "unknown")),
                 source_ctx=source_ctx,
             )
     raw_totals[(target, "trivy")] = total
@@ -1346,24 +1615,26 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
         src_path = str(locs[0].get("path") or "").strip() if (locs and isinstance(locs[0], dict)) else ""
         eco_raw = a.get("type") or "pkg"
         eco_g = normalize_ecosystem(eco_raw, purl=purl)
+        use_dpkg = (eco_g == "deb")
         raw_src_guess, _, _ = resolve_source_package(
             eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
             purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
         )
         is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
         fix_obj = v.get("fix") or {}
-        is_fixed = fix_obj.get("state") == "fixed"
+        fix_state = str(fix_obj.get("state") or "").strip().lower()
+        is_fixed = fix_state == "fixed"
         versions = [str(x).strip() for x in (fix_obj.get("versions") or []) if x]
         if is_meta:
             valid_versions = [x for x in versions if x and not _is_commit_hash(x)]
             fixed_ver = ""
             for x in valid_versions:
-                fixed_ver = pick_best_fixed(fixed_ver, x)
+                fixed_ver = pick_best_fixed(fixed_ver, x, use_dpkg=use_dpkg)
         else:
-            valid_versions = [x for x in versions if is_valid_fixed(x, ver)]
+            valid_versions = [x for x in versions if is_valid_fixed(x, ver, use_dpkg=use_dpkg)]
             fixed_ver = ""
             for x in valid_versions:
-                fixed_ver = pick_best_fixed(fixed_ver, x, ver)
+                fixed_ver = pick_best_fixed(fixed_ver, x, ver, use_dpkg=use_dpkg)
         if versions and not valid_versions:
             is_fixed = False
         sev = norm_sev(v.get("severity") or "")
@@ -1396,6 +1667,7 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
             purl=purl,
             src_pkg=src_name,
             src_ver=src_ver,
+            fix_state=fix_state or ("fixed" if is_fixed else "unknown"),
             source_ctx=source_ctx,
         )
 
@@ -1423,6 +1695,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
             purl = str(pm.get("purl") or "").strip()
             eco = pkg_eco or "osv"
             eco_g = normalize_ecosystem(eco, purl=purl)
+            use_dpkg = (eco_g == "deb")
             raw_src_guess, _, _ = resolve_source_package(
                 eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
                 purl=purl, source_ctx=source_ctx,
@@ -1482,9 +1755,9 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                                 if not fv or _is_commit_hash(fv):
                                     continue
                                 if is_meta:
-                                    fixed_ver = pick_best_fixed(fixed_ver, fv)
-                                elif is_valid_fixed(fv, ver):
-                                    fixed_ver = pick_best_fixed(fixed_ver, fv, ver)
+                                    fixed_ver = pick_best_fixed(fixed_ver, fv, use_dpkg=use_dpkg)
+                                elif is_valid_fixed(fv, ver, use_dpkg=use_dpkg):
+                                    fixed_ver = pick_best_fixed(fixed_ver, fv, ver, use_dpkg=use_dpkg)
                 _merge_finding(
                     findings,
                     target=target,
@@ -1499,6 +1772,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                     title=title,
                     source_path=src_path,
                     purl=purl,
+                    fix_state=("fixed" if fixed_ver else "unknown"),
                     source_ctx=source_ctx,
                 )
     raw_totals[(target, "osv")] = total_groups
@@ -1538,6 +1812,7 @@ def _aggregate_by_source(raw_records: list) -> list:
 
     merged_list = []
     for (target, cid, eco_group, source_package), items in groups.items():
+        use_dpkg = (eco_group == "deb")
         non_meta_items = [it for it in items if not it.get("is_meta")]
         rep_pool = non_meta_items if non_meta_items else items
         rep = min(rep_pool, key=lambda it: _rep_pkg_sort_key(it, source_package, eco_group))
@@ -1547,6 +1822,7 @@ def _aggregate_by_source(raw_records: list) -> list:
         for it in items:
             pname = (it.get("package") or "").strip()
             pver = (it.get("version") or "").strip()
+            psrc_ver = (it.get("source_version") or pver).strip()
             if not pname:
                 continue
             dedup_k = (normalize_pkg_key(pname, eco_group), pver)
@@ -1555,10 +1831,14 @@ def _aggregate_by_source(raw_records: list) -> list:
                 pkg_map[dedup_k] = {
                     "name": pname,
                     "version": pver,
+                    "source_version": psrc_ver,
                     "is_meta": bool(it.get("is_meta")),
                 }
-            elif pname == pname.lower() and prev_p["name"] != prev_p["name"].lower():
-                prev_p["name"] = pname
+            else:
+                if pname == pname.lower() and prev_p["name"] != prev_p["name"].lower():
+                    prev_p["name"] = pname
+                if not it.get("source_inferred", True) and psrc_ver:
+                    prev_p["source_version"] = psrc_ver
 
         packages_list = sorted(pkg_map.values(), key=lambda p: (p["name"].lower(), p["version"]))
         affected_packages = sorted({p["name"] for p in packages_list if p["name"]}, key=str.lower)
@@ -1577,6 +1857,7 @@ def _aggregate_by_source(raw_records: list) -> list:
         all_engines = set()
         all_ecos = set()
         all_paths = []
+        engine_fix_details = {}
         best_sev = "UNKNOWN"
         max_epss = 0.0
         max_risk = 0.0
@@ -1588,6 +1869,17 @@ def _aggregate_by_source(raw_records: list) -> list:
         for it in items:
             all_engines.update(it.get("engines") or ())
             all_ecos.update(it.get("ecos") or ())
+            for eng_k, det_v in (it.get("engine_fix_details") or {}).items():
+                prev_det = engine_fix_details.get(eng_k)
+                if prev_det is None:
+                    engine_fix_details[eng_k] = dict(det_v)
+                else:
+                    if det_v.get("state") == "fixed":
+                        prev_det["state"] = "fixed"
+                    elif prev_det.get("state") in ("", "unknown") and det_v.get("state") in ("not-fixed", "wont-fix"):
+                        prev_det["state"] = det_v["state"]
+                    if det_v.get("fixed_version"):
+                        prev_det["fixed_version"] = pick_best_fixed(prev_det.get("fixed_version") or "", det_v["fixed_version"], use_dpkg=use_dpkg)
             for sp in it.get("source_paths") or ():
                 if sp and sp not in all_paths:
                     all_paths.append(sp)
@@ -1612,16 +1904,16 @@ def _aggregate_by_source(raw_records: list) -> list:
                 fv = (it.get("fixed_version") or "").strip()
                 if fv:
                     if merged_is_meta:
-                        fixed_ver = pick_best_fixed(fixed_ver, fv)
+                        fixed_ver = pick_best_fixed(fixed_ver, fv, use_dpkg=use_dpkg)
                     else:
-                        fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver), rep_ver)
+                        fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver, use_dpkg=use_dpkg), rep_ver)
         if not fixed_ver and is_fixed:
             # Allow fixed_ver from meta item if non-meta item lacked string but had fixed=True
             for it in items:
                 fv = (it.get("fixed_version") or "").strip()
-                if fv and (merged_is_meta or is_valid_fixed(fv, rep_ver)):
-                    fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver), rep_ver)
-        if not merged_is_meta and fixed_ver and not is_valid_fixed(fixed_ver, rep_ver):
+                if fv and (merged_is_meta or is_valid_fixed(fv, rep_ver, use_dpkg=use_dpkg)):
+                    fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver, use_dpkg=use_dpkg), rep_ver)
+        if not merged_is_meta and fixed_ver and not is_valid_fixed(fixed_ver, rep_ver, use_dpkg=use_dpkg):
             fixed_ver = ""
             is_fixed = False
 
@@ -1644,6 +1936,7 @@ def _aggregate_by_source(raw_records: list) -> list:
             "risk": max_risk,
             "ecos": all_ecos,
             "engines": all_engines,
+            "engine_fix_details": engine_fix_details,
             "title": title,
             "source_paths": all_paths,
             "packages": packages_list,
@@ -1652,6 +1945,206 @@ def _aggregate_by_source(raw_records: list) -> list:
         })
 
     return merged_list
+
+
+def _format_engine_fix_summary(engine_fix_details: dict) -> str:
+    if not isinstance(engine_fix_details, dict) or not engine_fix_details:
+        return ""
+    parts = []
+    for eng in sorted(engine_fix_details.keys()):
+        det = engine_fix_details[eng] or {}
+        st = str(det.get("state") or "unknown").strip()
+        fv = str(det.get("fixed_version") or "").strip()
+        if fv:
+            parts.append(f"{eng}: {st} ({fv})")
+        else:
+            parts.append(f"{eng}: {st}")
+    return "; ".join(parts)
+
+
+def _is_pro_osv_record(rec: dict) -> bool:
+    eco = str(rec.get("ecosystem") or "").strip()
+    avail = str(rec.get("availability") or "").lower()
+    return eco.startswith("Ubuntu:Pro:") or ("ubuntu pro" in avail)
+
+
+def resolve_fix_status(
+    rec: dict,
+    *,
+    is_ubuntu_target: bool = False,
+    ubuntu_release: str = "",
+    ubuntu_db=None,
+) -> dict:
+    """Resolve P0-1 fix_status and fix_source after kernel separation and source-package merge.
+    Ubuntu deb packages always prioritize Canonical official OSV records over engine fix states.
+    Excludes linux-meta* from version comparison and requires ALL non-meta versions >= max_fixed for not_affected.
+    """
+    eng_summary = _format_engine_fix_summary(rec.get("engine_fix_details") or {})
+    eco_group = rec.get("eco_group") or "unknown"
+
+    if is_ubuntu_target and eco_group == "deb":
+        if ubuntu_db is None or not ubuntu_db.is_available():
+            return {
+                "fix_status": "unknown",
+                "fix_source": "ubuntu_db_missing",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
+        if not ubuntu_release:
+            return {
+                "fix_status": "unknown",
+                "fix_source": "ubuntu_version_unknown",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
+        src_pkg = (rec.get("source_package") or "").strip().lower()
+        if not src_pkg:
+            return {
+                "fix_status": "unknown",
+                "fix_source": "canonical_osv",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
+
+        # Trap 3: exclude linux-meta / linux-meta-* from version comparison
+        comparable_versions = []
+        seen_vers = set()
+        for p in rec.get("packages") or []:
+            if not isinstance(p, dict):
+                continue
+            pname = str(p.get("name") or "").strip()
+            if p.get("is_meta") or is_meta_kernel_pkg(src_pkg, pname):
+                continue
+            cand_v = str(p.get("source_version") or p.get("version") or "").strip()
+            if cand_v and cand_v not in seen_vers:
+                seen_vers.add(cand_v)
+                comparable_versions.append(cand_v)
+
+        if not comparable_versions:
+            return {
+                "fix_status": "unknown",
+                "fix_source": "canonical_osv",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
+
+        osv_recs = ubuntu_db.lookup(ubuntu_release, src_pkg, rec.get("id") or "")
+        if not osv_recs:
+            return {
+                "fix_status": "unknown",
+                "fix_source": "canonical_osv",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
+
+        prio = next((str(r.get("ubuntu_priority") or "").strip() for r in osv_recs if r.get("ubuntu_priority")), "")
+        all_fixed = [str(r.get("fixed") or "").strip() for r in osv_recs if str(r.get("fixed") or "").strip() and not _is_commit_hash(str(r.get("fixed") or ""))]
+        if not all_fixed:
+            return {
+                "fix_status": "none",
+                "fix_source": "canonical_osv",
+                "fixed": False,
+                "fixed_version": "",
+                "ubuntu_priority": prio,
+                "engine_fix_summary": eng_summary,
+            }
+
+        std_fixed = [
+            str(r.get("fixed") or "").strip()
+            for r in osv_recs
+            if (not _is_pro_osv_record(r)) and str(r.get("fixed") or "").strip() and not _is_commit_hash(str(r.get("fixed") or ""))
+        ]
+        pro_fixed = [
+            str(r.get("fixed") or "").strip()
+            for r in osv_recs
+            if _is_pro_osv_record(r) and str(r.get("fixed") or "").strip() and not _is_commit_hash(str(r.get("fixed") or ""))
+        ]
+
+        max_all_fixed = max(all_fixed, key=cmp_to_key(dpkg_ver_cmp))
+        ref_installed = comparable_versions[0]
+
+        if all(dpkg_ver_cmp(iv, max_all_fixed) >= 0 for iv in comparable_versions):
+            return {
+                "fix_status": "not_affected",
+                "fix_source": "canonical_osv",
+                "fixed": False,
+                "fixed_version": _clean_fixed_display(max_all_fixed, ref_installed),
+                "ubuntu_priority": prio,
+                "engine_fix_summary": eng_summary,
+            }
+
+        if std_fixed:
+            max_std = max(std_fixed, key=cmp_to_key(dpkg_ver_cmp))
+            if any(dpkg_ver_cmp(max_std, iv) > 0 for iv in comparable_versions):
+                return {
+                    "fix_status": "available",
+                    "fix_source": "canonical_osv",
+                    "fixed": True,
+                    "fixed_version": _clean_fixed_display(max_std, ref_installed),
+                    "ubuntu_priority": prio,
+                    "engine_fix_summary": eng_summary,
+                }
+
+        if pro_fixed:
+            max_pro = max(pro_fixed, key=cmp_to_key(dpkg_ver_cmp))
+            if any(dpkg_ver_cmp(max_pro, iv) > 0 for iv in comparable_versions):
+                return {
+                    "fix_status": "pro",
+                    "fix_source": "canonical_osv",
+                    "fixed": True,
+                    "fixed_version": _clean_fixed_display(max_pro, ref_installed),
+                    "ubuntu_priority": prio,
+                    "engine_fix_summary": eng_summary,
+                }
+
+        return {
+            "fix_status": "unknown",
+            "fix_source": "canonical_osv",
+            "fixed": False,
+            "fixed_version": "",
+            "ubuntu_priority": prio,
+            "engine_fix_summary": eng_summary,
+        }
+
+    # Non-Ubuntu target or non-deb package: rely on engine-reported fix status
+    if rec.get("fixed"):
+        return {
+            "fix_status": "available",
+            "fix_source": "engine",
+            "fixed": True,
+            "fixed_version": str(rec.get("fixed_version") or "").strip(),
+            "ubuntu_priority": "",
+            "engine_fix_summary": eng_summary,
+        }
+    eng_details = rec.get("engine_fix_details") or {}
+    grype_det = eng_details.get("grype") or {}
+    if str(grype_det.get("state") or "").strip().lower() in ("not-fixed", "wont-fix"):
+        return {
+            "fix_status": "none",
+            "fix_source": "engine",
+            "fixed": False,
+            "fixed_version": "",
+            "ubuntu_priority": "",
+            "engine_fix_summary": eng_summary,
+        }
+    return {
+        "fix_status": "unknown",
+        "fix_source": "engine",
+        "fixed": False,
+        "fixed_version": "",
+        "ubuntu_priority": "",
+        "engine_fix_summary": eng_summary,
+    }
 
 
 def _round_robin_by_target(items: list, limit: int) -> list:
@@ -1680,14 +2173,22 @@ def _round_robin_by_target(items: list, limit: int) -> list:
 
 def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
     fixable = [r for r in rows if r["fixed"]]
-    unfixable = [r for r in rows if not r["fixed"]]
+    active_unfixable = [r for r in rows if (not r["fixed"]) and r.get("fix_status") != "not_affected"]
+    not_affected = [r for r in rows if r.get("fix_status") == "not_affected"]
     if len(fixable) > max_rows:
         selected = _round_robin_by_target(fixable, max_rows)
     else:
         selected = list(fixable)
         rem = max_rows - len(selected)
-        selected.extend(_round_robin_by_target(unfixable, rem))
+        if len(active_unfixable) > rem:
+            selected.extend(_round_robin_by_target(active_unfixable, rem))
+        else:
+            selected.extend(active_unfixable)
+            rem2 = max_rows - len(selected)
+            if rem2 > 0:
+                selected.extend(_round_robin_by_target(not_affected, rem2))
     selected.sort(key=lambda r: (
+        1 if r.get("fix_status") == "not_affected" else 0,
         1 if r["excepted"] else 0,
         -(1 if r["fixed"] else 0),
         -r["engine_count"],
@@ -2124,6 +2625,8 @@ def update_reports_index(reports_root: str):
             "hosts": doc.get("targets") or [],
             "active_count": kpis.get("active_findings", 0),
             "high_fixable": kpis.get("high_fixable", 0),
+            "fixable_total": kpis.get("fixable_total", 0),
+            "fix_pro": kpis.get("fix_pro", 0),
             "report_url": f"{dname}/report.html",
         })
     entries.sort(key=lambda e: (e["generated_at"], e["dir"]), reverse=True)
@@ -2131,7 +2634,7 @@ def update_reports_index(reports_root: str):
     _atomic_write(idx_path, lambda f: json.dump(entries, f, ensure_ascii=False, indent=2))
 
 
-def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", today_str: str = ""):
+def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", today_str: str = "", ubuntu_db: str = ""):
     ref_today = (today_str or "").strip() or today_tpe()
     raw_dir = os.path.join(report_dir, "raw")
     targets = load_json_safe(os.path.join(report_dir, "targets.json"))
@@ -2156,10 +2659,12 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             epkg = str(e.get("package") or "*").strip() or "*"
             invalid_exc_warnings.append(f"例外規則 {eid}（{etgt} / {epkg}）到期日格式錯誤：「{exp_raw}」（已視為失效）")
 
+    ubuntu_db_path = resolve_ubuntu_db_path(ubuntu_db)
     findings = {}
     engine_counts = Counter()
     raw_totals = {}
     runtimes = {}
+    ubuntu_targets = {}
     packages_by_target = {}
     target_engines = {}
     other_kernels_by_target = {}
@@ -2173,12 +2678,15 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         runtimes[name] = rt
         target_engines[name] = verify_target_engines(raw_dir, name)
         sbom_path = os.path.join(raw_dir, f"{name}.cdx.json")
+        trivy_path = os.path.join(raw_dir, f"{name}-trivy.json")
         packages_by_target[name] = extract_packages_from_sbom(sbom_path)
+
+        ubuntu_info = detect_ubuntu_release(rt, kind, tsrc, sbom_path=sbom_path, trivy_path=trivy_path)
 
         is_container = _is_container_kind(kind)
         raw_kernel = rt.get("kernel_running") or ""
         run_info = None if is_container else parse_uname_r(raw_kernel)
-        is_ubuntu_host = "ubuntu" in (rt.get("os_pretty") or "").lower()
+        is_ubuntu_host = bool(ubuntu_info["is_ubuntu"]) or ("ubuntu" in (rt.get("os_pretty") or "").lower() and not is_container)
         if is_container:
             rt["kernel_unknown"] = False
         elif not _has_uname_r(raw_kernel):
@@ -2200,7 +2708,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         }
 
         for eng, parser_fn, raw_path in (
-            ("trivy", parse_trivy, os.path.join(raw_dir, f"{name}-trivy.json")),
+            ("trivy", parse_trivy, trivy_path),
             ("grype", parse_grype, os.path.join(raw_dir, f"{name}-grype.json")),
             ("osv", parse_osv, os.path.join(raw_dir, f"{name}-osv.json")),
         ):
@@ -2227,6 +2735,33 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 engine_counts.update(local_ec)
                 raw_totals.update(local_rt)
 
+        # If OS was not identified by os-release/SBOM/Trivy Metadata, check whether deb findings explicitly say ubuntu
+        if not ubuntu_info["is_ubuntu"] and ubuntu_info["source"] == "none":
+            has_ubuntu_deb = any(
+                rec.get("target") == name
+                and rec.get("eco_group") == "deb"
+                and (
+                    rec.get("is_ubuntu_pkg")
+                    or any("ubuntu" in str(e).lower() for e in (rec.get("ecos") or ()))
+                )
+                for rec in findings.values()
+            )
+            if has_ubuntu_deb:
+                ubuntu_info = {"is_ubuntu": True, "release": "", "source": "deb_ecosystem_hint"}
+
+        ubuntu_targets[name] = ubuntu_info
+
+        # P1-4: dynamically calculate Ubuntu support status & EOL from data/ubuntu_releases.json
+        if ubuntu_info["is_ubuntu"]:
+            sup = ubuntu_status.compute_ubuntu_support(ubuntu_info["release"], today_str=ref_today)
+            rt["eol"] = bool(sup["eol"])
+            rt["eol_note"] = str(sup["eol_note"])
+            rt["ubuntu_release"] = ubuntu_info["release"]
+            rt["ubuntu_support_status"] = sup["status"]
+        else:
+            rt["ubuntu_release"] = ""
+            rt["ubuntu_support_status"] = ""
+
         newer_kpkgs, other_kpkgs = detect_installed_kernel_states(
             kind, run_info, dpkg_info, sbom_info, findings, name,
         )
@@ -2240,7 +2775,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         other_kernels_by_target[name] = other_kpkgs
 
     # Strict P0-3 processing order:
-    # Step 2: Exclude other_kernel / container_kernel FIRST before source-package aggregation & exception evaluation
+    # Step 2: Exclude other_kernel / container_kernel FIRST before source-package aggregation & fix/exception evaluation
     excluded_kernel_states = ("other_kernel", "container_kernel")
     other_kernel_raw = [rec for rec in findings.values() if rec.get("kernel_state") in excluded_kernel_states]
     active_candidate_raw = [rec for rec in findings.values() if rec.get("kernel_state") not in excluded_kernel_states]
@@ -2249,82 +2784,105 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     other_kernel_merged = _aggregate_by_source(other_kernel_raw)
     merged_candidates = _aggregate_by_source(active_candidate_raw)
 
-    def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
-        if eval_exc:
-            exc_eval = evaluate_exception(
-                exc_list,
-                rec["target"],
-                rec["id"],
-                rec["package"],
-                pkg_key=rec.get("pkg_key", ""),
-                today_str=ref_today,
-                source_package=rec.get("source_package", ""),
-                affected_packages=rec.get("affected_packages"),
+    udb = ubuntu_status.UbuntuStatusDB(db_path=ubuntu_db_path)
+    try:
+        def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
+            uinfo = ubuntu_targets.get(rec["target"]) or {"is_ubuntu": False, "release": ""}
+            fix_res = resolve_fix_status(
+                rec,
+                is_ubuntu_target=bool(uinfo.get("is_ubuntu")),
+                ubuntu_release=str(uinfo.get("release") or ""),
+                ubuntu_db=udb,
             )
-            exc = exc_eval["rule"] or {}
-        else:
-            exc_eval = {
-                "excepted": False,
-                "expired_exception": False,
-                "invalid_exception_date": False,
-                "in_triage": False,
-                "partial_exception": "",
+            fix_status = fix_res["fix_status"]
+            fix_source = fix_res["fix_source"]
+            eff_fixed = bool(fix_res["fixed"]) and fix_status in ("available", "pro")
+            eff_fixed_ver = fix_res["fixed_version"]
+
+            if eval_exc and fix_status != "not_affected":
+                exc_eval = evaluate_exception(
+                    exc_list,
+                    rec["target"],
+                    rec["id"],
+                    rec["package"],
+                    pkg_key=rec.get("pkg_key", ""),
+                    today_str=ref_today,
+                    source_package=rec.get("source_package", ""),
+                    affected_packages=rec.get("affected_packages"),
+                )
+                exc = exc_eval["rule"] or {}
+            else:
+                exc_eval = {
+                    "excepted": False,
+                    "expired_exception": False,
+                    "invalid_exception_date": False,
+                    "in_triage": False,
+                    "partial_exception": "",
+                }
+                exc = {}
+            eng_list = sorted(rec["engines"])
+            return {
+                "target": rec["target"],
+                "id": rec["id"],
+                "eco_group": rec.get("eco_group") or "unknown",
+                "source_package": rec.get("source_package") or rec["pkg_key"],
+                "source_version": rec.get("source_version") or rec["version"],
+                "source_inferred": bool(rec.get("source_inferred", True)),
+                "is_meta": bool(rec.get("is_meta", False)),
+                "kernel_state": rec.get("kernel_state") or "normal",
+                "package": rec["package"],
+                "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"], rec.get("eco_group", "")),
+                "version": rec["version"],
+                "fixed_version": eff_fixed_ver,
+                "fixed": eff_fixed,
+                "fix_status": fix_status,
+                "fix_source": fix_source,
+                "fix_status_label": FIX_STATUS_LABELS.get(fix_status, fix_status),
+                "fix_source_label": FIX_SOURCE_LABELS.get(fix_source, fix_source),
+                "ubuntu_priority": fix_res.get("ubuntu_priority") or "",
+                "engine_fix_summary": fix_res.get("engine_fix_summary") or "",
+                "severity": rec["severity"],
+                "epss": round(rec["epss"], 4),
+                "risk": round(rec["risk"], 2),
+                "ecos": sorted(rec["ecos"]),
+                "engines": eng_list,
+                "engine_count": len(eng_list),
+                "title": rec["title"],
+                "source_path": ", ".join(rec.get("source_paths") or []),
+                "packages": rec.get("packages") or [{"name": rec["package"], "version": rec["version"], "source_version": rec.get("source_version") or rec["version"], "is_meta": bool(rec.get("is_meta"))}],
+                "affected_packages": rec.get("affected_packages") or [rec["package"]],
+                "affected_packages_str": rec.get("affected_packages_str") or (f"{rec['package']}@{rec['version']}" if rec["version"] else rec["package"]),
+                "excepted": bool(exc_eval["excepted"]),
+                "expired_exception": bool(exc_eval["expired_exception"]),
+                "invalid_exception_date": bool(exc_eval["invalid_exception_date"]),
+                "in_triage": bool(exc_eval["in_triage"]),
+                "partial_exception": exc_eval["partial_exception"],
+                "exception_reason": exc.get("reason") or "",
+                "exception_expires": exc.get("expires") or "",
+                "exception_approver": str(exc.get("approver") or "").strip(),
+                "exception_ticket": str(exc.get("ticket") or "").strip(),
+                "exception_status": str(exc.get("status") or "").strip(),
             }
-            exc = {}
-        eng_list = sorted(rec["engines"])
-        return {
-            "target": rec["target"],
-            "id": rec["id"],
-            "eco_group": rec.get("eco_group") or "unknown",
-            "source_package": rec.get("source_package") or rec["pkg_key"],
-            "source_version": rec.get("source_version") or rec["version"],
-            "source_inferred": bool(rec.get("source_inferred", True)),
-            "is_meta": bool(rec.get("is_meta", False)),
-            "kernel_state": rec.get("kernel_state") or "normal",
-            "package": rec["package"],
-            "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"], rec.get("eco_group", "")),
-            "version": rec["version"],
-            "fixed_version": rec["fixed_version"],
-            "fixed": rec["fixed"],
-            "severity": rec["severity"],
-            "epss": round(rec["epss"], 4),
-            "risk": round(rec["risk"], 2),
-            "ecos": sorted(rec["ecos"]),
-            "engines": eng_list,
-            "engine_count": len(eng_list),
-            "title": rec["title"],
-            "source_path": ", ".join(rec.get("source_paths") or []),
-            "packages": rec.get("packages") or [{"name": rec["package"], "version": rec["version"], "is_meta": bool(rec.get("is_meta"))}],
-            "affected_packages": rec.get("affected_packages") or [rec["package"]],
-            "affected_packages_str": rec.get("affected_packages_str") or (f"{rec['package']}@{rec['version']}" if rec["version"] else rec["package"]),
-            "excepted": bool(exc_eval["excepted"]),
-            "expired_exception": bool(exc_eval["expired_exception"]),
-            "invalid_exception_date": bool(exc_eval["invalid_exception_date"]),
-            "in_triage": bool(exc_eval["in_triage"]),
-            "partial_exception": exc_eval["partial_exception"],
-            "exception_reason": exc.get("reason") or "",
-            "exception_expires": exc.get("expires") or "",
-            "exception_approver": str(exc.get("approver") or "").strip(),
-            "exception_ticket": str(exc.get("ticket") or "").strip(),
-            "exception_status": str(exc.get("status") or "").strip(),
-        }
 
-    # Step 4: Evaluate exceptions LAST
-    rows = []
-    exc_hit_count = 0
-    expired_exc_count = 0
-    for rec in merged_candidates:
-        item = _build_row_item(rec, eval_exc=True)
-        if item["excepted"]:
-            exc_hit_count += 1
-        if item["expired_exception"]:
-            expired_exc_count += 1
-        rows.append(item)
+        # Step 4: Evaluate fix status & exceptions
+        rows = []
+        exc_hit_count = 0
+        expired_exc_count = 0
+        for rec in merged_candidates:
+            item = _build_row_item(rec, eval_exc=True)
+            if item["excepted"]:
+                exc_hit_count += 1
+            if item["expired_exception"]:
+                expired_exc_count += 1
+            rows.append(item)
 
-    other_kernel_rows = [_build_row_item(rec, eval_exc=False) for rec in other_kernel_merged]
+        other_kernel_rows = [_build_row_item(rec, eval_exc=False) for rec in other_kernel_merged]
+    finally:
+        udb.close()
 
     def _row_sort_key(r):
         return (
+            1 if r.get("fix_status") == "not_affected" else 0,
             1 if r["excepted"] else 0,
             -r["engine_count"],
             -(1 if r["fixed"] else 0),
@@ -2350,25 +2908,32 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "SourcePath", "Title", "Excepted", "ExceptionReason",
             "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
             "SourcePackage", "KernelState", "AffectedPackages",
+            "FixStatus", "FixSource",
         ])
         for r in rows + other_kernel_rows:
             w.writerow([
                 csv_safe(r["target"]), csv_safe(r["id"]), csv_safe(r["package"]), csv_safe(r["version"]),
-                "yes" if r["fixed"] else "no", csv_safe(r["fixed_version"]), csv_safe(r["severity"]),
+                "yes" if r["fix_status"] in ("available", "pro") else "no", csv_safe(r["fixed_version"]), csv_safe(r["severity"]),
                 r["engine_count"], csv_safe(",".join(r["engines"])), f"{r['epss']:.4f}", f"{r['risk']:.2f}",
                 csv_safe(r["source_path"]), csv_safe(r["title"]),
                 "yes" if r["excepted"] else "no", csv_safe(r["exception_reason"]),
                 csv_safe(r["exception_status"]), csv_safe(r["exception_approver"]), csv_safe(r["exception_ticket"]),
                 csv_safe(r["source_package"]), csv_safe(r["kernel_state"]), csv_safe(r["affected_packages_str"]),
+                csv_safe(r["fix_status"]), csv_safe(r["fix_source"]),
             ])
 
     _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
 
-    active_rows = [r for r in rows if not r["excepted"]]
+    active_rows = [r for r in rows if (not r["excepted"]) and r.get("fix_status") != "not_affected"]
     sev_counts = Counter(r["severity"] for r in active_rows)
-    fixable_all = sum(1 for r in active_rows if r["fixed"])
+    fix_available_cnt = sum(1 for r in active_rows if r["fix_status"] == "available")
+    fix_pro_cnt = sum(1 for r in active_rows if r["fix_status"] == "pro")
+    fix_none_cnt = sum(1 for r in active_rows if r["fix_status"] == "none")
+    fix_unknown_cnt = sum(1 for r in active_rows if r["fix_status"] == "unknown")
+    not_affected_cnt = sum(1 for r in rows if r["fix_status"] == "not_affected")
+    fixable_all = fix_available_cnt + fix_pro_cnt
     unfixable_all = len(active_rows) - fixable_all
-    high_fixable = [r for r in active_rows if r["fixed"] and r["severity"] in ("CRITICAL", "HIGH")]
+    high_fixable = [r for r in active_rows if r["fix_status"] in ("available", "pro") and r["severity"] in ("CRITICAL", "HIGH")]
     consensus_3 = sum(1 for r in active_rows if r["engine_count"] >= 3)
     consensus_2 = sum(1 for r in active_rows if r["engine_count"] == 2)
     single_1 = sum(1 for r in active_rows if r["engine_count"] == 1)
@@ -2517,6 +3082,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "livepatch": rt["livepatch"],
             "eol": rt["eol"],
             "eol_note": rt["eol_note"],
+            "ubuntu_release": rt.get("ubuntu_release") or "",
+            "ubuntu_support_status": rt.get("ubuntu_support_status") or "",
             "owner": rt["host_owner"],
             "host_addr": rt["host_addr"],
             "host_port": rt["host_port"],
@@ -2591,12 +3158,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         for k, ag in sorted_actions[:6]
     ]
 
-    db_metadata = collect_db_metadata()
+    db_metadata = collect_db_metadata(ubuntu_db=ubuntu_db_path, today_str=ref_today)
     scan_mode = get_scan_mode()
 
     key_meta = {}
     excepted_meta = {}
     for r in rows:
+        if r.get("fix_status") == "not_affected":
+            continue
         eco_g = r.get("eco_group") or "unknown"
         src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
         pkg_key = r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
@@ -2615,6 +3184,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "severity": r["severity"],
                 "fixed": r["fixed"],
                 "fixed_version": r["fixed_version"],
+                "fix_status": r["fix_status"],
+                "fix_source": r["fix_source"],
                 "engines": list(r["engines"]),
             }
             if r["excepted"] or r.get("exception_reason"):
@@ -2651,6 +3222,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "active_findings": len(active_rows),
             "fixable_total": fixable_all,
             "unfixable_total": unfixable_all,
+            "fix_available": fix_available_cnt,
+            "fix_pro": fix_pro_cnt,
+            "fix_none": fix_none_cnt,
+            "fix_unknown": fix_unknown_cnt,
+            "not_affected": not_affected_cnt,
             "high_fixable": len(high_fixable),
             "reboot_required": reboot_count,
             "eol_targets": eol_count,
@@ -2965,6 +3541,15 @@ footer a { color:var(--aub2); }
           <option value="2">2 套以上共報</option>
           <option value="3">3 套都報</option>
         </select>
+        <select id="fFixStatus">
+          <option value="active">待處理（不含官方判定已修補）</option>
+          <option value="all">全部修補狀態（含官方判定已修補）</option>
+          <option value="available">一般更新可修</option>
+          <option value="pro">需 Ubuntu Pro</option>
+          <option value="none">目前沒有修補</option>
+          <option value="unknown">未確認</option>
+          <option value="not_affected">官方判定已修補</option>
+        </select>
         <label class="small"><input type="checkbox" id="fFixed"> 只看可修補</label>
         <label class="small"><input type="checkbox" id="fExc"> 顯示已接受例外</label>
         <a class="btn-csv" href="./findings.csv" download="findings.csv">下載完整清單（CSV）</a>
@@ -3083,6 +3668,10 @@ const k = DATA.kpis;
 document.getElementById('kpiBox').innerHTML = [
   ['受檢主機／映像', k.target_count, ''],
   ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
+  ['一般更新可修', k.fix_available || 0, ''],
+  ['需 Ubuntu Pro', k.fix_pro || 0, (k.fix_pro || 0) > 0 ? 'warn' : ''],
+  ['未確認', k.fix_unknown || 0, (k.fix_unknown || 0) > 0 ? 'warn' : ''],
+  ['官方判定已修補', k.not_affected || 0, 'ok'],
   ['掃描不完整', k.incomplete_targets || 0, (k.incomplete_targets || 0) > 0 ? 'warn' : ''],
   ['待重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
   ['已過支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
@@ -3119,9 +3708,11 @@ document.getElementById('chartsBox').innerHTML = [
     { label: 'MEDIUM', value: sc.MEDIUM || 0, color: '#D49A00' },
     { label: 'LOW／其他', value: (sc.LOW || 0) + (sc.NEGLIGIBLE || 0) + (sc.UNKNOWN || 0), color: '#8C8C8C' },
   ]),
-  donutCard('是否已有修補', [
-    { label: '已有修補版', value: k.fixable_total || 0, color: '#0E8420' },
-    { label: '暫無修補版', value: k.unfixable_total || 0, color: '#9E9E9E' },
+  donutCard('修補狀態分類', [
+    { label: '一般更新可修', value: k.fix_available || 0, color: '#0E8420' },
+    { label: '需 Ubuntu Pro', value: k.fix_pro || 0, color: '#E95420' },
+    { label: '目前沒有修補', value: k.fix_none || 0, color: '#666666' },
+    { label: '未確認', value: k.fix_unknown || 0, color: '#D49A00' },
   ]),
 ].join('');
 
@@ -3164,7 +3755,7 @@ document.getElementById('engCompareBox').innerHTML = [
     : `<div class="eng-stats">
         <div class="eng-stat"><div class="n">${st.total || 0}</div><div class="t">總計</div></div>
         <div class="eng-stat"><div class="n fix">${st.fixable || 0}</div><div class="t">可修補</div></div>
-        <div class="eng-stat"><div class="n unfix">${st.unfixable || 0}</div><div class="t">暫無修補</div></div>
+        <div class="eng-stat"><div class="n unfix">${st.unfixable || 0}</div><div class="t">無修補／未確認</div></div>
       </div>`;
   return `<div class="eng-card">
     <div class="eng-head"><span class="eng-title">${esc(label)}</span>${ver}</div>
@@ -3327,14 +3918,40 @@ function renderModSearch() {
 document.getElementById('modSearch').addEventListener('input', renderModSearch);
 renderModSearch();
 
+const FIX_STATUS_TEXT = {
+  available: '一般更新可修',
+  pro: '需 Ubuntu Pro',
+  none: '目前沒有修補',
+  unknown: '未確認',
+  not_affected: '官方判定已修補',
+};
+const FIX_SOURCE_TEXT = {
+  canonical_osv: 'Canonical 官方',
+  ubuntu_db_missing: '無官方索引',
+  ubuntu_version_unknown: '版本未確認',
+  engine: '依引擎回報',
+};
+function fmtFixCell(r) {
+  const fs = r.fix_status || (r.fixed ? 'available' : 'unknown');
+  const fsTxt = FIX_STATUS_TEXT[fs] || fs;
+  const srcTxt = FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '';
+  const pillCls = fs === 'available' ? 'ok' : (fs === 'pro' ? 'eol-alert' : (fs === 'not_affected' ? 'ok' : (fs === 'none' ? 'exc' : 'warn')));
+  const verLine = r.fixed_version ? `<div class="mono wrap-any" style="margin-top:2px;">${esc(r.fixed_version)}</div>` : '';
+  const srcLine = srcTxt ? `<div class="small">${esc(srcTxt)}</div>` : '';
+  return `<span class="pill ${pillCls}">${esc(fsTxt)}</span>${verLine}${srcLine}`;
+}
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
 let page = 1; const PAGE_SIZE = 50; let filtered = []; let engFilterMode = 'all';
 function renderTable() {
   const q = document.getElementById('q').value.trim().toLowerCase();
   const t = fT.value, s = document.getElementById('fSev').value, e = parseInt(document.getElementById('fEng').value, 10);
+  const ffs = document.getElementById('fFixStatus').value;
   const fx = document.getElementById('fFixed').checked, ex = document.getElementById('fExc').checked;
   filtered = DATA.rows.filter(r => {
+    const fs = r.fix_status || (r.fixed ? 'available' : 'unknown');
+    if (ffs === 'active' && fs === 'not_affected') return false;
+    else if (ffs !== 'active' && ffs !== 'all' && fs !== ffs) return false;
     if (!ex && r.excepted) return false;
     if (t && r.target !== t) return false;
     if (s && r.severity !== s) return false;
@@ -3344,7 +3961,7 @@ function renderTable() {
     if (fx && !r.fixed) return false;
     if (q) {
       const affStr = (r.packages || []).map(p => p.name).join(' ');
-      if (!(r.id + ' ' + r.package + ' ' + (r.source_package || '') + ' ' + (r.eco_group || '') + ' ' + affStr + ' ' + r.title + ' ' + r.target).toLowerCase().includes(q)) return false;
+      if (!(r.id + ' ' + r.package + ' ' + (r.source_package || '') + ' ' + (r.eco_group || '') + ' ' + affStr + ' ' + r.title + ' ' + r.target + ' ' + (FIX_STATUS_TEXT[fs] || '')).toLowerCase().includes(q)) return false;
     }
     return true;
   });
@@ -3387,13 +4004,14 @@ function renderTable() {
       <td class="nowrap">${esc(r.target)}</td>
       <td class="mono nowrap">${esc(r.id)} ${excTags}</td>
       <td class="mono wrap-any">${esc(r.package)}${multiPkgHint}<br><span class="small">${esc(r.version)}</span></td>
-      <td class="mono wrap-any">${r.fixed ? esc(r.fixed_version || '有修補版') : '<span class="small">暫無</span>'}</td>
+      <td class="mono wrap-any">${fmtFixCell(r)}</td>
       <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
       <td class="nowrap"><span class="pill eng">${r.engine_count}/3</span> <span class="small">${esc(r.engines.join(','))}</span></td>
       <td class="small nowrap">${r.epss ? (r.epss*100).toFixed(2)+'%' : '-'} / ${r.risk ? r.risk.toFixed(2) : '-'}</td>
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
+      <div style="margin-top:4px;"><strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
@@ -3475,7 +4093,7 @@ document.getElementById('fEng').addEventListener('input', () => {
   page = 1;
   renderTable();
 });
-['q','fTarget','fSev','fFixed','fExc'].forEach(id => document.getElementById(id).addEventListener('input', () => { page = 1; renderTable(); }));
+['q','fTarget','fSev','fFixStatus','fFixed','fExc'].forEach(id => document.getElementById(id).addEventListener('input', () => { page = 1; renderTable(); }));
 document.getElementById('prevPage').addEventListener('click', () => { if (page > 1) { page--; renderTable(); } });
 document.getElementById('nextPage').addEventListener('click', () => { page++; renderTable(); });
 renderTable();
@@ -3523,7 +4141,18 @@ function renderUnmatchedCard(unmatchedCur, unmatchedBase) {
 
 function renderFixLabel(item, hasFixMeta) {
   if (hasFixMeta === false || typeof item.fixed !== 'boolean') return '<span class="small">-</span>';
-  return item.fixed ? '<span class="pill ok">可修補</span>' : '<span class="pill exc">暫無修補</span>';
+  const fsText = {
+    available: '一般更新可修',
+    pro: '需 Ubuntu Pro',
+    none: '目前沒有修補',
+    unknown: '未確認',
+    not_affected: '官方判定已修補',
+  };
+  if (item.fix_status && fsText[item.fix_status]) {
+    const cls = item.fixed ? (item.fix_status === 'pro' ? 'eol-alert' : 'ok') : (item.fix_status === 'unknown' ? 'warn' : 'exc');
+    return `<span class="pill ${cls}">${esc(fsText[item.fix_status])}</span>`;
+  }
+  return item.fixed ? '<span class="pill ok">可修補</span>' : '<span class="pill exc">無修補／未確認</span>';
 }
 
 function renderDiffList(diffData, emptyMsg, engineFallback) {
@@ -3607,7 +4236,7 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
     const fixPills = hasFix ? `
       <span class="pill ${hd.added_fixable_count > 0 ? 'warn' : 'ok'}">可修補 -${hd.resolved_fixable_count} / +${hd.added_fixable_count}</span>
       <span class="pill ${(hd.cur_high_fixable || 0) > (hd.prev_high_fixable || 0) ? 'crit' : 'eng'}">高危可修 ${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</span>
-      <span class="pill exc">暫無修補 ${hd.resolved_unfixable_count > 0 ? `-${hd.resolved_unfixable_count} / ` : ''}+${hd.added_unfixable_count}</span>
+      <span class="pill exc">無修補／未確認 ${hd.resolved_unfixable_count > 0 ? `-${hd.resolved_unfixable_count} / ` : ''}+${hd.added_unfixable_count}</span>
     ` : '';
     const excPills = [
       reenteredCnt > 0 ? `<span class="pill warn">例外失效，重新列入 +${reenteredCnt}</span>` : '',
@@ -3616,7 +4245,7 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
     const fixSummaryBanner = hasFix ? `
       <div class="diff-fix-summary">
         <span><strong>可修補變化：</strong>已解決 <strong>${hd.resolved_fixable_count}</strong>／新增 <strong>${hd.added_fixable_count}</strong>（高危可修 <strong>${hd.prev_high_fixable ?? 0} → ${hd.cur_high_fixable ?? 0}</strong>）</span>
-        <span><strong>暫無修補變化：</strong>已解決 <strong>${hd.resolved_unfixable_count}</strong>／新增 <strong>${hd.added_unfixable_count}</strong></span>
+        <span><strong>無修補／未確認變化：</strong>已解決 <strong>${hd.resolved_unfixable_count}</strong>／新增 <strong>${hd.added_unfixable_count}</strong></span>
       </div>
     ` : '';
     const accLevel = hasFix
@@ -4329,13 +4958,35 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: report_gen.py report <report_dir> <exceptions.json> [prev_summary_or_reports_root] | diff <base_summary.json> <new_summary.json> <out_dir>", file=sys.stderr)
+        print("Usage: report_gen.py report <report_dir> <exceptions.json> [prev_summary_or_reports_root] [--ubuntu-db PATH] | diff <base_summary.json> <new_summary.json> <out_dir>", file=sys.stderr)
         sys.exit(2)
     if sys.argv[1] == "report":
+        pos_args = []
+        ubuntu_db_arg = ""
+        raw_args = sys.argv[2:]
+        i = 0
+        while i < len(raw_args):
+            arg = raw_args[i]
+            if arg == "--ubuntu-db":
+                if i + 1 >= len(raw_args):
+                    print("ERROR: --ubuntu-db requires a path argument", file=sys.stderr)
+                    sys.exit(2)
+                ubuntu_db_arg = raw_args[i + 1]
+                i += 2
+            elif arg.startswith("--ubuntu-db="):
+                ubuntu_db_arg = arg.split("=", 1)[1]
+                i += 1
+            else:
+                pos_args.append(arg)
+                i += 1
+        if not pos_args:
+            print("Usage: report_gen.py report <report_dir> <exceptions.json> [prev_summary_or_reports_root] [--ubuntu-db PATH]", file=sys.stderr)
+            sys.exit(2)
         cmd_report(
-            sys.argv[2],
-            sys.argv[3] if len(sys.argv) > 3 else "",
-            sys.argv[4] if len(sys.argv) > 4 else "",
+            pos_args[0],
+            pos_args[1] if len(pos_args) > 1 else "",
+            pos_args[2] if len(pos_args) > 2 else "",
+            ubuntu_db=ubuntu_db_arg,
         )
     elif sys.argv[1] == "diff":
         cmd_diff(sys.argv[2], sys.argv[3], sys.argv[4])

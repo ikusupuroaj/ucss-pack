@@ -41,8 +41,9 @@ mkdir -p "$BIN_DIR" "$CACHE_DIR" "$REPORT_ROOT" "$EXC_DIR" "$WORK_DIR" "$COLLECT
 export TRIVY_CACHE_DIR="${CACHE_DIR}/trivy"
 export GRYPE_DB_CACHE_DIR="${CACHE_DIR}/grype"
 export OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}/osv"
+export UCSS_UBUNTU_DB="${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}"
 export GRYPE_DB_AUTO_UPDATE=false
-mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
+mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY" "${CACHE_DIR}/ubuntu"
 
 TUI=""
 if [ -t 0 ] && [ -t 1 ]; then
@@ -413,6 +414,15 @@ run_update_selected() {
     install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
     printf '[提醒] OSV-Scanner：Python/Node 自動更新輕量庫；\n       大型 OS SBOM 走 api.osv.dev。\n' | log_out
   fi
+  if [[ "$selected" == *"trivy"* ]] || [[ "$selected" == *"grype"* ]] || [[ "$selected" == *"osv"* ]]; then
+    emit 95 "正在更新 Canonical Ubuntu 官方漏洞狀態索引..."
+    local ubuntu_db_path="${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}"
+    if python3 "${PACK_DIR}/ubuntu_status.py" update --db "$ubuntu_db_path" 2>&1 | log_out; then
+      echo "[完成] Canonical Ubuntu 官方漏洞狀態索引已更新" | log_out
+    else
+      echo "[警告] Canonical Ubuntu 官方漏洞狀態索引更新失敗，保留既有索引（若有）" | log_out
+    fi
+  fi
   emit 100 "安裝／更新完成。"
 }
 
@@ -557,19 +567,28 @@ menu_update() {
 
 collect_local_runtime() {
   local out_json="$1"
-  python3 - "$out_json" <<'PY'
+  python3 - "$out_json" "$PACK_DIR" <<'PY'
 import hashlib, json, os, shutil, subprocess, sys
-out = sys.argv[1]
+out, pack_dir = sys.argv[1], sys.argv[2]
+if pack_dir not in sys.path:
+    sys.path.insert(0, pack_dir)
+import ubuntu_status
 def run(cmd):
     try:
         return subprocess.check_output(cmd, shell=True, stderr=subprocess.DEVNULL, text=True).strip()
     except Exception:
         return ""
 os_pretty = ""
+os_id = ""
+os_version_id = ""
 if os.path.exists("/etc/os-release"):
-    for ln in open("/etc/os-release"):
+    for ln in open("/etc/os-release", errors="replace"):
         if ln.startswith("PRETTY_NAME="):
-            os_pretty = ln.split("=", 1)[1].strip().strip('"')
+            os_pretty = ln.split("=", 1)[1].strip().strip('"').strip("'")
+        elif ln.startswith("ID="):
+            os_id = ln.split("=", 1)[1].strip().strip('"').strip("'")
+        elif ln.startswith("VERSION_ID="):
+            os_version_id = ln.split("=", 1)[1].strip().strip('"').strip("'")
 mid = ""
 if os.path.exists("/etc/machine-id"):
     mid = open("/etc/machine-id").read().strip()
@@ -581,15 +600,23 @@ mods = sorted({ln.split()[0] for ln in run("lsmod").splitlines()[1:] if ln.split
 lp = "未安裝"
 if shutil.which("canonical-livepatch"):
     lp = "已安裝" if run("canonical-livepatch status --format json") else "已安裝（未啟用或無權限）"
+eol = False
+eol_note = ""
+if os_id.lower() == "ubuntu":
+    sup = ubuntu_status.compute_ubuntu_support(os_version_id)
+    eol = bool(sup.get("eol"))
+    eol_note = str(sup.get("eol_note") or "")
 data = {
     "target_uid": target_uid,
     "os_pretty": os_pretty or "Linux",
+    "os_id": os_id,
+    "os_version_id": os_version_id,
     "kernel_running": run("uname -r") or "N/A",
     "reboot_required": reboot,
     "reboot_pkgs": reboot_pkgs,
     "livepatch": lp,
-    "eol": ("20.04" in os_pretty),
-    "eol_note": "已過標準支援，建議規劃升級或評估 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
+    "eol": eol,
+    "eol_note": eol_note,
     "modules": mods,
 }
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
@@ -598,15 +625,24 @@ PY
 
 collect_dir_runtime() {
   local src_dir="$1" out_json="$2"
-  python3 - "$src_dir" "$out_json" <<'PY'
+  python3 - "$src_dir" "$out_json" "$PACK_DIR" <<'PY'
 import hashlib, json, os, sys
-src, out = sys.argv[1], sys.argv[2]
+src, out, pack_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+if pack_dir not in sys.path:
+    sys.path.insert(0, pack_dir)
+import ubuntu_status
 os_pretty = "Unknown"
+os_id = ""
+os_version_id = ""
 osrel = os.path.join(src, "etc/os-release")
 if os.path.exists(osrel):
     for ln in open(osrel, errors="replace"):
         if ln.startswith("PRETTY_NAME="):
-            os_pretty = ln.split("=", 1)[1].strip().strip('"')
+            os_pretty = ln.split("=", 1)[1].strip().strip('"').strip("'")
+        elif ln.startswith("ID="):
+            os_id = ln.split("=", 1)[1].strip().strip('"').strip("'")
+        elif ln.startswith("VERSION_ID="):
+            os_version_id = ln.split("=", 1)[1].strip().strip('"').strip("'")
 mid = ""
 for mpath in (os.path.join(src, "meta/machine_id"), os.path.join(src, "etc/machine-id")):
     if os.path.exists(mpath):
@@ -646,15 +682,23 @@ try:
     host_port = int(raw_port) if raw_port not in (None, "") else None
 except (TypeError, ValueError):
     host_port = None
+eol = False
+eol_note = ""
+if os_id.lower() == "ubuntu":
+    sup = ubuntu_status.compute_ubuntu_support(os_version_id)
+    eol = bool(sup.get("eol"))
+    eol_note = str(sup.get("eol_note") or "")
 data = {
     "target_uid": target_uid,
     "os_pretty": os_pretty,
+    "os_id": os_id,
+    "os_version_id": os_version_id,
     "kernel_running": kver,
     "reboot_required": reboot,
     "reboot_pkgs": [],
     "livepatch": lp,
-    "eol": ("20.04" in os_pretty),
-    "eol_note": "已過標準支援，建議規劃升級或評估 Ubuntu Pro ESM" if "20.04" in os_pretty else "",
+    "eol": eol,
+    "eol_note": eol_note,
     "modules": mods,
     "host_owner": str(host_info.get("owner") or "").strip(),
     "host_addr": str(host_info.get("host") or "").strip(),
@@ -1092,7 +1136,7 @@ PY
   emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
   write_tool_versions_json "${report_dir}/tool_versions.json"
   local rep_out warn_txt=""
-  rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT")"
+  rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT" --ubuntu-db "${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}")"
   if [ -n "$SCAN_WARN_LOG" ] && [ -s "$SCAN_WARN_LOG" ]; then
     warn_txt="$(cat "$SCAN_WARN_LOG")"
   fi
@@ -2084,7 +2128,7 @@ auto_clean_target() {
     rm -rf "${target:?}"/*
   fi
   if [ "$what" = "cache" ]; then
-    mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
+    mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY" "${CACHE_DIR}/ubuntu"
   fi
   echo "CLEAN_OK: ${what} (${target})"
 }

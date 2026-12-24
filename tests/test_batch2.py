@@ -18,7 +18,22 @@ if PACK_DIR not in sys.path:
     sys.path.insert(0, PACK_DIR)
 
 import report_gen  # noqa: E402
+import ubuntu_status  # noqa: E402
 import web_console  # noqa: E402
+
+
+def _make_test_ubuntu_db(tmp_dir: str, records: list) -> str:
+    import io, tarfile
+    tar_path = os.path.join(tmp_dir, "test_osv.tar")
+    db_path = os.path.join(tmp_dir, "test_status.sqlite")
+    with tarfile.open(tar_path, "w") as tf:
+        for idx, rec in enumerate(records):
+            raw_b = json.dumps(rec).encode("utf-8")
+            ti = tarfile.TarInfo(f"osv/cve/2026/UBUNTU-TEST-{idx}.json")
+            ti.size = len(raw_b)
+            tf.addfile(ti, io.BytesIO(raw_b))
+    ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+    return db_path
 
 
 def _extract_embedded_data(html_text: str) -> dict:
@@ -291,7 +306,18 @@ class TestBatch2EcosystemAndSourceResolution(unittest.TestCase):
                 ],
             )
 
-            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            db_path = _make_test_ubuntu_db(tmp, [{
+                "id": "UBUNTU-CVE-2026-31431",
+                "upstream": ["CVE-2026-31431"],
+                "modified": "2026-12-23T00:00:00Z",
+                "severity": [{"type": "Ubuntu", "score": "high"}],
+                "affected": [{
+                    "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "linux-kvm"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.4.0-1146.155"}]}],
+                    "ecosystem_specific": {"availability": "Available with Ubuntu Pro (Infra-only): https://ubuntu.com/pro"},
+                }],
+            }])
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
             with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
                 summary = json.load(f)
             with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
@@ -584,7 +610,18 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
                     },
                 ],
             )
-            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            db_path = _make_test_ubuntu_db(tmp, [{
+                "id": "UBUNTU-CVE-2026-9001",
+                "upstream": ["CVE-2026-9001"],
+                "modified": "2026-12-23T00:00:00Z",
+                "severity": [{"type": "Ubuntu", "score": "high"}],
+                "affected": [{
+                    "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "jinja2"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.1.2-1ubuntu1.1"}]}],
+                    "ecosystem_specific": {"availability": "No subscription required"},
+                }],
+            }])
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
             with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
                 summary = json.load(f)
             self.assertEqual(summary["kpis"]["active_findings"], 2)
