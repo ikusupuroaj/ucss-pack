@@ -972,15 +972,15 @@ def parse_kernel_pkg_name(pkg_name: str):
 
 
 def classify_kernel_package(pkg_name: str, eco_group: str, source_ctx: dict = None) -> str:
-    """Classify package as 'normal', 'running', or 'other_kernel'."""
+    """Classify package as 'normal', 'running', 'other_kernel', or 'container_kernel'."""
     ctx = source_ctx or {}
-    if _is_container_kind(ctx.get("kind")):
-        return "normal"
     if eco_group and eco_group != "deb":
         return "normal"
     kinfo = parse_kernel_pkg_name(pkg_name)
     if kinfo is None:
         return "normal"
+    if _is_container_kind(ctx.get("kind")):
+        return "container_kernel"
     run_info = ctx.get("run_info")
     if run_info is None:
         # uname -r unavailable (N/A): include all kernel packages as running
@@ -1042,8 +1042,9 @@ def detect_installed_kernel_states(
     raw_findings: dict,
     target_name: str,
 ) -> tuple:
-    """Return (newer_kernel_pkgs, other_kernel_pkgs) for non-container targets."""
-    if _is_container_kind(kind) or run_info is None:
+    """Return (newer_kernel_pkgs, other_kernel_pkgs) for hosts and ([], versioned_kernel_pkgs) for containers."""
+    is_container = _is_container_kind(kind)
+    if not is_container and run_info is None:
         return ([], [])
     seen_pkgs = set()
     for pname, _pver in (dpkg_info or {}).get("installed_pkgs") or ():
@@ -1055,6 +1056,13 @@ def detect_installed_kernel_states(
     for rec in (raw_findings or {}).values():
         if rec.get("target") == target_name and rec.get("eco_group") == "deb" and rec.get("package"):
             seen_pkgs.add(rec["package"].strip())
+
+    if is_container:
+        container_kpkgs = [
+            pname for pname in sorted(seen_pkgs, key=str.lower)
+            if parse_kernel_pkg_name(pname) is not None
+        ]
+        return ([], container_kpkgs)
 
     newer_pkgs = []
     other_pkgs = []
@@ -2232,9 +2240,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         other_kernels_by_target[name] = other_kpkgs
 
     # Strict P0-3 processing order:
-    # Step 2: Exclude other_kernel FIRST before source-package aggregation & exception evaluation
-    other_kernel_raw = [rec for rec in findings.values() if rec.get("kernel_state") == "other_kernel"]
-    active_candidate_raw = [rec for rec in findings.values() if rec.get("kernel_state") != "other_kernel"]
+    # Step 2: Exclude other_kernel / container_kernel FIRST before source-package aggregation & exception evaluation
+    excluded_kernel_states = ("other_kernel", "container_kernel")
+    other_kernel_raw = [rec for rec in findings.values() if rec.get("kernel_state") in excluded_kernel_states]
+    active_candidate_raw = [rec for rec in findings.values() if rec.get("kernel_state") not in excluded_kernel_states]
 
     # Step 3: Aggregate by (target, cid, eco_group, source_package)
     other_kernel_merged = _aggregate_by_source(other_kernel_raw)
@@ -2492,6 +2501,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "target_uid": rt["target_uid"],
             "image_id": rt["image_id"],
             "kind_label": KIND_LABEL.get(rt["kind"], rt["kind"]),
+            "is_container": _is_container_kind(rt["kind"]),
             "level": level,
             "label": label,
             "scan_incomplete": scan_incomplete,
@@ -3244,7 +3254,7 @@ function renderHosts() {
         <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(hS.reason)}）` : ''}`}</div>
         <div class="kv"><b>Grype</b>${fmtDetail(hG)}</div>
         <div class="kv"><b>OSV-Scanner</b>${fmtDetail(hO)}</div>
-        ${((t.other_kernels && t.other_kernels.length) || t.other_kernel_count) ? `<div class="kv" style="grid-column:1/-1;"><b>其他已安裝核心</b><span class="mono wrap-any">${esc((t.other_kernels || []).join(', ') || '無')}</span>（已排除不計入待處理：${t.other_kernel_count || 0} 筆）</div>` : ''}
+        ${((t.other_kernels && t.other_kernels.length) || t.other_kernel_count) ? `<div class="kv" style="grid-column:1/-1;"><b>${t.is_container ? '容器內核心套件（容器使用主機核心）' : '其他已安裝核心'}</b><span class="mono wrap-any">${esc((t.other_kernels || []).join(', ') || '無')}</span>（已排除不計入待處理：${t.other_kernel_count || 0} 筆）</div>` : ''}
         ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}

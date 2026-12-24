@@ -490,7 +490,7 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
                     {"VulnerabilityID": "CVE-2026-8002", "PkgName": "linux-image-6.8.0-155-generic", "InstalledVersion": "6.8.0-155.157", "FixedVersion": "", "Severity": "HIGH"},
                 ],
             )
-            # Container image -> kernel packages treated as normal, no kernel_unknown
+            # Container image -> versioned kernel packages excluded as container_kernel, no kernel_unknown
             _write_minimal_host(
                 rep_dir,
                 "u24-img",
@@ -509,10 +509,11 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
             data = _extract_embedded_data(html_text)
 
             # u24 active: CVE-2026-8001 (running kernel) + CVE-2026-8004 (linux-libc-dev normal) = 2
-            # u24-no-uname active: 1, u24-img active: 1 -> total 4
-            self.assertEqual(summary["kpis"]["active_findings"], 4)
+            # u24-no-uname active: 1, u24-img active: 0 (versioned kernel excluded) -> total 3
+            self.assertEqual(summary["kpis"]["active_findings"], 3)
             # u24 other_kernel: CVE-2026-8002 (6.8.0-155) + CVE-2026-8003 (6.8.0-170) = 2
-            self.assertEqual(summary["kpis"]["other_kernel"], 2)
+            # u24-img container_kernel: CVE-2026-8002 (6.8.0-155) = 1 -> total 3
+            self.assertEqual(summary["kpis"]["other_kernel"], 3)
             self.assertNotIn("u24|CVE-2026-8002|deb|linux", summary["active_keys"])
             self.assertNotIn("u24|CVE-2026-8003|deb|linux", summary["active_keys"])
             self.assertIn("u24|CVE-2026-8001|deb|linux", summary["active_keys"])
@@ -527,8 +528,12 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
 
             self.assertTrue(cards["u24-no-uname"]["kernel_unknown"])
             self.assertFalse(cards["u24-img"]["kernel_unknown"])
+            self.assertFalse(cards["u24-img"]["reboot_required"])
+            self.assertEqual(cards["u24-img"]["other_kernel_count"], 1)
+            self.assertIn("linux-image-6.8.0-155-generic", cards["u24-img"]["other_kernels"])
             self.assertIn("無法判斷執行中核心", html_text)
             self.assertIn("其他已安裝核心", html_text)
+            self.assertIn("容器使用主機核心", html_text)
 
             with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig", newline="") as f:
                 csv_rows = list(csv.DictReader(f))
@@ -537,6 +542,8 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
             self.assertIn(("CVE-2026-8004", "normal"), u24_csv)
             self.assertIn(("CVE-2026-8002", "other_kernel"), u24_csv)
             self.assertIn(("CVE-2026-8003", "other_kernel"), u24_csv)
+            u24_img_csv = {(r["CVE/ID"], r["KernelState"]): r for r in csv_rows if r["Target"] == "u24-img"}
+            self.assertIn(("CVE-2026-8002", "container_kernel"), u24_img_csv)
 
     def test_acceptance_15_same_name_deb_and_pypi_never_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1051,7 +1058,7 @@ console.log(JSON.stringify({{ defaultHtml, trivyHtml: diffBox.innerHTML, status:
             self.assertFalse(card["reboot_required"])
             self.assertIn("linux-image-6.8.0-60-kvm", card["other_kernels"])
 
-    def test_container_image_kind_does_not_filter_kernel_or_warn(self):
+    def test_container_image_excludes_versioned_kernel_keeps_non_versioned_and_no_warn(self):
         with tempfile.TemporaryDirectory() as tmp:
             rep_dir = os.path.join(tmp, "20261224-090000")
             exc_path = os.path.join(tmp, "ignore.json")
@@ -1069,19 +1076,71 @@ console.log(JSON.stringify({{ defaultHtml, trivyHtml: diffBox.innerHTML, status:
                         "FixedVersion": "6.8.0-50.50",
                         "Severity": "HIGH",
                     },
+                    {
+                        "VulnerabilityID": "CVE-2026-61002",
+                        "PkgName": "linux-modules-6.8.0-40-generic",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "MEDIUM",
+                    },
+                    {
+                        "VulnerabilityID": "CVE-2026-61003",
+                        "PkgName": "linux-hwe-6.8-headers-6.8.0-40",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "LOW",
+                    },
+                    {
+                        "VulnerabilityID": "CVE-2026-61004",
+                        "PkgName": "linux-libc-dev",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "6.8.0-50.50",
+                        "Severity": "HIGH",
+                    },
+                    {
+                        "VulnerabilityID": "CVE-2026-61005",
+                        "PkgName": "linux-tools-common",
+                        "InstalledVersion": "6.8.0-40.40",
+                        "FixedVersion": "",
+                        "Severity": "LOW",
+                    },
                 ],
             )
             report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
             with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
                 summary = json.load(f)
             with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
-                data = _extract_embedded_data(f.read())
+                html_text = f.read()
+            data = _extract_embedded_data(html_text)
 
-            self.assertEqual(summary["kpis"]["active_findings"], 1)
-            self.assertEqual(summary["kpis"]["other_kernel"], 0)
+            # Only linux-libc-dev and linux-tools-common are active; versioned kernel pkgs are excluded
+            self.assertEqual(summary["kpis"]["active_findings"], 2)
+            self.assertEqual(summary["kpis"]["other_kernel"], 3)
+            self.assertEqual(
+                summary["active_keys"],
+                [
+                    "img-kind-image|CVE-2026-61004|deb|linux-libc-dev",
+                    "img-kind-image|CVE-2026-61005|deb|linux-tools-common",
+                ],
+            )
             card = data["target_cards"][0]
+            self.assertTrue(card["is_container"])
             self.assertFalse(card["kernel_unknown"])
-            self.assertEqual(card["other_kernel_count"], 0)
+            self.assertFalse(card["reboot_required"])
+            self.assertEqual(card["other_kernel_count"], 3)
+            self.assertIn("linux-image-6.8.0-40-generic", card["other_kernels"])
+            self.assertIn("linux-modules-6.8.0-40-generic", card["other_kernels"])
+            self.assertIn("linux-hwe-6.8-headers-6.8.0-40", card["other_kernels"])
+            self.assertNotIn("linux-libc-dev", card["other_kernels"])
+            self.assertIn("容器使用主機核心", html_text)
+
+            with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig", newline="") as f:
+                csv_rows = {r["Package"]: r["KernelState"] for r in csv.DictReader(f)}
+            self.assertEqual(csv_rows["linux-image-6.8.0-40-generic"], "container_kernel")
+            self.assertEqual(csv_rows["linux-modules-6.8.0-40-generic"], "container_kernel")
+            self.assertEqual(csv_rows["linux-hwe-6.8-headers-6.8.0-40"], "container_kernel")
+            self.assertEqual(csv_rows["linux-libc-dev"], "normal")
+            self.assertEqual(csv_rows["linux-tools-common"], "normal")
 
     def test_source_aggregation_preserves_max_epss_and_risk(self):
         with tempfile.TemporaryDirectory() as tmp:
