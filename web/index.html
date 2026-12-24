@@ -1197,11 +1197,11 @@
               <div class="form-field form-field--full">
                 <label class="check-row">
                   <input id="scanOfflineChk" type="checkbox" onchange="updateOfflineOsvWarning()">
-                  <span>以離線模式（<code>--offline</code>）標記報告</span>
+                  <span>離線模式（<code>--offline</code>）：掃描時不連網</span>
                 </label>
-                <div class="small text-muted">OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。</div>
+                <div class="small text-muted">各工具都設為離線，並攔截經由代理設定的 HTTP／HTTPS 連線；結果顯示在報告上方。OSV 需先到「工具與更新」下載離線資料庫。</div>
                 <div id="scanOfflineOsvWarn" class="notice notice--warn small mt-1" style="display:none;margin-bottom:0;">
-                  提醒：離線模式不會限制 OSV-Scanner 連網，套件清單仍可能送到 api.osv.dev。
+                  提醒：尚未下載任何 OSV 離線資料庫，離線掃描時 OSV 會略過，主機顯示「掃描不完整」。
                 </div>
               </div>
             </div>
@@ -1886,6 +1886,16 @@
         { val: 'grype', label: 'Syft + Grype', tool: tools.grype, verText: `Syft ${(tools.syft && tools.syft.version) || '未安裝'} / Grype ${(tools.grype && tools.grype.version) || '未安裝'}`, db: dbEngines.grype, desc: '標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）' },
         { val: 'osv', label: 'OSV-Scanner', tool: tools.osv, db: dbEngines.osv, desc: 'Python/Node 相依與修復建議（約 253M）' },
       ];
+      const offlineDbs = Object.entries((state.status && state.status.osv_offline_db) || {});
+      const readyDbs = offlineDbs.filter(([, d]) => d.present);
+      const osvDbRow = `<tr>
+          <td><input type="checkbox" name="updateEng" value="osv-db" aria-label="下載 OSV 離線資料庫"></td>
+          <td><strong>OSV 離線資料庫</strong></td>
+          <td class="small text-muted">離線掃描要用 OSV 才需要；下載約 1.4 GB</td>
+          <td>${readyDbs.length ? `<span class="p-badge p-badge--info">已具備 ${readyDbs.length}/${offlineDbs.length}</span>` : '<span class="p-badge p-badge--muted">未下載</span>'}</td>
+          <td class="small">—</td>
+          <td class="small">${readyDbs.map(([name, d]) => `${esc(name)}：${esc(d.updated_date)}`).join('<br>') || '尚未下載'}</td>
+        </tr>`;
       document.getElementById('toolsTableBody').innerHTML = updateGroups.map(g => {
         const inst = g.tool && g.tool.installed;
         const ver = g.verText || ((g.tool && g.tool.version) || '未安裝');
@@ -1905,7 +1915,7 @@
           <td class="mono small">${esc(ver)}</td>
           <td class="small">${dbStr}</td>
         </tr>`;
-      }).join('');
+      }).join('') + osvDbRow;
     }
 
     document.getElementById('toolsSelectAll').addEventListener('change', (ev) => {
@@ -2221,8 +2231,8 @@
       const warnEl = document.getElementById('scanOfflineOsvWarn');
       const chk = document.getElementById('scanOfflineChk');
       if (!warnEl || !chk) return;
-      const osvMeta = state.status && state.status.db_metadata && state.status.db_metadata.engines && state.status.db_metadata.engines.osv;
-      const osvHasCache = !!(osvMeta && osvMeta.present);
+      const dbs = (state.status && state.status.osv_offline_db) || {};
+      const osvHasCache = Object.values(dbs).some(d => d.present);
       warnEl.style.display = (chk.checked && !osvHasCache) ? 'block' : 'none';
     }
 

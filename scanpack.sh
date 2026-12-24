@@ -45,6 +45,76 @@ export UCSS_UBUNTU_DB="${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}"
 export GRYPE_DB_AUTO_UPDATE=false
 mkdir -p "$TRIVY_CACHE_DIR" "$GRYPE_DB_CACHE_DIR" "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY" "${CACHE_DIR}/ubuntu"
 
+# ---- 離線模式 ----
+# 唯一的判斷點；接受值同 report_gen.get_scan_mode（--offline 與網頁勾選都是設 UCSS_OFFLINE=1）
+is_offline() {
+  local v="${UCSS_OFFLINE:-}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|offline) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 第一層：各工具自己的離線設定
+offline_env_apply() {
+  export SYFT_CHECK_FOR_APP_UPDATE=false
+  export GRYPE_CHECK_FOR_APP_UPDATE=false
+  export GRYPE_DB_AUTO_UPDATE=false
+  export GRYPE_EXTERNAL_SOURCES_ENABLE=false
+  export GRYPE_DB_VALIDATE_AGE=false
+}
+if is_offline; then offline_env_apply; fi
+
+refuse_if_offline() {
+  is_offline || return 0
+  echo "目前是離線模式（UCSS_OFFLINE），不執行需要連網的「$1」。請取消 UCSS_OFFLINE 後在可連網的環境執行。" >&2
+  return 1
+}
+
+# 第二層：攔截代理。起不來就回傳失敗，呼叫端必須中止掃描（不可退回連網）。
+GUARD_PID=""
+offline_guard_start() {
+  local raw_dir="$1" port_file="$1/.offline_guard.port" i=0 port="" url
+  python3 "${PACK_DIR}/offline_guard.py" "${raw_dir}/offline_guard.json" "$port_file" \
+    </dev/null >/dev/null 2>"${raw_dir}/offline_guard.err.log" &
+  GUARD_PID=$!
+  trap 'offline_guard_stop; [ "$BASH_SUBSHELL" -ne 0 ] || cleanup_temps' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  while [ "$i" -lt 100 ] && [ ! -s "$port_file" ] && kill -0 "$GUARD_PID" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -s "$port_file" ] && port="$(cat "$port_file")"
+  rm -f "$port_file"
+  if [ -z "$port" ] || ! kill -0 "$GUARD_PID" 2>/dev/null; then
+    cat "${raw_dir}/offline_guard.err.log" >&2 2>/dev/null || true
+    offline_guard_stop
+    return 1
+  fi
+  rm -f "${raw_dir}/offline_guard.err.log"
+  url="http://127.0.0.1:${port}"
+  export HTTP_PROXY="$url" HTTPS_PROXY="$url" ALL_PROXY="$url"
+  export http_proxy="$url" https_proxy="$url" all_proxy="$url"
+  export NO_PROXY="" no_proxy=""
+}
+
+# 代理環境變數刻意不還原：離線工作階段內之後的對外連線一樣失敗
+offline_guard_stop() {
+  if [ -n "$GUARD_PID" ]; then
+    kill "$GUARD_PID" 2>/dev/null || true
+    wait "$GUARD_PID" 2>/dev/null || true
+    GUARD_PID=""
+  fi
+  if [ "$BASH_SUBSHELL" -eq 0 ]; then
+    trap cleanup_temps EXIT INT TERM
+  else
+    trap - EXIT INT TERM
+  fi
+}
+
 TUI=""
 if [ -t 0 ] && [ -t 1 ]; then
   if command -v whiptail >/dev/null 2>&1; then
@@ -376,6 +446,7 @@ install_or_update_binary() {
 
 run_update_selected() {
   local selected="$1" log_file="${2:-}"
+  refuse_if_offline "安裝／更新工具與資料庫" || return 1
   local write_log=false
   [ -n "$log_file" ] && write_log=true
   emit() {
@@ -412,7 +483,7 @@ run_update_selected() {
   if [[ "$selected" == *"osv"* ]]; then
     emit 88 "正在檢查／安裝 OSV-Scanner..."
     install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
-    printf '[提醒] OSV-Scanner：Python/Node 自動更新輕量庫；\n       大型 OS SBOM 走 api.osv.dev。\n' | log_out
+    printf '[提醒] OSV-Scanner：線上掃描時查詢 api.osv.dev；離線掃描需先下載離線資料庫\n       （./scanpack.sh auto update osv-db，約 1.4 GB）。\n' | log_out
   fi
   if [[ "$selected" == *"trivy"* ]] || [[ "$selected" == *"grype"* ]] || [[ "$selected" == *"osv"* ]]; then
     emit 95 "正在更新 Canonical Ubuntu 官方漏洞狀態索引..."
@@ -427,6 +498,7 @@ run_update_selected() {
 }
 
 self_update_check() {
+  refuse_if_offline "ucss-pack 自我更新" 2>&1 || return 5
   if ! command -v git >/dev/null 2>&1 || [ ! -e "${PACK_DIR}/.git" ] || ! git -C "$PACK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "非 Git 安裝目錄，無法線上自我更新（離線環境請等待階段 3 離線更新包匯入功能）。"
     return 2
@@ -549,6 +621,10 @@ menu_update_tools() {
 
 menu_update() {
   local usel=""
+  if is_offline; then
+    tui_msg "離線模式" "目前是離線模式（UCSS_OFFLINE），不執行需要連網的安裝、更新與自我更新。"
+    return 0
+  fi
   if [ -n "$TUI" ]; then
     usel="$("$TUI" --title "安裝／更新掃描工具與 ucss-pack" --menu "請選擇操作項目：" 14 76 2 \
       "1" "安裝／更新掃描工具（Trivy / Syft+Grype / OSV-Scanner）" \
@@ -770,9 +846,19 @@ run_engine_cmd() {
   shift 3
   local err_log="${raw_dir}/${target_name}-${eng}.err.log"
   local rc=0
-  "$@" >/dev/null 2>"$err_log" || rc=$?
+  if [ "$eng" = "osv" ] && is_offline; then
+    # 缺資料庫的訊息可能出現在任一輸出，一起收
+    "$@" >"$err_log" 2>&1 || rc=$?
+  else
+    "$@" >/dev/null 2>"$err_log" || rc=$?
+  fi
   local status="ok" reason=""
-  if [ "$eng" = "osv" ]; then
+  if [ "$eng" = "osv" ] && is_offline \
+    && grep -qiE 'no offline version of the OSV database|unable to fetch OSV database' "$err_log"; then
+    # 即使結束碼是 0 或 1，結果也不完整
+    status="failed"
+    reason="offline_db_error"
+  elif [ "$eng" = "osv" ]; then
     # osv-scanner exit codes per official docs: 0=no vulns, 1=vulns found, 127=general error, 128=no packages found
     if [ "$rc" -eq 0 ]; then
       status="ok"
@@ -812,8 +898,34 @@ run_engine_cmd() {
   return 0
 }
 
+set_trivy_flags() {
+  TRIVY_FLAGS=(--offline-scan --skip-db-update --skip-version-check --disable-telemetry)
+  if is_offline; then TRIVY_FLAGS+=(--skip-java-db-update); fi
+}
+
+# 離線時先確認資料庫齊全；不齊就記 skipped，不執行 OSV
+run_osv_engine() {
+  local name="$1" raw_dir="$2" missing="" reason=""
+  shift 2
+  if is_offline; then
+    if ! missing="$(python3 "${PACK_DIR}/osv_db.py" missing "${raw_dir}/${name}.cdx.json")"; then
+      reason="offline_db_unknown"
+    elif [ -n "$missing" ]; then
+      reason="offline_db_missing:${missing}"
+    fi
+    if [ -n "$reason" ]; then
+      record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "$reason"
+      _log_scan_warn "[WARN] ${name}/osv 已略過：缺少 OSV 離線資料庫（${missing:-無法判斷需要哪些}）"
+      return 0
+    fi
+    set -- "$@" --offline
+  fi
+  run_engine_cmd "$name" osv "$raw_dir" "$@"
+}
+
 scan_rootfs_target() {
   local name="$1" src_dir="$2" raw_dir="$3" engines="$4"
+  set_trivy_flags
   collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json"
   if [ -f "${src_dir}/meta/host_info.json" ]; then
     cp -f "${src_dir}/meta/host_info.json" "${raw_dir}/${name}-host_info.json" || true
@@ -828,7 +940,7 @@ scan_rootfs_target() {
     _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
   else
     run_engine_cmd "$name" trivy "$raw_dir" \
-      "${BIN_DIR}/trivy" fs "$src_dir" --scanners vuln --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
+      "${BIN_DIR}/trivy" fs "$src_dir" --scanners vuln "${TRIVY_FLAGS[@]}" --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
 
   local syft_ok=false
@@ -867,13 +979,14 @@ scan_rootfs_target() {
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "syft_failed"
     _log_scan_warn "[WARN] ${name}/osv 因 Syft 未產生有效 SBOM，已略過"
   else
-    run_engine_cmd "$name" osv "$raw_dir" \
+    run_osv_engine "$name" "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
 }
 
 scan_local_target() {
   local name="$1" raw_dir="$2" engines="$3"
+  set_trivy_flags
   collect_local_runtime "${raw_dir}/${name}-runtime.json"
 
   if [[ "$engines" != *"trivy"* ]]; then
@@ -883,7 +996,7 @@ scan_local_target() {
     _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
   else
     run_engine_cmd "$name" trivy "$raw_dir" \
-      "${BIN_DIR}/trivy" fs / --scanners vuln --skip-dirs /proc,/sys,/dev,/run,/tmp --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
+      "${BIN_DIR}/trivy" fs / --scanners vuln --skip-dirs /proc,/sys,/dev,/run,/tmp "${TRIVY_FLAGS[@]}" --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
 
   local syft_src=""
@@ -934,13 +1047,14 @@ scan_local_target() {
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "syft_failed"
     _log_scan_warn "[WARN] ${name}/osv 因 Syft 未產生有效 SBOM，已略過"
   else
-    run_engine_cmd "$name" osv "$raw_dir" \
+    run_osv_engine "$name" "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan source --verbosity error "${raw_dir}/${name}.cdx.json" --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
 }
 
 scan_archive_target() {
   local name="$1" tar_path="$2" raw_dir="$3" engines="$4"
+  set_trivy_flags
   local img_id=""
   img_id="$(tar -xOf "$tar_path" manifest.json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[0].get('Config','').removesuffix('.json')[:16])" 2>/dev/null || true)"
   python3 - "$name" "$img_id" "${raw_dir}/${name}-runtime.json" <<'PY'
@@ -968,7 +1082,7 @@ PY
     _log_scan_warn "[WARN] ${name}/trivy 執行檔不存在，已略過"
   else
     run_engine_cmd "$name" trivy "$raw_dir" \
-      "${BIN_DIR}/trivy" image --input "$tar_path" --offline-scan --skip-db-update --format json --output "${raw_dir}/${name}-trivy.json" -q
+      "${BIN_DIR}/trivy" image --input "$tar_path" "${TRIVY_FLAGS[@]}" --format json --output "${raw_dir}/${name}-trivy.json" -q
   fi
 
   local syft_ok=false
@@ -1003,8 +1117,11 @@ PY
   elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
     _log_scan_warn "[WARN] ${name}/osv 執行檔不存在，已略過"
+  elif is_offline && [ "$syft_ok" != true ]; then
+    record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "offline_db_unknown"
+    _log_scan_warn "[WARN] ${name}/osv 已略過：沒有可用的 SBOM，無法判斷需要哪些 OSV 離線資料庫"
   else
-    run_engine_cmd "$name" osv "$raw_dir" \
+    run_osv_engine "$name" "$raw_dir" \
       "${BIN_DIR}/osv-scanner" scan image --archive "$tar_path" --verbosity error --format json --output-file "${raw_dir}/${name}-osv.json"
   fi
 }
@@ -1100,6 +1217,20 @@ PY
     return 1
   fi
 
+  if is_offline; then
+    offline_env_apply
+    if ! offline_guard_start "$raw_dir"; then
+      local guard_err="離線攔截程式無法啟動，已停止掃描（未執行任何掃描工具）。"
+      [ -n "$summary_out" ] && printf '%s\n' "$guard_err" > "$summary_out"
+      printf 'ERROR: %s\n' "$guard_err" >&2
+      [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
+      SCAN_WARN_LOG=""
+      SCAN_USE_GAUGE=false
+      rm -rf "$report_dir"
+      return 1
+    fi
+  fi
+
   local idx=0
   while [ "$idx" -lt "$count" ]; do
     local tname tkind tsrc pct
@@ -1135,6 +1266,7 @@ PY
 
   emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
   write_tool_versions_json "${report_dir}/tool_versions.json"
+  if is_offline; then offline_guard_stop; fi
   local rep_out warn_txt=""
   rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT" --ubuntu-db "${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}")"
   if [ -n "$SCAN_WARN_LOG" ] && [ -s "$SCAN_WARN_LOG" ]; then
@@ -2043,6 +2175,7 @@ import glob, json, os, subprocess, sys
 sys.path.insert(0, pack_dir)
 import report_gen
 import collector
+import osv_db
 
 git_commit = ""
 git_dirty = False
@@ -2098,6 +2231,7 @@ status = {
         "osv": tool_obj("osv-scanner", ov),
     },
     "db_metadata": report_gen.collect_db_metadata(cache_dir, pack_dir),
+    "osv_offline_db": osv_db.status(),
     "reports_count": reports_count,
     "hosts_count": hosts_count,
     "disk_usage": {
@@ -2166,8 +2300,10 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
   ./scanpack.sh auto self-update [--check]
       檢查或執行 git pull --ff-only 自我更新。
 
-  ./scanpack.sh auto update [trivy,grype,osv]
-      安裝或更新指定掃描工具與離線資料庫（預設全部：trivy,grype,osv）。
+  ./scanpack.sh auto update [trivy,grype,osv,osv-db]
+      安裝或更新指定掃描工具與離線資料庫（預設：trivy,grype,osv）。
+      osv-db 為 OSV 離線資料庫（約 1.4 GB），要明確指定才下載。
+      離線模式（UCSS_OFFLINE=1）下 update 與 self-update 會拒絕執行。
 
   ./scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]
       主機清單管理與 SSH 測試／採集代理入口（完整轉傳給 collector.py）。
@@ -2180,8 +2316,9 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
       • local 模式 path 可省略（預設 /）
       • collected 模式支援 --latest 自動選取 ${COLLECTED_DIR} 下最新修改的採集批次目錄
       • image 與 tar 模式皆可掃描 .tar 檔或包含 .tar 的資料夾
-      • engines 預設為 trivy,grype,osv；--offline 設定 UCSS_OFFLINE=1（僅標記報告為離線模式）
-      • OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
+      • engines 預設為 trivy,grype,osv
+      • --offline（同 UCSS_OFFLINE=1）：各工具都設為離線，並攔截經由代理設定的 HTTP／HTTPS 連線，
+        紀錄寫在報告的 raw/offline_guard.json。OSV 需要先下載離線資料庫（auto update osv-db）。
 
   ./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]
       產生兩次掃描差異報告（diff.html、diff.csv）；若傳入報告目錄會自動補上 /summary.json。
@@ -2268,12 +2405,13 @@ case "${1:-}" in
         ;;
       update)
         upd_tokens=()
+        want_osv_db=false
         if [ "$#" -lt 3 ]; then
           upd_tokens=(trivy grype osv)
         else
           for arg in "${@:3}"; do
             if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
-              echo "用法：./scanpack.sh auto update [trivy,grype,osv]"
+              echo "用法：./scanpack.sh auto update [trivy,grype,osv,osv-db]"
               exit 0
             fi
             if [[ "$arg" == -* ]]; then
@@ -2285,19 +2423,26 @@ case "${1:-}" in
               [ -n "$tok" ] || continue
               case "$tok" in
                 trivy|grype|osv) upd_tokens+=("$tok") ;;
+                osv-db) want_osv_db=true ;;
                 *)
-                  echo "ERROR: 無效的掃描引擎 '${tok}'（僅支援 trivy、grype、osv）。" >&2
+                  echo "ERROR: 無效的掃描引擎 '${tok}'（僅支援 trivy、grype、osv、osv-db）。" >&2
                   exit 2
                   ;;
               esac
             done
           done
         fi
-        if [ "${#upd_tokens[@]}" -eq 0 ]; then
-          echo "ERROR: 請指定至少一個有效引擎（trivy、grype、osv）。" >&2
+        if [ "${#upd_tokens[@]}" -eq 0 ] && [ "$want_osv_db" != true ]; then
+          echo "ERROR: 請指定至少一個有效引擎（trivy、grype、osv、osv-db）。" >&2
           exit 2
         fi
-        run_update_selected "${upd_tokens[*]}"
+        refuse_if_offline "安裝／更新工具與資料庫" || exit 1
+        if [ "${#upd_tokens[@]}" -gt 0 ]; then
+          run_update_selected "${upd_tokens[*]}"
+        fi
+        if [ "$want_osv_db" = true ]; then
+          python3 "${PACK_DIR}/osv_db.py" download
+        fi
         ;;
       hosts)
         if [ "$#" -lt 3 ]; then

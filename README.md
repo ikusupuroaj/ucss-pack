@@ -44,7 +44,8 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
 - Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `git`, `openssh-client`, `python3` (standard library only — zero pip dependencies)
 - Node.js to run the full test suite (`python3 -m unittest discover -s tests`); Python 3.9+ to scan a single `.tar` file (uses `str.removesuffix`)
 - Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`, Canonical Ubuntu status index `~630 MB`)
-- Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries on large OS SBOMs
+- Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries in online mode
+- Extra `~1.4 GB` for the OSV offline databases (only if you run OSV in offline mode)
 
 ---
 
@@ -94,13 +95,23 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 
 ---
 
+## 離線模式
+
+三種啟用方式效果相同：`--offline`、網頁勾選「離線模式」、環境變數 `UCSS_OFFLINE=1`。
+
+- 各工具都設為離線（Trivy、Syft、Grype、OSV-Scanner 各自的離線設定）。
+- 掃描期間另外啟動只聽 `127.0.0.1` 的攔截程式（`offline_guard.py`），拒絕並記錄經由代理設定的 HTTP／HTTPS 連線（只記主機、埠、時間），結果寫在 `raw/offline_guard.json` 並顯示在報告上方。攔截程式啟動失敗時掃描會中止。
+- 這不是網路層的封鎖：不理會代理設定的連線攔不到。需要更嚴格的保證時，請另以防火牆或實體隔離處理。
+- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。
+- 離線模式下 `auto update` 與 `self-update`（含 `--check`）會拒絕執行。SSH 採集屬內部連線，不受影響。
+
 ## Canonical Ubuntu Data & Fix Status
 
 `ucss-pack` uses Canonical's official OSV data to decide the fix status of Ubuntu system (deb) packages.
 
 - **Source**: `https://security-metadata.canonical.com/osv/osv-all.tar.xz` (download `~74 MB`, local index `~630 MB` at `cache/ubuntu/status.sqlite`). Updating needs extra temporary space because the old index is kept until the new one is ready.
 - **Update**: runs together with **安裝／更新工具與 DB** (Web Console), TUI `1 -> 1`, or `./scanpack.sh auto update`. If only the index update fails, a warning is shown and the existing index is kept.
-- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. This applies to the index only: OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
+- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. For the other tools see **離線模式** below.
 
 ```bash
 ./scanpack.sh auto update            # tools, engine DBs and the Canonical index
@@ -146,10 +157,10 @@ Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./sc
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
 - `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
-- `scanpack.sh auto update [trivy,grype,osv]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits `2` on unknown engine/flag)
+- `scanpack.sh auto update [trivy,grype,osv,osv-db]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits `2` on unknown engine/flag). `osv-db` (~1.4 GB, not part of the default) downloads the OSV offline databases; see **離線模式**
 - `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
 - `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds)
-- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning). A listed engine that is not installed is recorded as skipped and the host is not reported as 正常. `--offline` only marks the report as offline; OSV-Scanner 仍會連線查詢 api.osv.dev；要完全不連網，請不要選 OSV（其他引擎的版本檢查等連線本工具未強制封鎖，仍需由網路環境阻斷）。
+- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning). A listed engine that is not installed is recorded as skipped and the host is not reported as 正常. `--offline` (same as `UCSS_OFFLINE=1`) does not just label the report; see **離線模式**.
 - `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
 - `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv,ubuntu}`; cleaning `cache` also removes the Canonical index, so update again)
 

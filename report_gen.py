@@ -80,6 +80,68 @@ def get_scan_mode() -> str:
     return "offline" if val in ("1", "true", "yes", "offline") else "online"
 
 
+def _scanner_db_date(engine: str) -> str:
+    """Trivy/Grype 漏洞資料庫日期（YYYY-MM-DD）；只看資料庫檔本身，掃描快取不算。取不到回空字串。"""
+    var, name = {"trivy": ("TRIVY_CACHE_DIR", "trivy.db"), "grype": ("GRYPE_DB_CACHE_DIR", "vulnerability.db")}[engine]
+    cache = os.environ.get("SCANPACK_CACHE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+    root = os.environ.get(var) or os.path.join(cache, engine)
+    if engine == "trivy":
+        meta = load_json_safe(os.path.join(root, "db", "metadata.json"))
+        updated = str(meta.get("UpdatedAt") or "")[:10] if isinstance(meta, dict) else ""
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", updated):
+            return updated
+    mtimes = []
+    for dirpath, _dirs, files in os.walk(root):
+        if name in files:
+            try:
+                mtimes.append(os.path.getmtime(os.path.join(dirpath, name)))
+            except OSError:
+                pass
+    return datetime.fromtimestamp(max(mtimes), TZ_TPE).strftime("%Y-%m-%d") if mtimes else ""
+
+
+def build_offline_notice(scan_mode: str, guard, today_str: str = "") -> list:
+    """離線報告頂端要顯示的幾行字；線上掃描回空清單。"""
+    if scan_mode != "offline":
+        return []
+    if not isinstance(guard, dict):
+        lines = ["離線標記（舊版未強制）"]
+    else:
+        blocked = [b for b in (guard.get("blocked") or []) if isinstance(b, dict)]
+        total = guard.get("blocked_total") or 0
+        if total:
+            hosts = "、".join(f"{b.get('host')}:{b.get('port')}（{b.get('count')} 次）" for b in blocked)
+            lines = [f"離線模式：已攔截 {total} 次對外連線（{hosts}）"]
+        elif guard.get("active") is True:
+            lines = ["離線模式：未偵測到對外連線"]
+        else:
+            lines = []
+        if guard.get("active") is not True:
+            lines.append("離線模式：攔截程式未正常結束，對外連線紀錄可能不完整")
+    ref = datetime.strptime((today_str or "").strip() or today_tpe(), "%Y-%m-%d").date()
+    for engine, label in (("trivy", "Trivy"), ("grype", "Grype")):
+        day = _scanner_db_date(engine)
+        try:
+            age = (ref - datetime.strptime(day, "%Y-%m-%d").date()).days
+        except ValueError:
+            lines.append(f"{label} 資料庫日期：未確認")
+            continue
+        warn = "（已超過 7 天，請在可連網的環境更新資料庫後再帶入）" if age > 7 else ""
+        lines.append(f"{label} 資料庫日期：{day}{warn}")
+    return lines
+
+
+def engine_reason_text(reason: str) -> str:
+    """OSV 離線資料庫相關代碼轉成白話；其他代碼原樣回傳。"""
+    if reason.startswith("offline_db_missing:"):
+        return "缺少 OSV 離線資料庫：" + reason.split(":", 1)[1].replace(",", "、")
+    if reason == "offline_db_unknown":
+        return "無法判斷需要哪些 OSV 離線資料庫"
+    if reason == "offline_db_error":
+        return "OSV 離線資料庫缺漏或無法讀取"
+    return reason
+
+
 def collect_db_metadata(cache_dir: str = "", root_dir: str = "", ubuntu_db: str = "", today_str: str = "") -> dict:
     """Collect latest mtime of each engine's DB under cache/, Ubuntu OSV index freshness, and optional root manifest.json."""
     root = os.path.abspath(root_dir or os.environ.get("PACK_DIR") or os.path.dirname(os.path.abspath(__file__)))
@@ -2432,6 +2494,9 @@ def evaluate_host_lamp(
                 e_name = ENGINE_DISPLAY_NAMES.get(e, e)
                 st = str((eng_statuses.get(e) or {}).get("status") or "no_record")
                 st_lbl = ENGINE_STATUS_LABELS.get(st, st)
+                reason = str((eng_statuses.get(e) or {}).get("reason") or "")
+                if reason.startswith("offline_db"):
+                    st_lbl += f"，{engine_reason_text(reason)}"
                 eng_parts.append(f"{e_name} {st_lbl}")
             incomplete_reasons.append("、".join(eng_parts))
         else:
@@ -3598,7 +3663,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             st = eng_st[eng]["status"]
             if st in INCOMPLETE_ENGINE_STATUSES:
                 st_txt = ENGINE_STATUS_LABELS.get(st, st)
-                rsn = eng_st[eng].get("reason") or ""
+                rsn = engine_reason_text(eng_st[eng].get("reason") or "")
                 rsn_txt = f"（{rsn}）" if rsn else ""
                 blindspots.append(f"{name}：{ENGINE_DISPLAY_NAMES[eng]} {st_txt}{rsn_txt}，此主機掃描不完整")
 
@@ -3723,6 +3788,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         db_metadata["ubuntu"]["error"] = ubuntu_db_error or db_metadata["ubuntu"].get("error") or "sqlite3.DatabaseError"
         db_metadata["engines"]["ubuntu"] = dict(db_metadata["ubuntu"])
     scan_mode = get_scan_mode()
+    offline_guard = load_json_safe(os.path.join(raw_dir, "offline_guard.json"))
+    offline_notice = build_offline_notice(scan_mode, offline_guard, ref_today)
 
     key_meta = {}
     excepted_meta = {}
@@ -3795,6 +3862,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "generated_at": now_tpe(),
         "report_dir": os.path.basename(report_dir),
         "scan_mode": scan_mode,
+        "offline_guard": offline_guard if isinstance(offline_guard, dict) else None,
         "db_metadata": db_metadata,
         "tool_versions": tool_versions,
         "targets": [t["name"] for t in targets],
@@ -3876,6 +3944,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "schema_version": SCHEMA_VERSION,
         "generated_at": summary["generated_at"],
         "report_dir": summary["report_dir"],
+        "offline_notice": offline_notice,
         "db_metadata": db_metadata,
         "tool_versions": tool_versions,
         "kpis": summary["kpis"],
@@ -4039,6 +4108,7 @@ footer a { color:var(--aub2); }
   </nav>
 </header>
 <main>
+  <div id="offlineBanner"></div>
   <div id="canonicalBanner"></div>
   <!-- Tab 1: Overview -->
   <section class="panel active" id="tab-overview">
@@ -4245,6 +4315,9 @@ const DATA = __PAYLOAD__;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 document.getElementById('genAt').textContent = DATA.generated_at;
 document.getElementById('repDir').textContent = DATA.report_dir;
+
+document.getElementById('offlineBanner').innerHTML = (DATA.offline_notice || [])
+  .map(m => `<div class="note-box">${esc(m)}</div>`).join('');
 
 const ubMeta = (DATA.db_metadata && (DATA.db_metadata.ubuntu || (DATA.db_metadata.engines && DATA.db_metadata.engines.ubuntu))) || null;
 const ubHeadEl = document.getElementById('canonicalMetaHead');

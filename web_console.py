@@ -1640,7 +1640,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tools/update":
-            engines = self._parse_engines(body.get("engines"))
+            raw = body.get("engines")
+            if isinstance(raw, str):
+                raw = raw.split(",")
+            engines = self._parse_engines(raw)
+            if isinstance(raw, list) and "osv-db" in [str(x).strip().lower() for x in raw]:
+                engines.append("osv-db")
             if not engines:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少勾選一套掃描引擎（trivy / grype / osv）。"})
                 return

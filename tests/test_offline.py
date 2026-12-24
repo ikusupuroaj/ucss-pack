@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""離線模式測試（規格 A1～A8）：假掃描工具＋本機假伺服器，不下載任何東西、不連外網。"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.server
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+
+PACK_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PACK_DIR not in sys.path:
+    sys.path.insert(0, PACK_DIR)
+
+import osv_db  # noqa: E402
+import report_gen  # noqa: E402
+
+PACK_FILES = ("scanpack.sh", "report_gen.py", "ubuntu_status.py", "collector.py", "offline_guard.py", "osv_db.py")
+
+FAKE_TOOL = r'''#!/usr/bin/env python3
+import json, os, signal, sys, time, urllib.request
+tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("Version: 0.0.0")
+    sys.exit(0)
+keys = ("_PROXY", "_proxy", "SYFT_", "GRYPE_")
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"tool": tool, "args": args,
+                        "env": {k: v for k, v in os.environ.items() if any(x in k for x in keys)}}) + "\n")
+mode = os.environ.get("FAKE_MODE", "")
+if tool == "trivy":
+    if mode == "connect":
+        try:
+            urllib.request.urlopen("https://example.invalid:443/secret-path?token=abc", timeout=10)
+            open(os.environ["FAKE_LOG"] + ".connected", "w").close()
+        except Exception as exc:
+            open(os.environ["FAKE_LOG"] + ".refused", "w").write(str(exc))
+    if mode == "fail":
+        sys.exit(3)
+    if mode == "sleep":
+        open(os.environ["FAKE_LOG"] + ".sleeping", "w").close()
+        time.sleep(3)
+    out, doc = args[args.index("--output") + 1], {"SchemaVersion": 2, "ArtifactName": "x", "Results": []}
+elif tool == "syft":
+    out = args[args.index("-o") + 1].split("=", 1)[1]
+    doc = {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [
+        {"type": "library", "name": "bash", "version": "1", "purl": "pkg:deb/ubuntu/bash@1"},
+        {"type": "library", "name": "six", "version": "1", "purl": "pkg:pypi/six@1"}]}
+elif tool == "grype":
+    out, doc = args[args.index("--file") + 1], {"matches": [], "descriptor": {}}
+else:
+    out, doc = args[args.index("--output-file") + 1], {"results": []}
+    if mode == "osv-nodb":
+        sys.stderr.write("could not load db: no offline version of the OSV database is available\n")
+    if mode == "osv-fetch":
+        print("unable to fetch OSV database")
+json.dump(doc, open(out, "w"))
+'''
+
+
+def guard_pids(marker: str) -> list:
+    """命令列含 marker（本次測試暫存目錄）的攔截程序。"""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True).stdout
+    return [int(ln.split()[0]) for ln in out.splitlines() if "offline_guard.py" in ln and marker in ln]
+
+
+class PackCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ucss-offline-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.pack = os.path.join(self.tmp, "pack")
+        os.makedirs(os.path.join(self.pack, "bin"))
+        for name in PACK_FILES:
+            shutil.copy(os.path.join(PACK_DIR, name), self.pack)
+        shutil.copytree(os.path.join(PACK_DIR, "data"), os.path.join(self.pack, "data"))
+        for tool in ("trivy", "syft", "grype", "osv-scanner"):
+            path = os.path.join(self.pack, "bin", tool)
+            with open(path, "w") as f:
+                f.write(FAKE_TOOL)
+            os.chmod(path, 0o755)
+        host = os.path.join(self.tmp, "batch", "host1")
+        os.makedirs(os.path.join(host, "etc"))
+        with open(os.path.join(host, "etc", "os-release"), "w") as f:
+            f.write('ID=ubuntu\nVERSION_ID="24.04"\n')
+        self.batch = os.path.join(self.tmp, "batch")
+        self.log = os.path.join(self.tmp, "calls.jsonl")
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("SCANPACK_", "UCSS_", "SYFT_", "GRYPE_", "TRIVY_", "OSV_"))
+                    and not k.lower().endswith("_proxy")}
+        self.env.update(FAKE_LOG=self.log, PYTHONDONTWRITEBYTECODE="1", NO_PROXY="127.0.0.1,localhost")
+
+    def add_dbs(self, *ecosystems: str) -> None:
+        for eco in ecosystems:
+            path = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), eco)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"db")
+
+    def run_sh(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", os.path.join(self.pack, "scanpack.sh"), *args],
+                              env={**self.env, **env}, capture_output=True, text=True, timeout=90,
+                              stdin=subprocess.DEVNULL)
+
+    def scan(self, *extra: str, **env: str) -> subprocess.CompletedProcess:
+        return self.run_sh("auto", "scan", "collected", self.batch, "trivy,grype,osv", *extra, **env)
+
+    def calls(self) -> dict:
+        if not os.path.exists(self.log):
+            return {}
+        with open(self.log) as f:
+            return {c["tool"]: c for c in map(json.loads, f)}
+
+    def report_dir(self) -> str:
+        root = os.path.join(self.pack, "reports")
+        dirs = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        return os.path.join(root, dirs[-1])
+
+    def load(self, *parts: str):
+        with open(os.path.join(self.report_dir(), *parts), encoding="utf-8") as f:
+            return json.load(f) if parts[-1].endswith(".json") else f.read()
+
+    def assert_no_guard(self) -> None:
+        self.assertEqual(guard_pids(self.tmp), [])
+
+
+class TestA1Settings(PackCase):
+    def check_offline(self) -> None:
+        c = self.calls()
+        for flag in ("--offline-scan", "--skip-db-update", "--skip-java-db-update",
+                     "--skip-version-check", "--disable-telemetry"):
+            self.assertIn(flag, c["trivy"]["args"])
+        self.assertIn("--offline", c["osv-scanner"]["args"])
+        for tool in ("trivy", "syft", "grype", "osv-scanner"):
+            env = c[tool]["env"]
+            for key in ("SYFT_CHECK_FOR_APP_UPDATE", "GRYPE_CHECK_FOR_APP_UPDATE", "GRYPE_DB_AUTO_UPDATE",
+                        "GRYPE_EXTERNAL_SOURCES_ENABLE", "GRYPE_DB_VALIDATE_AGE"):
+                self.assertEqual(env[key], "false", key)
+            proxy = env["HTTP_PROXY"]
+            self.assertTrue(proxy.startswith("http://127.0.0.1:"), proxy)
+            for key in ("HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                self.assertEqual(env[key], proxy, key)
+            self.assertEqual((env["NO_PROXY"], env["no_proxy"]), ("", ""))
+
+    def test_all_three_entries(self) -> None:
+        import web_console
+        web_env = web_console.ConsoleContext.build_subprocess_env
+        self.add_dbs("Ubuntu", "PyPI")
+        ctx = web_console.ConsoleContext(root_dir=__import__("pathlib").Path(self.pack), bind="127.0.0.1",
+                                         port=0, token=None)
+        for extra, env in ((("--offline",), {}), ((), {"UCSS_OFFLINE": " Yes "}),
+                           ((), {"UCSS_OFFLINE": web_env(ctx, offline=True)["UCSS_OFFLINE"]})):
+            with self.subTest(extra=extra, env=env):
+                if os.path.exists(self.log):
+                    os.unlink(self.log)
+                proc = self.scan(*extra, **env)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.check_offline()
+                self.assert_no_guard()
+                time.sleep(1)  # 報告目錄以秒命名
+
+    def test_online_unchanged(self) -> None:
+        proc = self.scan()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        c = self.calls()
+        self.assertNotIn("--offline", c["osv-scanner"]["args"])
+        self.assertNotIn("--skip-java-db-update", c["trivy"]["args"])
+        for call in c.values():
+            self.assertNotIn("HTTP_PROXY", call["env"])
+            self.assertNotIn("SYFT_CHECK_FOR_APP_UPDATE", call["env"])
+            self.assertNotIn("GRYPE_DB_VALIDATE_AGE", call["env"])
+        self.assertFalse(os.path.exists(os.path.join(self.report_dir(), "raw", "offline_guard.json")))
+        self.assertIn('"offline_notice": []', self.load("report.html"))
+
+
+class TestA2Guard(PackCase):
+    def test_blocked_connection_is_logged_and_shown(self) -> None:
+        proc = self.scan("--offline", FAKE_MODE="connect")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.exists(self.log + ".refused"))
+        with open(self.log + ".refused") as f:
+            self.assertIn("403", f.read())
+        self.assertFalse(os.path.exists(self.log + ".connected"))
+        doc = self.load("raw", "offline_guard.json")
+        self.assertTrue(doc["active"])
+        self.assertEqual(doc["blocked_total"], 1)
+        self.assertEqual([(b["host"], b["port"], b["count"]) for b in doc["blocked"]], [("example.invalid", 443, 1)])
+        self.assertNotIn("secret-path", json.dumps(doc))
+        html = self.load("report.html")
+        self.assertIn("離線模式：已攔截 1 次對外連線（example.invalid:443（1 次））", html)
+        self.assertIn('id="offlineBanner"', html)
+
+    def test_notice_text_and_db_dates(self) -> None:
+        cache = os.path.join(self.tmp, "c")
+        os.makedirs(os.path.join(cache, "trivy", "db"))
+        with open(os.path.join(cache, "trivy", "db", "metadata.json"), "w") as f:
+            json.dump({"UpdatedAt": "2026-12-01T00:00:00Z"}, f)
+        old = {k: os.environ.get(k) for k in ("TRIVY_CACHE_DIR", "GRYPE_DB_CACHE_DIR")}
+        os.environ.update(TRIVY_CACHE_DIR=os.path.join(cache, "trivy"), GRYPE_DB_CACHE_DIR=os.path.join(cache, "grype"))
+        try:
+            lines = report_gen.build_offline_notice("offline", {"active": True, "blocked_total": 0}, "2026-12-24")
+            legacy = report_gen.build_offline_notice("offline", None, "2026-12-24")
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(lines[0], "離線模式：未偵測到對外連線")
+        self.assertIn("2026-12-01（已超過 7 天", lines[1])
+        self.assertEqual(lines[2], "Grype 資料庫日期：未確認")
+        self.assertEqual(legacy[0], "離線標記（舊版未強制）")
+        self.assertEqual(report_gen.build_offline_notice("online", None), [])
+
+
+class TestA3A4Osv(PackCase):
+    def test_missing_db_skips_then_runs_when_complete(self) -> None:
+        self.add_dbs("Ubuntu")
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("osv-scanner", self.calls())
+        rec = self.load("raw", "host1-engines.json")["osv"]
+        self.assertEqual((rec["status"], rec["reason"]), ("skipped", "offline_db_missing:PyPI"))
+        card = self.load("report.html")
+        self.assertIn("缺少 OSV 離線資料庫：PyPI", card)
+        self.assertIn('"level": "incomplete"', card)
+
+        self.add_dbs("PyPI")
+        time.sleep(1)
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--offline", self.calls()["osv-scanner"]["args"])
+        self.assertEqual(self.load("raw", "host1-engines.json")["osv"]["status"], "ok")
+
+    def test_tar_without_sbom_is_unknown(self) -> None:
+        tar = os.path.join(self.tmp, "img.tar")
+        shutil.make_archive(tar[:-4], "tar", self.batch)
+        proc = self.run_sh("auto", "scan", "tar", tar, "osv,trivy", "--offline", SCANPACK_BIN_DIR=self.no_syft())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rec = self.load("raw", "img-engines.json")["osv"]
+        self.assertEqual((rec["status"], rec["reason"]), ("skipped", "offline_db_unknown"))
+        self.assertNotIn("osv-scanner", self.calls())
+
+    def no_syft(self) -> str:
+        os.unlink(os.path.join(self.pack, "bin", "syft"))
+        return os.path.join(self.pack, "bin")
+
+    def test_db_error_message_marks_failed(self) -> None:
+        self.add_dbs("Ubuntu", "PyPI")
+        for mode in ("osv-nodb", "osv-fetch"):
+            with self.subTest(mode=mode):
+                proc = self.scan("--offline", FAKE_MODE=mode)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                rec = self.load("raw", "host1-engines.json")["osv"]
+                self.assertEqual((rec["status"], rec["exit_code"], rec["reason"]), ("failed", 0, "offline_db_error"))
+                time.sleep(1)
+
+    def test_purl_mapping(self) -> None:
+        purls = ["pkg:deb/debian/a@1", "pkg:rpm/rocky/a@1", "pkg:rpm/redhat/a@1", "pkg:rpm/almalinux/a@1",
+                 "pkg:apk/alpine/a@1", "pkg:npm/%40scope/a@1", "pkg:golang/x/y@1", "pkg:maven/g/a@1",
+                 "pkg:cargo/a@1", "pkg:gem/a@1", "pkg:composer/v/a@1", "pkg:nuget/a@1", "pkg:generic/a@1"]
+        got = osv_db.required_ecosystems({"components": [{"purl": p} for p in purls]})
+        self.assertEqual(got, ["Debian", "Rocky Linux", "Red Hat", "AlmaLinux", "Alpine", "npm", "Go",
+                               "Maven", "crates.io", "RubyGems", "Packagist", "NuGet"])
+
+
+class TestA5GuardStartFailure(PackCase):
+    def test_no_engine_runs(self) -> None:
+        with open(os.path.join(self.pack, "offline_guard.py"), "w") as f:
+            f.write("raise SystemExit('boom')\n")
+        proc = self.scan("--offline")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("離線攔截程式無法啟動", proc.stderr)
+        self.assertEqual(self.calls(), {})
+        self.assertEqual([d for d in os.listdir(os.path.join(self.pack, "reports")) if d.startswith("2")], [])
+
+
+class TestA6NoLeftovers(PackCase):
+    def test_success_and_engine_failure(self) -> None:
+        for mode in ("", "fail"):
+            with self.subTest(mode=mode):
+                proc = self.scan("--offline", FAKE_MODE=mode)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assert_no_guard()
+                time.sleep(1)
+
+    def test_term(self) -> None:
+        for whole_group in (True, False):
+            with self.subTest(whole_group=whole_group):
+                marker = self.log + ".sleeping"
+                if os.path.exists(marker):
+                    os.unlink(marker)
+                proc = subprocess.Popen(
+                    ["bash", os.path.join(self.pack, "scanpack.sh"), "auto", "scan", "collected",
+                     self.batch, "trivy", "--offline"],
+                    env={**self.env, "FAKE_MODE": "sleep"}, start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(200):
+                    if os.path.exists(marker):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(os.path.exists(marker))
+                self.assertEqual(len(guard_pids(self.tmp)), 1)
+                if whole_group:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+                self.assertEqual(proc.wait(timeout=20), 143)
+                for _ in range(40):
+                    if not guard_pids(self.tmp):
+                        break
+                    time.sleep(0.05)
+                self.assert_no_guard()
+                time.sleep(1)
+
+
+class FakeBucket(http.server.BaseHTTPRequestHandler):
+    mode: dict = {}
+    seen: list = []
+    body = b""
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        self.seen.append(self.path)
+        how = self.mode.get(self.path, "ok")
+        data = b"not a zip" if how == "notzip" else self.body
+        md5 = base64.b64encode(hashlib.md5(b"other" if how == "badmd5" else data).digest()).decode()
+        self.send_response(500 if how == "error" else 200)
+        self.send_header("x-goog-hash", "crc32c=AAAAAA==")
+        self.send_header("x-goog-hash", "md5=" + md5)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data[:len(data) // 2] if how == "cut" else data)
+
+
+class TestA7Download(PackCase):
+    def setUp(self) -> None:
+        super().setUp()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("a.json", "{}")
+        FakeBucket.body, FakeBucket.mode, FakeBucket.seen = buf.getvalue(), {}, []
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeBucket)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.env["UCSS_OSV_DB_BASE_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
+        self.cache = os.path.join(self.pack, "cache", "osv")
+
+    def read(self, eco: str) -> bytes:
+        with open(osv_db.db_path(self.cache, eco), "rb") as f:
+            return f.read()
+
+    def test_success(self) -> None:
+        proc = self.run_sh("auto", "update", "osv-db")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(FakeBucket.seen), len(osv_db.ECOSYSTEMS))
+        self.assertIn("/Rocky%20Linux/all.zip", FakeBucket.seen)
+        self.assertEqual(self.read("Ubuntu"), FakeBucket.body)
+        self.assertNotIn("Trivy", proc.stdout)
+        status = json.loads(self.run_sh("auto", "status").stdout)["osv_offline_db"]
+        self.assertTrue(status["Red Hat"]["present"])
+        self.assertRegex(status["Red Hat"]["updated_date"], r"^\d{4}-\d{2}-\d{2}$")
+
+    def test_failures_keep_old_files(self) -> None:
+        self.add_dbs(*osv_db.ECOSYSTEMS)
+        FakeBucket.mode = {"/Ubuntu/all.zip": "badmd5", "/Debian/all.zip": "notzip",
+                           "/PyPI/all.zip": "cut", "/npm/all.zip": "error"}
+        proc = self.run_sh("auto", "update", "osv-db")
+        self.assertNotEqual(proc.returncode, 0)
+        for eco in ("Ubuntu", "Debian", "PyPI", "npm"):
+            self.assertEqual(self.read(eco), b"db", eco)
+            self.assertEqual(os.listdir(os.path.dirname(osv_db.db_path(self.cache, eco))), ["all.zip"])
+        self.assertEqual(self.read("Go"), FakeBucket.body)  # 其他照常更新
+
+    def test_not_in_default_update_tokens(self) -> None:
+        with open(os.path.join(PACK_DIR, "scanpack.sh"), encoding="utf-8") as f:
+            self.assertIn("upd_tokens=(trivy grype osv)\n", f.read())
+
+
+class TestA8Refuse(PackCase):
+    def test_update_and_self_update_refused(self) -> None:
+        for args in (("auto", "update"), ("auto", "update", "trivy"), ("auto", "update", "osv-db"),
+                     ("auto", "self-update"), ("auto", "self-update", "--check")):
+            with self.subTest(args=args):
+                proc = self.run_sh(*args, UCSS_OFFLINE="1")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("離線模式", proc.stdout + proc.stderr)
+                self.assertNotIn("[下載]", proc.stdout)
+                self.assertNotIn("[安裝]", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
