@@ -25,7 +25,7 @@ if PACK_DIR not in sys.path:
 import osv_db  # noqa: E402
 import report_gen  # noqa: E402
 
-PACK_FILES = ("scanpack.sh", "report_gen.py", "ubuntu_status.py", "collector.py", "offline_guard.py", "osv_db.py")
+PACK_FILES = ("scanpack.sh", "report_gen.py", "ubuntu_status.py", "collector.py", "offline_guard.py", "osv_db.py", "pro_probe.py")
 
 FAKE_TOOL = r'''#!/usr/bin/env python3
 import json, os, signal, sys, time, urllib.request
@@ -217,6 +217,12 @@ class TestA2Guard(PackCase):
         self.assertEqual(lines[2], "Grype 資料庫日期：未確認")
         self.assertEqual(legacy[0], "離線標記（舊版未強制）")
         self.assertEqual(report_gen.build_offline_notice("online", None), [])
+        # 優先採用 Grype 結果檔裡的建置日，而不是資料庫檔案時間；多台主機取最舊
+        for name, built in (("a", "2026-12-20"), ("b", "2026-12-01")):
+            with open(os.path.join(self.tmp, f"{name}-grype.json"), "w") as f:
+                json.dump({"matches": [], "descriptor": {"db": {"status": {"built": built + "T06:22:58Z"}}}}, f)
+        lines = report_gen.build_offline_notice("offline", {"active": True}, "2026-12-24", self.tmp)
+        self.assertTrue(any(ln.startswith("Grype 資料庫日期：2026-12-01（已超過 7 天") for ln in lines), lines)
 
 
 class TestA3A4Osv(PackCase):

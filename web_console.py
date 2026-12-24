@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.4 — web_console.py
+ucss-pack v0.3.5 — web_console.py
 Zero-dependency Python standard-library Web Console & REST API server.
 - Binds 127.0.0.1:18473 by default (no auth required for loopback unless --token is set).
 - Non-loopback bindings enforce Bearer/Cookie token authentication (auto-generated if omitted).
@@ -40,7 +40,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import collector  # noqa: E402
 import report_gen  # noqa: E402
 
-CONSOLE_VERSION = "0.3.4"
+CONSOLE_VERSION = "0.3.5"
 TZ_TPE = timezone(timedelta(hours=8))
 VALID_ENGINES = ("trivy", "grype", "osv")
 VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache")

@@ -1,4 +1,4 @@
-# ucss-pack v0.3.4 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.5 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -56,7 +56,7 @@ chmod +x scanpack.sh collector.py report_gen.py web_console.py
 ./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
 ./scanpack.sh --skip-welcome   # Jump straight to the main menu
 ./scanpack.sh --help           # Show CLI help without entering TUI
-./scanpack.sh --version        # Print ucss-pack v0.3.4
+./scanpack.sh --version        # Print ucss-pack v0.3.5
 ```
 
 Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
@@ -111,7 +111,7 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 
 - **Source**: `https://security-metadata.canonical.com/osv/osv-all.tar.xz` (download `~74 MB`, local index `~630 MB` at `cache/ubuntu/status.sqlite`). Updating needs extra temporary space because the old index is kept until the new one is ready.
 - **Update**: runs together with **安裝／更新工具與 DB** (Web Console), TUI `1 -> 1`, or `./scanpack.sh auto update`. If only the index update fails, a warning is shown and the existing index is kept.
-- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. For the other tools see **離線模式** below.
+- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. For the other tools see **離線模式** above.
 
 ```bash
 ./scanpack.sh auto update            # tools, engine DBs and the Canonical index
@@ -161,7 +161,7 @@ python3 collector.py collect
 Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
 
 - `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
-- `scanpack.sh --version` — Print `ucss-pack v0.3.4` and exit 0
+- `scanpack.sh --version` — Print `ucss-pack v0.3.5` and exit 0
 - `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)

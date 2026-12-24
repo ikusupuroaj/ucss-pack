@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.4 — report_gen.py
+ucss-pack v0.3.5 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -31,7 +31,7 @@ if _PACK_DIR_DEFAULT not in sys.path:
 import pro_probe  # noqa: E402
 import ubuntu_status  # noqa: E402
 
-REPORT_VERSION = "v0.3.4"
+REPORT_VERSION = "v0.3.5"
 SCHEMA_VERSION = 2
 SCHEMA_MISMATCH_MSG = "計算方式已更新，請以新版重新掃描作為基準"
 TZ_TPE = timezone(timedelta(hours=8))
@@ -101,7 +101,20 @@ def _scanner_db_date(engine: str) -> str:
     return datetime.fromtimestamp(max(mtimes), TZ_TPE).strftime("%Y-%m-%d") if mtimes else ""
 
 
-def build_offline_notice(scan_mode: str, guard, today_str: str = "") -> list:
+def _grype_db_built(raw_dir: str) -> str:
+    """掃描當下 Grype 寫進結果檔尾端的資料庫建置日；取不到回空字串。"""
+    days = []
+    for path in glob.glob(os.path.join(glob.escape(raw_dir), "*-grype.json")) if raw_dir else []:
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.path.getsize(path) - 262144))
+                days += re.findall(rb'"built"\s*:\s*"(\d{4}-\d{2}-\d{2})T', f.read())[-1:]
+        except OSError:
+            pass
+    return min(days).decode() if days else ""
+
+
+def build_offline_notice(scan_mode: str, guard, today_str: str = "", raw_dir: str = "") -> list:
     """離線報告頂端要顯示的幾行字；線上掃描回空清單。"""
     if scan_mode != "offline":
         return []
@@ -121,7 +134,7 @@ def build_offline_notice(scan_mode: str, guard, today_str: str = "") -> list:
             lines.append("離線模式：攔截程式未正常結束，對外連線紀錄可能不完整")
     ref = datetime.strptime((today_str or "").strip() or today_tpe(), "%Y-%m-%d").date()
     for engine, label in (("trivy", "Trivy"), ("grype", "Grype")):
-        day = _scanner_db_date(engine)
+        day = (_grype_db_built(raw_dir) if engine == "grype" else "") or _scanner_db_date(engine)
         try:
             age = (ref - datetime.strptime(day, "%Y-%m-%d").date()).days
         except ValueError:
@@ -3849,7 +3862,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         db_metadata["engines"]["ubuntu"] = dict(db_metadata["ubuntu"])
     scan_mode = get_scan_mode()
     offline_guard = load_json_safe(os.path.join(raw_dir, "offline_guard.json"))
-    offline_notice = build_offline_notice(scan_mode, offline_guard, ref_today)
+    offline_notice = build_offline_notice(scan_mode, offline_guard, ref_today, raw_dir)
 
     key_meta = {}
     excepted_meta = {}

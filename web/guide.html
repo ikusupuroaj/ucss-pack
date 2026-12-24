@@ -773,7 +773,7 @@
           <img src="/assets/step-token.png" alt="啟動網頁服務後的畫面，橘框處是 16 碼登入碼">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
-        <figcaption class="muted-note">示意圖：文字與 v0.3.4 相同，IP 與登入碼為範例。每次重新啟動都會換新的登入碼。</figcaption>
+        <figcaption class="muted-note">示意圖：文字與 v0.3.5 相同，IP 與登入碼為範例。每次重新啟動都會換新的登入碼。</figcaption>
       </figure>
       <details class="ref-box">
         <summary>登入不了怎麼辦？</summary>
@@ -994,7 +994,16 @@
       <details class="ref-box">
         <summary>公司不能連外網怎麼辦？</summary>
         <div class="ref-body">
-          <p class="muted-note"><!--OFFLINE-->在能連網的掃描機先更新一次，再把工具（<code>bin/</code>）與資料庫（<code>cache/</code>）整包複製進去。注意：「離線模式」目前只會標記報告，OSV-Scanner 仍會連線查詢 <code>api.osv.dev</code>；要完全不連網，請不要選 OSV-Scanner，並由網路環境阻斷對外連線。<!--/OFFLINE--></p>
+          <!--OFFLINE--><p class="muted-note">先在能連網的掃描機到「工具與更新」更新一次，要用 OSV 就多勾「OSV 離線資料庫」（約 1.4 GB）。再把整個 <code>ucss-pack</code> 資料夾（含 <code>bin/</code>、<code>cache/</code>）複製進內網。</p>
+          <table class="ref-table">
+            <thead><tr><th>離線模式會做什麼</th><th>你會看到</th></tr></thead>
+            <tbody>
+              <tr><td>各工具都設為離線，並攔截連網嘗試</td><td>報告上方顯示「未偵測到對外連線」或攔截次數</td></tr>
+              <tr><td>缺少 OSV 離線資料庫時，略過 OSV</td><td>主機顯示「掃描不完整」，並寫出缺哪個</td></tr>
+              <tr><td>資料庫超過 7 天沒更新時提醒</td><td>報告上方顯示資料庫日期</td></tr>
+            </tbody>
+          </table>
+          <p class="muted-note">「採集後自動掃描」會連網。要離線時請取消勾選，再到「啟動掃描」勾選「離線模式」。它不是防火牆；規定嚴格的環境，請同時由網路設備阻斷對外連線。</p><!--/OFFLINE-->
         </div>
       </details>
     </section>
@@ -1049,7 +1058,7 @@
       <div class="p-card">
           <table class="ref-table"><thead><tr><th>狀態</th><th>意思</th><th>你要做什麼</th></tr></thead><tbody>
             <tr><td><strong>一般更新可修</strong></td><td>官方已有免費更新</td><td>安排更新套件</td></tr>
-            <tr><td><strong>需 Ubuntu Pro</strong></td><td>修補在 Ubuntu Pro 的延伸維護裡</td><td>啟用 Ubuntu Pro 後更新</td></tr>
+            <tr><td><strong>需 Ubuntu Pro</strong></td><td>修補在 Ubuntu Pro 的延伸維護裡</td><td>先看主機清單的「Ubuntu Pro」欄：未啟用就先啟用，已啟用就直接更新</td></tr>
             <tr><td><strong>目前沒有修補</strong></td><td>官方還沒有修補版本</td><td>評估隔離或限制存取，並持續追蹤</td></tr>
             <tr><td><strong>未確認</strong></td><td>查不到官方資料，<strong>不代表安全</strong></td><td>先更新工具與資料庫；仍未確認就人工查證</td></tr>
             <tr><td><strong>官方判定已修補</strong></td><td>工具有回報，但官方確認已修好</td><td>不用處理，也不計入待處理數量</td></tr>
@@ -1090,6 +1099,22 @@
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
       </figure>
+      <details class="ref-box">
+        <summary>「Ubuntu Pro」欄怎麼看？</summary>
+        <div class="ref-body">
+          <table class="ref-table">
+            <thead><tr><th>顯示</th><th>你要做什麼</th></tr></thead>
+            <tbody>
+              <tr><td><strong>已啟用</strong></td><td>直接更新套件，就能裝到 Pro 的修補</td></tr>
+              <tr><td><strong>已啟用，但某項未開啟</strong></td><td>先開啟寫出的服務（<code>esm-infra</code> 或 <code>esm-apps</code>），再更新</td></tr>
+              <tr><td><strong>已過期</strong></td><td>先續約，再更新</td></tr>
+              <tr><td><strong>未啟用</strong></td><td>評估啟用 Ubuntu Pro</td></tr>
+              <tr><td><strong>未確認</strong></td><td>不代表未啟用；舊的採集資料沒有這項，請重新採集</td></tr>
+            </tbody>
+          </table>
+          <p class="muted-note">採集時只讀狀態，不會帶回 Pro 帳號、合約或密鑰。</p>
+        </div>
+      </details>
       <details class="ref-box">
         <summary>修完之後，怎麼確認有變少？</summary>
         <div class="ref-body">
