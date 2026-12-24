@@ -1529,13 +1529,13 @@
   <div id="authModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-box modal-box--sm">
       <div class="modal-head">
-        <h2>請輸入 6 碼登入憑證（Token）</h2>
+        <h2>請輸入登入憑證（Token）</h2>
       </div>
-      <p class="small text-muted mb-1">請輸入啟動畫面顯示的 6 碼小寫英數，或向系統管理員索取。</p>
+      <p class="small text-muted mb-1">請輸入啟動畫面顯示的登入碼（對外綁定為至少 16 碼小寫英數），或向系統管理員索取。</p>
       <form onsubmit="submitLogin(event)">
         <div class="form-field">
           <label for="loginTokenInput">登入憑證</label>
-          <input id="loginTokenInput" type="text" required inputmode="latin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="請輸入 6 碼小寫英數">
+          <input id="loginTokenInput" type="text" maxlength="128" required inputmode="latin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="請輸入登入憑證（小寫英數）">
         </div>
         <div id="loginErrorMsg" class="small mt-1" style="color:var(--canonical-danger);display:none;"></div>
         <div class="btn-row mt-2" style="justify-content:flex-end;">

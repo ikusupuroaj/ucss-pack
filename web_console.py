@@ -47,8 +47,12 @@ VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache")
 VALID_EXCEPTION_STATUSES = ("risk_accepted", "not_affected", "false_positive", "in_triage")
 SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
-COOKIE_NAME = "ucss_token"
+COOKIE_NAME = "ucss_session"
 SAFE_TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+LOOPBACK_TOKEN_LENGTH = 6
+NON_LOOPBACK_TOKEN_LENGTH = 16
+DEFAULT_SESSION_TTL_SECONDS = 43200.0
+MAX_SESSIONS = 1024
 MAX_LOG_LINES = 500
 MAX_JOB_HISTORY = 30
 AUTH_MAX_FAILURES = 5
@@ -118,20 +122,122 @@ class AuthRateLimiter:
             self._locked_until.pop(ip, None)
 
 
+class SessionStore:
+    """Thread-safe server-side session store with TTL expiration."""
+
+    def __init__(self, ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS) -> None:
+        self._ttl_seconds = float(ttl_seconds)
+        self._lock = threading.Lock()
+        self._sessions: dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [sid for sid, exp in self._sessions.items() if now >= exp]
+        for sid in expired:
+            self._sessions.pop(sid, None)
+        if len(self._sessions) >= MAX_SESSIONS:
+            overflow = len(self._sessions) - MAX_SESSIONS + 1
+            for sid, _exp in sorted(self._sessions.items(), key=lambda kv: kv[1])[:overflow]:
+                self._sessions.pop(sid, None)
+
+    def create_session(self) -> str:
+        sid = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self._lock:
+            self._prune_locked(now)
+            self._sessions[sid] = now + self._ttl_seconds
+        return sid
+
+    def validate_session(self, session_id: str) -> bool:
+        sid = (session_id or "").strip()
+        if not sid:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            exp = self._sessions.get(sid)
+            if exp is None:
+                return False
+            if now >= exp:
+                self._sessions.pop(sid, None)
+                return False
+            return True
+
+    def delete_session(self, session_id: str) -> None:
+        sid = (session_id or "").strip()
+        if not sid:
+            return
+        with self._lock:
+            self._sessions.pop(sid, None)
+
+
 def now_tpe_str() -> str:
     return datetime.now(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S CST (+0800)")
 
 
-def is_loopback_bind(bind_addr: str) -> bool:
-    addr = (bind_addr or "").strip()
-    if not addr:
+def is_loopback_host(host: str) -> bool:
+    raw = (host or "").strip()
+    if not raw:
         return False
-    if addr.lower() == "localhost":
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1].strip()
+    if raw.lower() == "localhost":
         return True
+    addr_no_zone = raw.split("%", 1)[0]
     try:
-        return ipaddress.ip_address(addr).is_loopback
+        ip = ipaddress.ip_address(addr_no_zone)
     except ValueError:
         return False
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return False
+
+
+def is_loopback_bind(bind_addr: str) -> bool:
+    return is_loopback_host(bind_addr)
+
+
+def generate_access_token(bind_addr: str) -> str:
+    length = LOOPBACK_TOKEN_LENGTH if is_loopback_host(bind_addr) else NON_LOOPBACK_TOKEN_LENGTH
+    return "".join(secrets.choice(SAFE_TOKEN_ALPHABET) for _ in range(length))
+
+
+def _expand_ip_variants(raw_addr: str) -> set[str]:
+    val = (raw_addr or "").strip().lower()
+    if not val:
+        return set()
+    if val.startswith("[") and val.endswith("]"):
+        val = val[1:-1].strip()
+    variants = {val}
+    no_zone = val.split("%", 1)[0]
+    if no_zone:
+        variants.add(no_zone)
+    try:
+        ip = ipaddress.ip_address(no_zone)
+    except ValueError:
+        return variants
+    variants.add(str(ip).lower())
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        mapped_v4 = str(ip.ipv4_mapped).lower()
+        variants.add(mapped_v4)
+        variants.add(f"::ffff:{mapped_v4}")
+    return variants
+
+
+def parse_allowed_hosts(
+    raw_values: list[str] | set[str] | tuple[str, ...] | str | None,
+) -> frozenset[str]:
+    if not raw_values:
+        return frozenset()
+    items = [raw_values] if isinstance(raw_values, str) else list(raw_values)
+    out: set[str] = set()
+    for item in items:
+        for part in str(item or "").split(","):
+            cleaned = part.strip()
+            if not cleaned:
+                continue
+            out.update(_expand_ip_variants(cleaned))
+    return frozenset(out)
 
 
 def _extra_content_type(path: Path) -> str:
@@ -358,12 +464,22 @@ class JobManager:
 
 
 class ConsoleContext:
-    def __init__(self, root_dir: Path, bind: str, port: int, token: str | None) -> None:
+    def __init__(
+        self,
+        root_dir: Path,
+        bind: str,
+        port: int,
+        token: str | None,
+        allowed_hosts: list[str] | set[str] | tuple[str, ...] | str | None = None,
+        session_ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS,
+    ) -> None:
         self.root_dir = root_dir.resolve()
         self.pack_dir = SCRIPT_DIR
         self.bind = bind
         self.port = port
-        self.loopback = is_loopback_bind(bind)
+        self.loopback = is_loopback_host(bind)
+        self.allowed_hosts = parse_allowed_hosts(allowed_hosts)
+        self.sessions = SessionStore(ttl_seconds=session_ttl_seconds)
 
         if token:
             self.auth_required = True
@@ -371,7 +487,7 @@ class ConsoleContext:
             self.auto_generated_token = False
         elif not self.loopback:
             self.auth_required = True
-            self.token = "".join(secrets.choice(SAFE_TOKEN_ALPHABET) for _ in range(6))
+            self.token = generate_access_token(bind)
             self.auto_generated_token = True
         else:
             self.auth_required = False
@@ -831,19 +947,58 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _parse_host_header(raw_host: str) -> tuple[str | None, int | None]:
         val = (raw_host or "").strip()
-        if not val or "/" in val or "@" in val:
+        if not val or any(c in val for c in ("/", "@", "?", "#", "\\")) or any(c.isspace() for c in val):
+            return None, None
+        if val.endswith(":"):
             return None, None
         try:
             parsed = urlparse(f"http://{val}")
         except ValueError:
             return None, None
-        if not parsed.hostname:
+        if (
+            not parsed.hostname
+            or parsed.path
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
             return None, None
         try:
             port = parsed.port
         except ValueError:
             return None, None
+        if port is not None and (port < 1 or port > 65535):
+            return None, None
         return parsed.hostname.lower(), port
+
+    def _allowed_host_names_for_request(self) -> set[str]:
+        allowed: set[str] = {"localhost", "127.0.0.1", "::1"}
+        allowed.update(self.ctx.allowed_hosts)
+        try:
+            sockname = self.connection.getsockname()
+            if sockname and len(sockname) >= 1 and sockname[0]:
+                allowed.update(_expand_ip_variants(str(sockname[0])))
+        except Exception:
+            pass
+        return allowed
+
+    def _check_host_header(self) -> bool:
+        host_headers = self.headers.get_all("Host") or []
+        if len(host_headers) != 1:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "禁止存取：缺少或重複的 Host 標頭。"})
+            return False
+        host_name, _ = self._parse_host_header(host_headers[0])
+        if not host_name:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "禁止存取：Host 標頭格式無效。"})
+            return False
+        allowed = self._allowed_host_names_for_request()
+        candidates = _expand_ip_variants(host_name)
+        if not (candidates & allowed):
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": f"禁止存取：未授權的 Host（{host_name}）。"})
+            return False
+        return True
 
     @staticmethod
     def _parse_origin_url(raw_url: str) -> tuple[str | None, int | None, str | None]:
@@ -916,25 +1071,41 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 extra_headers={"Retry-After": str(retry_after)},
             )
 
-    def _extract_token(self) -> str:
+    def _extract_bearer_token(self) -> str:
         auth = self.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
             return auth[7:].strip()
+        return ""
+
+    def _extract_session_cookie(self) -> str:
         raw_cookie = self.headers.get("Cookie", "")
-        if raw_cookie:
-            c = SimpleCookie()
-            try:
-                c.load(raw_cookie)
-                if COOKIE_NAME in c:
-                    return c[COOKIE_NAME].value.strip()
-            except Exception:
-                pass
+        if not raw_cookie:
+            return ""
+        c = SimpleCookie()
+        try:
+            c.load(raw_cookie)
+            if COOKIE_NAME in c:
+                return c[COOKIE_NAME].value.strip()
+        except Exception:
+            pass
+        for part in raw_cookie.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == COOKIE_NAME:
+                return v.strip().strip('"')
         return ""
 
     def _is_authenticated(self) -> bool:
         if not self.ctx.auth_required:
             return True
-        return self.ctx.verify_token(self._extract_token())
+        bearer = self._extract_bearer_token()
+        if bearer and self.ctx.verify_token(bearer):
+            return True
+        sid = self._extract_session_cookie()
+        if sid and self.ctx.sessions.validate_session(sid):
+            return True
+        return False
 
     def _send_bytes(
         self,
@@ -944,15 +1115,16 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if status != HTTPStatus.NO_CONTENT:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command != "HEAD" and status != HTTPStatus.NO_CONTENT:
             self.wfile.write(body)
 
     def _send_json(
@@ -994,11 +1166,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if retry_after > 0:
             self._send_rate_limited(retry_after)
             return False
-        tok = self._extract_token()
-        if self.ctx.verify_token(tok):
+        bearer = self._extract_bearer_token()
+        if bearer and self.ctx.verify_token(bearer):
             self.ctx.auth_limiter.reset(ip)
             return True
-        if tok:
+        sid = self._extract_session_cookie()
+        if sid and self.ctx.sessions.validate_session(sid):
+            self.ctx.auth_limiter.reset(ip)
+            return True
+        if bearer:
             self.ctx.auth_limiter.record_failure(ip)
         self._send_json(
             HTTPStatus.UNAUTHORIZED,
@@ -1006,10 +1182,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         )
         return False
 
+    def do_OPTIONS(self) -> None:
+        if not self._check_host_header():
+            return
+        self._send_bytes(
+            HTTPStatus.NO_CONTENT,
+            b"",
+            "text/plain; charset=utf-8",
+            extra_headers={"Allow": "GET, HEAD, POST, PUT, DELETE, OPTIONS"},
+        )
+
     def do_HEAD(self) -> None:
         self.do_GET()
 
     def do_GET(self) -> None:
+        if not self._check_host_header():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -1063,9 +1251,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if retry_after > 0:
                     self._send_rate_limited(retry_after, text_plain=True)
                     return
-                tok = self._extract_token()
-                if not self.ctx.verify_token(tok):
-                    if tok:
+                bearer = self._extract_bearer_token()
+                sid = self._extract_session_cookie()
+                authed = (
+                    (bool(bearer) and self.ctx.verify_token(bearer))
+                    or (bool(sid) and self.ctx.sessions.validate_session(sid))
+                )
+                if not authed:
+                    if bearer:
                         self.ctx.auth_limiter.record_failure(ip)
                     self._send_bytes(
                         HTTPStatus.UNAUTHORIZED,
@@ -1086,6 +1279,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "找不到指定路徑。"})
 
     def do_POST(self) -> None:
+        if not self._check_host_header():
+            return
         if not self._check_same_origin():
             return
         parsed = urlparse(self.path)
@@ -1114,7 +1309,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Token 驗證失敗，請確認輸入是否正確。"})
                 return
             self.ctx.auth_limiter.reset(ip)
-            cookie_val = f"{COOKIE_NAME}={self.ctx.token}; Path=/; HttpOnly; SameSite=Strict"
+            session_id = self.ctx.sessions.create_session()
+            cookie_val = f"{COOKIE_NAME}={session_id}; Path=/; HttpOnly; SameSite=Strict"
             self._send_json(
                 HTTPStatus.OK,
                 {"ok": True, "auth_required": True, "authenticated": True},
@@ -1122,7 +1318,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/api/auth/logout":
+        if path in ("/api/auth/logout", "/api/logout"):
+            sid = self._extract_session_cookie()
+            if sid:
+                self.ctx.sessions.delete_session(sid)
             cookie_val = f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
             self._send_json(
                 HTTPStatus.OK,
@@ -1150,6 +1349,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self._handle_api_post(path, body)
 
     def do_PUT(self) -> None:
+        if not self._check_host_header():
+            return
         if not self._check_same_origin():
             return
         parsed = urlparse(self.path)
@@ -1180,6 +1381,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
 
     def do_DELETE(self) -> None:
+        if not self._check_host_header():
+            return
         if not self._check_same_origin():
             return
         parsed = urlparse(self.path)
@@ -1835,11 +2038,33 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, RequestHandlerClass)
 
 
+def build_startup_banner(ctx: ConsoleContext) -> list[str]:
+    host_show = ctx.bind if ":" not in ctx.bind else f"[{ctx.bind}]"
+    lines = [
+        f"ucss-pack Web Console v{CONSOLE_VERSION} 已啟動：http://{host_show}:{ctx.port}/",
+        f"工作根目錄：{ctx.root_dir}",
+    ]
+    if not ctx.loopback:
+        lines.append("警告：目前綁定非迴環位址，HTTP 未加密，建議改用 SSH 通道（ssh -L）連線。")
+    if ctx.auth_required:
+        lines.append("存取驗證：已啟用 Token 驗證")
+        lines.append(f"ACCESS_TOKEN={ctx.token}")
+    else:
+        lines.append("存取驗證：本機 Loopback 免登入")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=f"ucss-pack v{CONSOLE_VERSION} Web Console")
     parser.add_argument("--bind", default="127.0.0.1", help="監聽位址（預設 127.0.0.1）")
     parser.add_argument("--port", type=int, default=18473, help="監聽埠號（1024–65535，預設 18473）")
     parser.add_argument("--token", default=None, help="選填存取 Token；非 loopback 綁定未指定時自動生成")
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="額外允許的 Host 標頭名稱或 IP（可重複指定或以逗號分隔）",
+    )
     parser.add_argument("--root", default=str(SCRIPT_DIR), help="ucss-pack 根目錄（預設為 web_console.py 所在目錄）")
     args = parser.parse_args(argv)
 
@@ -1852,21 +2077,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"錯誤：找不到指定的 --root 目錄：{root_dir}", file=sys.stderr)
         return 2
 
-    ctx = ConsoleContext(root_dir=root_dir, bind=args.bind, port=args.port, token=args.token)
+    ctx = ConsoleContext(
+        root_dir=root_dir,
+        bind=args.bind,
+        port=args.port,
+        token=args.token,
+        allowed_hosts=args.allowed_host,
+    )
     try:
         srv = ConsoleHTTPServer((args.bind, args.port), ConsoleHandler, ctx)
     except OSError as exc:
         print(f"錯誤：無法於 {args.bind}:{args.port} 啟動伺服器：{exc}", file=sys.stderr)
         return 1
 
-    host_show = args.bind if ":" not in args.bind else f"[{args.bind}]"
-    print(f"ucss-pack Web Console v{CONSOLE_VERSION} 已啟動：http://{host_show}:{args.port}/", flush=True)
-    print(f"工作根目錄：{ctx.root_dir}", flush=True)
-    if ctx.auth_required:
-        print(f"存取驗證：已啟用 Token 驗證", flush=True)
-        print(f"ACCESS_TOKEN={ctx.token}", flush=True)
-    else:
-        print("存取驗證：本機 Loopback 免登入", flush=True)
+    for line in build_startup_banner(ctx):
+        print(line, flush=True)
 
     try:
         srv.serve_forever()

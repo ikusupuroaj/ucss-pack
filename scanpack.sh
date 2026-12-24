@@ -1233,11 +1233,11 @@ menu_preview() {
         tui_msg "啟動失敗" "無法於 ${bind_addr}:${PREVIEW_PORT} 啟動 Web Console：\n${err_txt}"
         return 0
       fi
-      if [ "$bind_addr" = "0.0.0.0" ]; then
+      if [ "$bind_addr" != "127.0.0.1" ] && [ "$bind_addr" != "::1" ] && [ "$bind_addr" != "localhost" ]; then
         local access_tok
         access_tok="$(awk -F= '/^ACCESS_TOKEN=/{print $2; exit}' "$console_log" 2>/dev/null || true)"
         [ -n "$access_tok" ] || access_tok="（請查看啟動日誌）"
-        msg="狀態：Web Console 管理介面運行中（對外綁定 0.0.0.0）\n區網網址：http://${ip}:${PREVIEW_PORT}/\n一次性存取 Token：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
+        msg="狀態：Web Console 管理介面運行中（對外綁定 ${bind_addr}）\n⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n區網網址：http://${ip}:${PREVIEW_PORT}/\n一次性存取 Token：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
       else
         msg="狀態：Web Console 管理介面運行中（僅限本機 127.0.0.1）\n埠號：${PREVIEW_PORT}\n\n若從本機電腦透過 SSH 轉發，請執行：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
       fi
@@ -1260,8 +1260,9 @@ menu_preview() {
     trap cleanup_temps EXIT INT TERM
   else
     if [ "$has_console" = true ]; then
-      if [ "$bind_addr" = "0.0.0.0" ]; then
-        printf "\n[Web Console 管理介面（0.0.0.0:%s，按 Ctrl+C 停止）]\n" "$PREVIEW_PORT"
+      if [ "$bind_addr" != "127.0.0.1" ] && [ "$bind_addr" != "::1" ] && [ "$bind_addr" != "localhost" ]; then
+        printf "\n[Web Console 管理介面（%s:%s，按 Ctrl+C 停止）]\n" "$bind_addr" "$PREVIEW_PORT"
+        printf "⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n"
         printf "區網網址：http://%s:%s/\n" "$ip" "$PREVIEW_PORT"
         printf "SSH 轉發指令：ssh -L %s:%s:%s <USER>@<HOST>\n瀏覽器開啟：http://127.0.0.1:%s/\n" "$PREVIEW_PORT" "$ip" "$PREVIEW_PORT" "$PREVIEW_PORT"
         printf "防火牆放行提醒：sudo ufw allow %s/tcp\n（結束後移除：sudo ufw delete allow %s/tcp）\n\n" "$PREVIEW_PORT" "$PREVIEW_PORT"
@@ -2147,7 +2148,7 @@ ucss-pack v${VERSION} — Ubuntu 多引擎弱點盤點工具包
   ./scanpack.sh --version
       顯示版本編號（ucss-pack v${VERSION}）並結束。
 
-  ./scanpack.sh web [--bind 127.0.0.1|0.0.0.0] [--port 18473] [--token TOKEN]
+  ./scanpack.sh web [--bind 127.0.0.1|0.0.0.0] [--port 18473] [--token TOKEN] [--allowed-host HOST]
       直接啟動零依賴 Web Console 管理介面。
 
   ./scanpack.sh auto <subcommand> [args...]
