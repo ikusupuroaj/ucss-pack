@@ -159,6 +159,7 @@ class TestProStatus(unittest.TestCase):
         _write(root, "etc/apt/auth.conf.d/90ubuntu-advantage", secret)
         _write(root, "var/log/ubuntu-advantage.log.1", secret)
         _write(root, "var/log/ubuntu-pro.log", secret)
+        _write(root, "etc/apt/auth.conf", secret)
         for rel in ("var/lib/myapp/r.txt", "etc/myapp/r.txt", "srv/app/r.txt", "srv/ubuntu-project/r.txt"):
             _write(root, rel, "x==1\n")
         os.symlink(os.path.join(root, "var/lib"), os.path.join(root, "srv/lib"))
@@ -168,7 +169,7 @@ class TestProStatus(unittest.TestCase):
                 "/srv/app": "srv/app/r.txt", "/srv/ubuntu-project": "srv/ubuntu-project/r.txt"}
         drop = ("/var/lib/ubuntu-advantage", "//var/lib/ubuntu-advantage", "/srv/lib/ubuntu-advantage", "/srv/alias",
                 "/srv/alias/private", "/srv/alias/status.json", "/srv/lib/ubuntu-advantage/machine-token.json",
-                "/etc/apt", "/var/log")
+                "/etc/apt", "/etc/apt/auth.conf", "/var/log")
         for use_python in (False, True):
             for app in (*keep, *drop):
                 with self.subTest(app=app, use_python=use_python):
@@ -177,6 +178,17 @@ class TestProStatus(unittest.TestCase):
                     self.assertIn("etc/os-release", files)
                     if app in keep:
                         self.assertIn(keep[app], files)
+
+    def test_b2_leftovers_without_the_client_are_dropped_too(self):
+        for rel, app in (("etc/apt/auth.conf", "/etc"), ("var/log/ubuntu-pro.log", "/var/log"),
+                         ("var/log/ubuntu-advantage.log.2.gz", "/var")):
+            root = os.path.realpath(tempfile.mkdtemp(dir=self.tmp))
+            _write(root, "etc/os-release", "ID=ubuntu\n")
+            _write(root, "var/log/myapp.log", "x\n")
+            _write(root, rel, FAKE_SECRETS[0])
+            for use_python in (False, True):
+                with self.subTest(rel=rel, use_python=use_python):
+                    self.assertNotIn(rel, self._pack(root, app, use_python))
 
     def test_b1_half_installed_client_is_unknown(self):
         root = _fake_root(self.tmp)

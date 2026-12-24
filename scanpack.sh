@@ -70,7 +70,7 @@ if is_offline; then
 else
   # 寫錯值時不可默默變成線上掃描
   case "$(printf '%s' "${UCSS_OFFLINE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-    ""|0|false|no|online) ;;
+    ""|0|false|no|off|online) ;;
     *)
       echo "ERROR: 看不懂 UCSS_OFFLINE='${UCSS_OFFLINE}'。離線請設 1，線上請設 0 或取消設定。已停止，未執行任何動作。" >&2
       exit 2

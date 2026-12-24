@@ -635,7 +635,7 @@ seen_dirs = set()
 def is_pro_file(path):
     # Ubuntu Pro client data, credentials and logs, also when reached through a symlink
     name = os.path.basename(path)
-    return "ubuntu-advantage" in path or name == "machine-token.json" or name.startswith(("ubuntu-pro.log", "ubuntu-pro-client"))
+    return "ubuntu-advantage" in path or name == "machine-token.json" or path.endswith("etc/apt/auth.conf") or name.startswith(("ubuntu-pro.log", "ubuntu-pro-client"))
 
 def add_path(tf, rel_path):
     if is_pro_file(rel_path) or is_pro_file(os.path.realpath(rel_path)):
@@ -772,8 +772,10 @@ fi
 # Ubuntu Pro client data (account, contract, credentials) must never be packed, even via
 # app_paths or symlinks. Only hosts that have the client need the extra tar options.
 has_pro=
-for p in /var/lib/ubuntu-advantage /etc/ubuntu-advantage /etc/apt/auth.conf.d/90ubuntu-advantage; do
-  [ -e "$root$p" ] && has_pro=1
+# Old apt keeps the Pro credentials in /etc/apt/auth.conf itself.
+for p in "$root"/var/lib/ubuntu-advantage "$root"/etc/ubuntu-advantage "$root"/etc/apt/auth.conf \
+  "$root"/etc/apt/auth.conf.d/90ubuntu-advantage "$root"/var/log/ubuntu-advantage* "$root"/var/log/ubuntu-pro*; do
+  [ -e "$p" ] && has_pro=1
 done
 
 for p in {quoted_apps}; do
@@ -783,7 +785,7 @@ for p in {quoted_apps}; do
     real=$(cd -P -- "$(dirname -- "$root$p")" 2>/dev/null && pwd -P)/$(basename -- "$p")
   fi
   case "$real" in
-    *ubuntu-advantage*|*/machine-token.json|*/ubuntu-pro.log*|*/ubuntu-pro-client*) continue ;;
+    *ubuntu-advantage*|*/machine-token.json|*/etc/apt/auth.conf|*/ubuntu-pro.log*|*/ubuntu-pro-client*) continue ;;
   esac
   if [ ! -L "$root$p" ] && [ -r "$root$p" ] && [ -f "$root$p" ]; then
     set -- "$@" "${{p#/}}"
@@ -795,7 +797,7 @@ done
 if [ "$#" -gt 0 ]; then
   if command -v tar >/dev/null 2>&1; then
     if [ -n "$has_pro" ]; then
-      tar -C "$root/" --exclude='*ubuntu-advantage*' --exclude='*machine-token.json' --exclude='*ubuntu-pro.log*' --exclude='*ubuntu-pro-client*' -czf - "$@"
+      tar -C "$root/" --exclude='*ubuntu-advantage*' --exclude='*machine-token.json' --exclude='*etc/apt/auth.conf' --exclude='*ubuntu-pro.log*' --exclude='*ubuntu-pro-client*' -czf - "$@"
     else
       tar -C "$root/" -czf - "$@"
     fi

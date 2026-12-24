@@ -192,7 +192,7 @@ class TestA1Settings(PackCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("UCSS_OFFLINE", proc.stderr)
         self.assertEqual(self.calls(), {})
-        for val in ("0", "false", " NO "):
+        for val in ("0", "false", " NO ", "off"):
             self.assertEqual(self.run_sh("--version", UCSS_OFFLINE=val).returncode, 0, val)
 
     def test_text_menu_offline_choice_and_update_refusal(self) -> None:
