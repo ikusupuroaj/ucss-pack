@@ -1719,13 +1719,13 @@ PY
         out_dir="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $3}')"
         if [ "${ok_cnt:-0}" -gt 0 ] 2>/dev/null && [ -n "$out_dir" ]; then
           if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n採集目錄：\n  ${out_dir}\n\n是否立即掃描這次採集的結果？" "立即掃描" "返回清單"; then
-            local avail_eng=""
-            avail_eng="$(filter_installed_engines "trivy grype osv")"
+            # No engine prompt here: same default as `auto scan`, so missing ones are recorded as skipped.
+            local scan_eng="trivy grype osv"
             if [ -n "$TUI" ]; then
               local sumf scan_ok=true
               sumf="$(mktemp)"
               _TEMP_PATHS+=("$sumf")
-              if ! ( run_scan_job "collected" "$out_dir" "$avail_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
+              if ! ( run_scan_job "collected" "$out_dir" "$scan_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
                 scan_ok=false
               fi
               local result_txt
@@ -1737,7 +1737,7 @@ PY
                 menu_preview
               fi
             else
-              run_scan_job "collected" "$out_dir" "$avail_eng" false "" || true
+              run_scan_job "collected" "$out_dir" "$scan_eng" false "" || true
             fi
           else
             [ -n "$TUI" ] && tui_msg "採集結果" "$body_txt" || printf "%s\n" "$body_txt"

@@ -616,6 +616,27 @@ class TestSelectedButMissingEngines(unittest.TestCase):
             self.assertEqual(status["osv"], "not_selected")
             self.assertNotEqual(card["level"], "ok")
 
+    def test_scan_after_collection_treats_all_three_engines_as_selected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._setup(tmp, ("syft", "grype"))
+            env["SCANPACK_LIB_ONLY"] = "1"
+            env["FAKE_COLLECT_JSON"] = json.dumps(
+                {"success_count": 1, "failed_count": 0, "out_dir": os.path.join(tmp, "src"), "results": []})
+            # Stub only the SSH collection; every other python3 call runs for real.
+            stub = (
+                'python3() { if [[ "${1:-}" == */collector.py && "${2:-}" == collect ]]; '
+                'then printf "%s" "$FAKE_COLLECT_JSON"; else command python3 "$@"; fi; }'
+            )
+            proc = subprocess.run(
+                ["bash", "-c", f'source "$1" && TUI="" && {stub} && menu_inventory', "bash",
+                 os.path.join(PACK_DIR, "scanpack.sh")],
+                input="6\n\ny\n0\n", capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            status, card = self._result(env)
+            self.assertEqual(status, {"trivy": "skipped", "syft": "ok", "grype": "ok", "osv": "skipped"})
+            self.assertNotEqual(card["level"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()
