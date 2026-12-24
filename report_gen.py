@@ -54,6 +54,7 @@ FIX_SOURCE_LABELS = {
     "ubuntu_version_unknown": "版本未確認",
     "engine": "依引擎回報",
 }
+NON_UBUNTU_FIX_NOTE = "Canonical 官方資料只涵蓋 Ubuntu，此主機的修補狀態以掃描引擎結果為準"
 
 
 def resolve_ubuntu_db_path(ubuntu_db: str = "", cache_dir: str = "") -> str:
@@ -2891,6 +2892,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             fix_source = fix_res["fix_source"]
             eff_fixed = bool(fix_res["fixed"]) and fix_status in ("available", "pro")
             eff_fixed_ver = fix_res["fixed_version"]
+            is_ubuntu_target = bool(uinfo.get("is_ubuntu"))
+            fix_note = NON_UBUNTU_FIX_NOTE if ((not is_ubuntu_target) and fix_status in ("none", "unknown")) else ""
 
             if eval_exc and fix_status != "not_affected":
                 exc_eval = evaluate_exception(
@@ -2932,6 +2935,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "fix_source": fix_source,
                 "fix_status_label": FIX_STATUS_LABELS.get(fix_status, fix_status),
                 "fix_source_label": FIX_SOURCE_LABELS.get(fix_source, fix_source),
+                "fix_note": fix_note,
                 "ubuntu_priority": fix_res.get("ubuntu_priority") or "",
                 "engine_fix_summary": fix_res.get("engine_fix_summary") or "",
                 "severity": rec["severity"],
@@ -3196,12 +3200,16 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "user": rt["host_user"],
             "notes": rt["host_notes"],
         }
+        uinfo_card = ubuntu_targets.get(name) or {"is_ubuntu": False}
+        is_ubuntu_card = bool(uinfo_card.get("is_ubuntu"))
         target_cards.append({
             "name": name,
             "target_uid": rt["target_uid"],
             "image_id": rt["image_id"],
             "kind_label": KIND_LABEL.get(rt["kind"], rt["kind"]),
             "is_container": _is_container_kind(rt["kind"]),
+            "is_ubuntu": is_ubuntu_card,
+            "fix_note": "" if is_ubuntu_card else NON_UBUNTU_FIX_NOTE,
             "level": level,
             "label": label,
             "scan_incomplete": scan_incomplete,
@@ -4039,6 +4047,7 @@ function renderHosts() {
         ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
         ${t.eol_note ? `<div class="kv" style="grid-column:1/-1;"><b>支援狀態</b>${esc(t.eol_note)}</div>` : ''}
+        ${(t.fix_note || t.is_ubuntu === false) ? `<div class="kv" style="grid-column:1/-1;"><b>修補判定說明</b>${esc(t.fix_note || 'Canonical 官方資料只涵蓋 Ubuntu，此主機的修補狀態以掃描引擎結果為準')}</div>` : ''}
       </div>
     </details>`;
   }).join('');
@@ -4129,7 +4138,10 @@ function fmtFixCell(r) {
   const pillCls = fs === 'available' ? 'ok' : (fs === 'pro' ? 'eol-alert' : (fs === 'not_affected' ? 'ok' : (fs === 'none' ? 'exc' : 'warn')));
   const verLine = r.fixed_version ? `<div class="mono wrap-any" style="margin-top:2px;">${esc(r.fixed_version)}</div>` : '';
   const srcLine = srcTxt ? `<div class="small">${esc(srcTxt)}</div>` : '';
-  return `<span class="pill ${pillCls}">${esc(fsTxt)}</span>${verLine}${srcLine}`;
+  const noteTxt = r.fix_note || '';
+  const noteLine = noteTxt ? `<div class="small" style="margin-top:2px;">${esc(noteTxt)}</div>` : '';
+  const titleAttr = noteTxt ? ` title="${esc(noteTxt)}"` : '';
+  return `<span class="pill ${pillCls}"${titleAttr}>${esc(fsTxt)}</span>${verLine}${srcLine}${noteLine}`;
 }
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
@@ -4230,7 +4242,7 @@ function renderTable() {
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
-      <div style="margin-top:4px;"><strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
+      <div style="margin-top:4px;"><strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
