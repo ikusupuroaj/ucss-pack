@@ -432,6 +432,70 @@ def is_valid_fixed(fixed_ver: str, installed_ver: str = "", use_dpkg: bool = Fal
     return True
 
 
+def _extract_major_version(ver: str):
+    """Extract (epoch, major_int) from a version string for same-major upgrade selection."""
+    s = (ver or "").strip()
+    s = _LEADING_V_RE.sub("", s)
+    if not s:
+        return None
+    epoch = 0
+    if ":" in s:
+        ep_str, rest = s.split(":", 1)
+        if ep_str.isdigit():
+            epoch = int(ep_str)
+            s = rest
+    m = re.match(r"(\d+)", s)
+    if not m:
+        return None
+    return (epoch, int(m.group(1)))
+
+
+def select_nearest_fixed(
+    candidates,
+    installed_ver: str = "",
+    *,
+    use_dpkg: bool = False,
+    is_meta: bool = False,
+) -> tuple:
+    """P1-1 Step 1 (single CVE): pick nearest safe fixed version from all candidates.
+
+    Prefer the lowest valid candidate within the same major version as installed_ver.
+    If none exists in the same major version, pick the lowest valid candidate overall
+    and return cross_major=True.
+    Returns (chosen_version: str, cross_major: bool).
+    """
+    iv = (installed_ver or "").strip()
+    valid = []
+    seen = set()
+    for raw_c in (candidates or ()):
+        c = str(raw_c or "").strip()
+        if not c or _is_commit_hash(c):
+            continue
+        if not is_meta and not is_valid_fixed(c, iv, use_dpkg=use_dpkg):
+            continue
+        if c not in seen:
+            seen.add(c)
+            valid.append(c)
+
+    if not valid:
+        return ("", False)
+
+    cmp_fn = dpkg_ver_cmp if use_dpkg else ver_cmp
+    inst_major = _extract_major_version(iv) if iv else None
+    if inst_major is not None:
+        same_major = [c for c in valid if _extract_major_version(c) == inst_major]
+        if same_major:
+            chosen = min(same_major, key=cmp_to_key(cmp_fn))
+            return (_clean_fixed_display(chosen, iv), False)
+        chosen = min(valid, key=cmp_to_key(cmp_fn))
+        cand_major = _extract_major_version(chosen)
+        is_cross = (cand_major is not None and cand_major != inst_major)
+        return (_clean_fixed_display(chosen, iv), is_cross)
+
+    chosen = min(valid, key=cmp_to_key(cmp_fn))
+    return (_clean_fixed_display(chosen, iv), False)
+
+
 def pick_best_fixed(a: str, b: str, installed: str = "", use_dpkg: bool = False) -> str:
     """Select the higher valid fixed version using semantic ver_cmp() or dpkg_ver_cmp()."""
     a = (a or "").strip()
@@ -1355,8 +1419,18 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     is_meta = bool(src.get("is_meta"))
     eco_g = src.get("eco_group") or normalize_ecosystem(next(iter(src.get("ecos") or ()), ""))
     use_dpkg = (eco_g == "deb")
+    src_cands = []
+    for raw_c in (src.get("fixed_candidates") or ()):
+        c = str(raw_c or "").strip()
+        if not c or _is_commit_hash(c):
+            continue
+        if (is_meta or is_valid_fixed(c, ver, use_dpkg=use_dpkg)) and c not in src_cands:
+            src_cands.append(c)
+    if fv and (is_meta or is_valid_fixed(fv, ver, use_dpkg=use_dpkg)) and fv not in src_cands:
+        src_cands.append(fv)
 
     if rec is None:
+        init_fv, _ = select_nearest_fixed(src_cands, ver, use_dpkg=use_dpkg, is_meta=is_meta)
         rec = {
             "target": src["target"],
             "id": src["id"],
@@ -1369,8 +1443,10 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "is_meta": is_meta,
             "kernel_state": src.get("kernel_state") or "normal",
             "version": ver,
-            "fixed_version": fv,
+            "fixed_candidates": src_cands,
+            "fixed_version": init_fv if is_fixed else "",
             "fixed": is_fixed,
+            "kev": bool(src.get("kev")),
             "severity": sev,
             "epss": epss,
             "risk": risk,
@@ -1385,6 +1461,8 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     else:
         if src.get("is_ubuntu_pkg"):
             rec["is_ubuntu_pkg"] = True
+        if src.get("kev"):
+            rec["kev"] = True
         if pkg_clean and pkg_clean == pkg_clean.lower() and rec["package"] != rec["package"].lower():
             rec["package"] = pkg_clean
         if not rec["title"] and title:
@@ -1401,16 +1479,18 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
                 rec["source_version"] = src["source_version"]
         if not is_meta:
             rec["is_meta"] = False
+        existing_cands = list(rec.get("fixed_candidates") or [])
+        for c in src_cands:
+            if c not in existing_cands:
+                existing_cands.append(c)
+        if not rec["is_meta"]:
+            existing_cands = [c for c in existing_cands if is_valid_fixed(c, ver, use_dpkg=use_dpkg)]
+        rec["fixed_candidates"] = existing_cands
         if is_fixed:
             rec["fixed"] = True
-            if fv:
-                if rec["is_meta"]:
-                    rec["fixed_version"] = pick_best_fixed(rec["fixed_version"], fv, use_dpkg=use_dpkg)
-                else:
-                    rec["fixed_version"] = _clean_fixed_display(
-                        pick_best_fixed(rec["fixed_version"], fv, ver, use_dpkg=use_dpkg),
-                        ver,
-                    )
+        if rec["fixed"]:
+            chosen_fv, _ = select_nearest_fixed(existing_cands, ver, use_dpkg=use_dpkg, is_meta=rec["is_meta"])
+            rec["fixed_version"] = chosen_fv
         if not rec["is_meta"] and rec["fixed_version"] and not is_valid_fixed(rec["fixed_version"], ver, use_dpkg=use_dpkg):
             rec["fixed_version"] = ""
             rec["fixed"] = False
@@ -1419,11 +1499,19 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     rec["ecos"].update(src.get("ecos") or ())
     for eng_k, det_v in (src.get("engine_fix_details") or {}).items():
         if eng_k not in rec["engine_fix_details"]:
-            rec["engine_fix_details"][eng_k] = dict(det_v)
+            det_copy = dict(det_v)
+            if "fixed_candidates" not in det_copy:
+                det_copy["fixed_candidates"] = [det_copy["fixed_version"]] if det_copy.get("fixed_version") else []
+            rec["engine_fix_details"][eng_k] = det_copy
         else:
             prev_det = rec["engine_fix_details"][eng_k]
-            if det_v.get("fixed_version") and not prev_det.get("fixed_version"):
-                prev_det["fixed_version"] = det_v["fixed_version"]
+            prev_cands = list(prev_det.get("fixed_candidates") or [])
+            for dc in (det_v.get("fixed_candidates") or ([det_v.get("fixed_version")] if det_v.get("fixed_version") else [])):
+                if dc and dc not in prev_cands:
+                    prev_cands.append(dc)
+            prev_det["fixed_candidates"] = prev_cands
+            if prev_cands:
+                prev_det["fixed_version"], _ = select_nearest_fixed(prev_cands, ver, use_dpkg=use_dpkg, is_meta=rec["is_meta"])
             if det_v.get("state") == "fixed":
                 prev_det["state"] = "fixed"
     for sp in src.get("source_paths") or ():
@@ -1457,6 +1545,8 @@ def _merge_finding(
     src_pkg: str = "",
     src_ver: str = "",
     fix_state: str = "",
+    fixed_candidates: list = None,
+    kev: bool = False,
     source_ctx: dict = None,
 ):
     """Merge a scanner finding into staged findings keyed by (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)."""
@@ -1478,7 +1568,25 @@ def _merge_finding(
     source_package = normalize_source_pkg_name(raw_src_pkg, eco_group) or pkg_key
     kernel_state = classify_kernel_package(pkg_clean, eco_group, source_ctx)
 
-    fv = _clean_fixed_display(fixed_ver, ver)
+    cands = []
+    seen_c = set()
+    for raw_c in (fixed_candidates if fixed_candidates is not None else ([fixed_ver] if fixed_ver else [])):
+        c = str(raw_c or "").strip()
+        if not c or _is_commit_hash(c):
+            continue
+        if (is_meta or is_valid_fixed(c, ver, use_dpkg=use_dpkg)) and c not in seen_c:
+            seen_c.add(c)
+            cands.append(c)
+
+    fv, _ = select_nearest_fixed(cands, ver, use_dpkg=use_dpkg, is_meta=is_meta)
+    if not cands and is_fixed and fixed_ver:
+        fv_raw = _clean_fixed_display(fixed_ver, ver)
+        if is_meta and fv_raw and not _is_commit_hash(fv_raw):
+            fv = fv_raw
+            cands = [fv_raw]
+        elif fv_raw and is_valid_fixed(fv_raw, ver, use_dpkg=use_dpkg):
+            fv = fv_raw
+            cands = [fv_raw]
     if is_meta:
         if not fv or _is_commit_hash(fv):
             fv = ""
@@ -1498,6 +1606,7 @@ def _merge_finding(
         eng_fix_details[engine] = {
             "state": eff_state,
             "fixed_version": fv,
+            "fixed_candidates": list(cands),
         }
     src = {
         "target": target,
@@ -1511,8 +1620,10 @@ def _merge_finding(
         "is_meta": is_meta,
         "kernel_state": kernel_state,
         "version": ver,
+        "fixed_candidates": cands,
         "fixed_version": fv,
         "fixed": bool(is_fixed),
+        "kev": bool(kev),
         "severity": sev,
         "epss": epss,
         "risk": risk,
@@ -1558,15 +1669,16 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
             )
             is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
             raw_fixed = str(v.get("FixedVersion") or "")
-            fixed_ver = ""
+            fixed_candidates = []
+            seen_fc = set()
             for cand in raw_fixed.split(","):
                 c = cand.strip()
                 if not c or _is_commit_hash(c):
                     continue
-                if is_meta:
-                    fixed_ver = pick_best_fixed(fixed_ver, c, use_dpkg=use_dpkg)
-                elif is_valid_fixed(c, ver, use_dpkg=use_dpkg):
-                    fixed_ver = pick_best_fixed(fixed_ver, c, ver, use_dpkg=use_dpkg)
+                if (is_meta or is_valid_fixed(c, ver, use_dpkg=use_dpkg)) and c not in seen_fc:
+                    seen_fc.add(c)
+                    fixed_candidates.append(c)
+            fixed_ver, _ = select_nearest_fixed(fixed_candidates, ver, use_dpkg=use_dpkg, is_meta=is_meta)
             trivy_status = str(v.get("Status") or "").strip().lower()
             sev = norm_sev(v.get("Severity") or "")
             title = (v.get("Title") or v.get("Description") or "").strip()[:260]
@@ -1587,6 +1699,7 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
                 src_pkg=src_name,
                 src_ver=src_ver,
                 fix_state=("fixed" if fixed_ver else (trivy_status or "unknown")),
+                fixed_candidates=fixed_candidates,
                 source_ctx=source_ctx,
             )
     raw_totals[(target, "trivy")] = total
@@ -1634,18 +1747,18 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
         fix_state = str(fix_obj.get("state") or "").strip().lower()
         is_fixed = fix_state == "fixed"
         versions = [str(x).strip() for x in (fix_obj.get("versions") or []) if x]
-        if is_meta:
-            valid_versions = [x for x in versions if x and not _is_commit_hash(x)]
-            fixed_ver = ""
-            for x in valid_versions:
-                fixed_ver = pick_best_fixed(fixed_ver, x, use_dpkg=use_dpkg)
-        else:
-            valid_versions = [x for x in versions if is_valid_fixed(x, ver, use_dpkg=use_dpkg)]
-            fixed_ver = ""
-            for x in valid_versions:
-                fixed_ver = pick_best_fixed(fixed_ver, x, ver, use_dpkg=use_dpkg)
+        valid_versions = []
+        seen_gv = set()
+        for x in versions:
+            ok_v = bool(x and not _is_commit_hash(x)) if is_meta else is_valid_fixed(x, ver, use_dpkg=use_dpkg)
+            if ok_v and x not in seen_gv:
+                seen_gv.add(x)
+                valid_versions.append(x)
+        fixed_ver, _ = select_nearest_fixed(valid_versions, ver, use_dpkg=use_dpkg, is_meta=is_meta)
         if versions and not valid_versions:
             is_fixed = False
+        ke_list = v.get("knownExploited")
+        kev = isinstance(ke_list, list) and len(ke_list) > 0
         sev = norm_sev(v.get("severity") or "")
         epss_val = 0.0
         for e in v.get("epss") or []:
@@ -1677,6 +1790,8 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
             src_pkg=src_name,
             src_ver=src_ver,
             fix_state=fix_state or ("fixed" if is_fixed else "unknown"),
+            fixed_candidates=valid_versions,
+            kev=kev,
             source_ctx=source_ctx,
         )
 
@@ -1742,7 +1857,8 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                         sev = "LOW"
                 except ValueError:
                     sev = norm_sev(max_sev_raw)
-                fixed_ver = ""
+                fixed_candidates = []
+                seen_ov = set()
                 title = ""
                 for gid in gids:
                     v = vulns_by_id.get(gid) or {}
@@ -1763,10 +1879,10 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                                 fv = str(ev.get("fixed") or "").strip()
                                 if not fv or _is_commit_hash(fv):
                                     continue
-                                if is_meta:
-                                    fixed_ver = pick_best_fixed(fixed_ver, fv, use_dpkg=use_dpkg)
-                                elif is_valid_fixed(fv, ver, use_dpkg=use_dpkg):
-                                    fixed_ver = pick_best_fixed(fixed_ver, fv, ver, use_dpkg=use_dpkg)
+                                if (is_meta or is_valid_fixed(fv, ver, use_dpkg=use_dpkg)) and fv not in seen_ov:
+                                    seen_ov.add(fv)
+                                    fixed_candidates.append(fv)
+                fixed_ver, _ = select_nearest_fixed(fixed_candidates, ver, use_dpkg=use_dpkg, is_meta=is_meta)
                 _merge_finding(
                     findings,
                     target=target,
@@ -1782,6 +1898,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                     source_path=src_path,
                     purl=purl,
                     fix_state=("fixed" if fixed_ver else "unknown"),
+                    fixed_candidates=fixed_candidates,
                     source_ctx=source_ctx,
                 )
     raw_totals[(target, "osv")] = total_groups
@@ -1881,14 +1998,22 @@ def _aggregate_by_source(raw_records: list) -> list:
             for eng_k, det_v in (it.get("engine_fix_details") or {}).items():
                 prev_det = engine_fix_details.get(eng_k)
                 if prev_det is None:
-                    engine_fix_details[eng_k] = dict(det_v)
+                    det_copy = dict(det_v)
+                    if "fixed_candidates" not in det_copy:
+                        det_copy["fixed_candidates"] = [det_copy["fixed_version"]] if det_copy.get("fixed_version") else []
+                    engine_fix_details[eng_k] = det_copy
                 else:
                     if det_v.get("state") == "fixed":
                         prev_det["state"] = "fixed"
                     elif prev_det.get("state") in ("", "unknown") and det_v.get("state") in ("not-fixed", "wont-fix"):
                         prev_det["state"] = det_v["state"]
-                    if det_v.get("fixed_version"):
-                        prev_det["fixed_version"] = pick_best_fixed(prev_det.get("fixed_version") or "", det_v["fixed_version"], use_dpkg=use_dpkg)
+                    prev_cands = list(prev_det.get("fixed_candidates") or [])
+                    for dc in (det_v.get("fixed_candidates") or ([det_v.get("fixed_version")] if det_v.get("fixed_version") else [])):
+                        if dc and dc not in prev_cands:
+                            prev_cands.append(dc)
+                    prev_det["fixed_candidates"] = prev_cands
+                    if prev_cands:
+                        prev_det["fixed_version"], _ = select_nearest_fixed(prev_cands, rep.get("version") or "", use_dpkg=use_dpkg, is_meta=merged_is_meta)
             for sp in it.get("source_paths") or ():
                 if sp and sp not in all_paths:
                     all_paths.append(sp)
@@ -1902,29 +2027,37 @@ def _aggregate_by_source(raw_records: list) -> list:
             if not it.get("is_meta") and not it.get("source_inferred", True) and it.get("source_version"):
                 src_ver = it["source_version"]
 
-        # Aggregate fixed version: prefer candidates from non-meta items if available
+        # Aggregate fixed candidates & KEV across items (prefer non-meta items if available)
         rep_ver = rep.get("version") or ""
-        fixed_ver = ""
-        is_fixed = False
+        kev_flag = any(bool(it.get("kev")) for it in items)
         fix_pool = non_meta_items if non_meta_items else items
+        is_fixed = any(bool(it.get("fixed")) for it in fix_pool)
+        fixed_candidates = []
+        seen_fc = set()
         for it in fix_pool:
-            if it.get("fixed"):
-                is_fixed = True
-                fv = (it.get("fixed_version") or "").strip()
-                if fv:
-                    if merged_is_meta:
-                        fixed_ver = pick_best_fixed(fixed_ver, fv, use_dpkg=use_dpkg)
-                    else:
-                        fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver, use_dpkg=use_dpkg), rep_ver)
-        if not fixed_ver and is_fixed:
-            # Allow fixed_ver from meta item if non-meta item lacked string but had fixed=True
+            it_cands = it.get("fixed_candidates") or ([it.get("fixed_version")] if it.get("fixed_version") else [])
+            for raw_c in it_cands:
+                c = str(raw_c or "").strip()
+                if not c or _is_commit_hash(c):
+                    continue
+                if (merged_is_meta or is_valid_fixed(c, rep_ver, use_dpkg=use_dpkg)) and c not in seen_fc:
+                    seen_fc.add(c)
+                    fixed_candidates.append(c)
+        if not fixed_candidates and is_fixed:
             for it in items:
-                fv = (it.get("fixed_version") or "").strip()
-                if fv and (merged_is_meta or is_valid_fixed(fv, rep_ver, use_dpkg=use_dpkg)):
-                    fixed_ver = _clean_fixed_display(pick_best_fixed(fixed_ver, fv, rep_ver, use_dpkg=use_dpkg), rep_ver)
+                it_cands = it.get("fixed_candidates") or ([it.get("fixed_version")] if it.get("fixed_version") else [])
+                for raw_c in it_cands:
+                    c = str(raw_c or "").strip()
+                    if not c or _is_commit_hash(c):
+                        continue
+                    if (merged_is_meta or is_valid_fixed(c, rep_ver, use_dpkg=use_dpkg)) and c not in seen_fc:
+                        seen_fc.add(c)
+                        fixed_candidates.append(c)
+        fixed_ver, cross_major = select_nearest_fixed(fixed_candidates, rep_ver, use_dpkg=use_dpkg, is_meta=merged_is_meta) if is_fixed else ("", False)
         if not merged_is_meta and fixed_ver and not is_valid_fixed(fixed_ver, rep_ver, use_dpkg=use_dpkg):
             fixed_ver = ""
             is_fixed = False
+            cross_major = False
 
         merged_list.append({
             "target": target,
@@ -1938,8 +2071,11 @@ def _aggregate_by_source(raw_records: list) -> list:
             "package": rep.get("package") or source_package,
             "pkg_key": normalize_pkg_key(rep.get("package") or source_package, eco_group),
             "version": rep_ver,
+            "fixed_candidates": fixed_candidates,
             "fixed_version": fixed_ver,
             "fixed": bool(is_fixed),
+            "cross_major": bool(cross_major),
+            "kev": kev_flag,
             "severity": best_sev,
             "epss": max_epss,
             "risk": max_risk,
@@ -2117,6 +2253,8 @@ def resolve_fix_status(
                 "fix_source": "canonical_osv",
                 "fixed": False,
                 "fixed_version": _clean_fixed_display(max_all_fixed, ref_installed),
+                "fixed_candidates": [_clean_fixed_display(v, ref_installed) for v in all_fixed],
+                "cross_major": False,
                 "ubuntu_priority": prio,
                 "engine_fix_summary": eng_summary,
             }
@@ -2129,6 +2267,8 @@ def resolve_fix_status(
                     "fix_source": "canonical_osv",
                     "fixed": True,
                     "fixed_version": _clean_fixed_display(max_std, ref_installed),
+                    "fixed_candidates": [_clean_fixed_display(v, ref_installed) for v in std_fixed],
+                    "cross_major": False,
                     "ubuntu_priority": prio,
                     "engine_fix_summary": eng_summary,
                 }
@@ -2141,6 +2281,8 @@ def resolve_fix_status(
                     "fix_source": "canonical_osv",
                     "fixed": True,
                     "fixed_version": _clean_fixed_display(max_pro, ref_installed),
+                    "fixed_candidates": [_clean_fixed_display(v, ref_installed) for v in pro_fixed],
+                    "cross_major": False,
                     "ubuntu_priority": prio,
                     "engine_fix_summary": eng_summary,
                 }
@@ -2150,20 +2292,39 @@ def resolve_fix_status(
             "fix_source": "canonical_osv",
             "fixed": False,
             "fixed_version": "",
+            "fixed_candidates": [],
+            "cross_major": False,
             "ubuntu_priority": prio,
             "engine_fix_summary": eng_summary,
         }
 
-    # Non-Ubuntu target or non-deb package: rely on engine-reported fix status
-    if rec.get("fixed"):
-        return {
-            "fix_status": "available",
-            "fix_source": "engine",
-            "fixed": True,
-            "fixed_version": str(rec.get("fixed_version") or "").strip(),
-            "ubuntu_priority": "",
-            "engine_fix_summary": eng_summary,
-        }
+    # Non-Ubuntu target or non-deb package: rely on engine-reported fix status with P1-1 nearest-version selection
+    use_dpkg = (eco_group == "deb")
+    rep_ver = str(rec.get("version") or "").strip()
+    is_meta = bool(rec.get("is_meta"))
+    cands = []
+    seen_c = set()
+    for raw_c in (rec.get("fixed_candidates") or ([rec.get("fixed_version")] if rec.get("fixed_version") else [])):
+        c = str(raw_c or "").strip()
+        if not c or _is_commit_hash(c):
+            continue
+        if (is_meta or is_valid_fixed(c, rep_ver, use_dpkg=use_dpkg)) and c not in seen_c:
+            seen_c.add(c)
+            cands.append(c)
+
+    if rec.get("fixed") or cands:
+        nearest_ver, is_cross = select_nearest_fixed(cands, rep_ver, use_dpkg=use_dpkg, is_meta=is_meta)
+        if rec.get("fixed") or nearest_ver:
+            return {
+                "fix_status": "available",
+                "fix_source": "engine",
+                "fixed": True,
+                "fixed_version": nearest_ver,
+                "fixed_candidates": cands,
+                "cross_major": bool(is_cross),
+                "ubuntu_priority": "",
+                "engine_fix_summary": eng_summary,
+            }
     eng_details = rec.get("engine_fix_details") or {}
     grype_det = eng_details.get("grype") or {}
     if str(grype_det.get("state") or "").strip().lower() in ("not-fixed", "wont-fix"):
@@ -2172,6 +2333,8 @@ def resolve_fix_status(
             "fix_source": "engine",
             "fixed": False,
             "fixed_version": "",
+            "fixed_candidates": [],
+            "cross_major": False,
             "ubuntu_priority": "",
             "engine_fix_summary": eng_summary,
         }
@@ -2180,9 +2343,281 @@ def resolve_fix_status(
         "fix_source": "engine",
         "fixed": False,
         "fixed_version": "",
+        "fixed_candidates": [],
+        "cross_major": False,
         "ubuntu_priority": "",
         "engine_fix_summary": eng_summary,
     }
+
+
+EPSS_TIER_THRESHOLDS = (0.50, 0.10, 0.01)
+_SORT_SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+
+
+def epss_tier(epss_val) -> int:
+    """Classify EPSS probability into risk tier 0 (>=0.50), 1 (>=0.10), 2 (>=0.01), 3 (other)."""
+    try:
+        e = float(epss_val or 0.0)
+    except (TypeError, ValueError):
+        e = 0.0
+    if e >= EPSS_TIER_THRESHOLDS[0]:
+        return 0
+    if e >= EPSS_TIER_THRESHOLDS[1]:
+        return 1
+    if e >= EPSS_TIER_THRESHOLDS[2]:
+        return 2
+    return 3
+
+
+def finding_sort_key(row: dict) -> tuple:
+    """Unified P0-2 risk sort key shared by main report table, build_balanced_embed(), and recommendations.
+    Order:
+    1. Non-excepted before excepted
+    2. KEV (knownExploited) before non-KEV
+    3. EPSS tier (>=0.50, >=0.10, >=0.01, other)
+    4. Severity (CRITICAL, HIGH, MEDIUM, LOW, other)
+    5. Actionable fix_status (available/pro) before others
+    6. Raw -epss, -risk, target, cve, source_package, eco_group
+    Note: engine_count is intentionally excluded (credibility only).
+    """
+    sev = str(row.get("severity") or "").upper()
+    sev_rank = _SORT_SEV_RANK.get(sev, 4)
+    fs = str(row.get("fix_status") or "").strip().lower()
+    if not fs:
+        fs = "available" if row.get("fixed") else "unknown"
+    actionable_rank = 0 if fs in ("available", "pro") else 1
+    try:
+        epss_val = float(row.get("epss") or 0.0)
+    except (TypeError, ValueError):
+        epss_val = 0.0
+    try:
+        risk_val = float(row.get("risk") or 0.0)
+    except (TypeError, ValueError):
+        risk_val = 0.0
+    return (
+        1 if row.get("excepted") else 0,
+        0 if row.get("kev") else 1,
+        epss_tier(epss_val),
+        sev_rank,
+        actionable_rank,
+        -epss_val,
+        -risk_val,
+        str(row.get("target") or ""),
+        str(row.get("id") or row.get("cve") or ""),
+        str(row.get("source_package") or ""),
+        str(row.get("eco_group") or ""),
+    )
+
+
+def evaluate_host_lamp(
+    t_rows: list,
+    *,
+    incomplete_engines: list = None,
+    eng_statuses: dict = None,
+    is_ubuntu: bool = False,
+    ubuntu_release: str = "",
+    ubuntu_db_status: str = "ok",
+    eol: bool = False,
+    reboot_required: bool = False,
+    grype_ran: bool = True,
+) -> dict:
+    """Evaluate P0-2 4-level host lamp (crit -> incomplete -> warn -> ok) over active findings only."""
+    inc_engines = list(incomplete_engines or [])
+    incomplete_reasons = []
+
+    if inc_engines:
+        if isinstance(eng_statuses, dict) and eng_statuses:
+            eng_parts = []
+            for e in inc_engines:
+                e_name = ENGINE_DISPLAY_NAMES.get(e, e)
+                st = str((eng_statuses.get(e) or {}).get("status") or "no_record")
+                st_lbl = ENGINE_STATUS_LABELS.get(st, st)
+                eng_parts.append(f"{e_name} {st_lbl}")
+            incomplete_reasons.append("、".join(eng_parts))
+        else:
+            incomplete_reasons.append("、".join(ENGINE_DISPLAY_NAMES.get(e, e) for e in inc_engines) + " 執行異常")
+
+    if is_ubuntu:
+        udb_st = str(ubuntu_db_status or "ok").strip().lower()
+        if udb_st == "corrupted":
+            incomplete_reasons.append("官方索引損壞")
+        elif udb_st in ("missing", "unavailable"):
+            incomplete_reasons.append("缺少官方索引")
+        if not str(ubuntu_release or "").strip():
+            incomplete_reasons.append("無法確認 Ubuntu 版本")
+
+    high_unknown_cnt = sum(
+        1 for r in t_rows
+        if r.get("severity") in ("CRITICAL", "HIGH") and r.get("fix_status") == "unknown"
+    )
+    if high_unknown_cnt > 0:
+        incomplete_reasons.append(f"{high_unknown_cnt} 筆高危漏洞無法確認修補狀態")
+
+    scan_incomplete = bool(incomplete_reasons)
+    has_kev = any(bool(r.get("kev")) for r in t_rows)
+    has_high_fixable = any(
+        r.get("severity") in ("CRITICAL", "HIGH") and r.get("fix_status") in ("available", "pro")
+        for r in t_rows
+    )
+    has_other_fixable = any(r.get("fix_status") in ("available", "pro") for r in t_rows)
+    has_high_epss_none = any(
+        r.get("fix_status") == "none" and float(r.get("epss") or 0.0) >= 0.10
+        for r in t_rows
+    )
+    high_none_cnt = sum(
+        1 for r in t_rows
+        if r.get("severity") in ("CRITICAL", "HIGH") and r.get("fix_status") == "none"
+    )
+
+    if has_kev or has_high_fixable:
+        level = "crit"
+        if scan_incomplete:
+            label = f"先處理（掃描不完整：{'、'.join(incomplete_reasons)}）"
+        else:
+            label = "先處理"
+    elif scan_incomplete:
+        level = "incomplete"
+        label = f"掃描不完整（{'、'.join(incomplete_reasons)}）"
+    elif eol or reboot_required or has_other_fixable or has_high_epss_none:
+        level = "warn"
+        label = "排程處理"
+    else:
+        level = "ok"
+        if high_none_cnt > 0:
+            label = f"正常（另有 {high_none_cnt} 筆高危目前沒有修補）"
+        else:
+            label = "正常"
+
+    high_none_note = f"另有 {high_none_cnt} 筆高危目前沒有修補" if (level == "ok" and high_none_cnt > 0) else ""
+    kev_note = "" if grype_ran else "未檢查是否已知遭利用"
+
+    return {
+        "level": level,
+        "label": label,
+        "scan_incomplete": scan_incomplete,
+        "incomplete_reasons": incomplete_reasons,
+        "high_none_count": high_none_cnt,
+        "high_none_note": high_none_note,
+        "kev_checked": bool(grype_ran),
+        "kev_note": kev_note,
+    }
+
+
+def build_recommendations(active_rows: list, limit: int = 12) -> list:
+    """Build P0-2 / P1-1 prioritized recommendations grouped by (target, eco_group, source_package).
+
+    - Uses unified finding_sort_key() for priority.
+    - Step 2 version aggregation: takes max of Step 1 fixed versions within each group.
+    - Lists ALL KEV groups first, followed by non-KEV groups in round-robin across targets.
+    """
+    groups = defaultdict(list)
+    for r in active_rows:
+        fs = str(r.get("fix_status") or "").strip().lower()
+        if fs not in ("available", "pro") and not r.get("kev"):
+            continue
+        eco_g = r.get("eco_group") or "unknown"
+        src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r.get("package") or "", eco_g)
+        groups[(r["target"], eco_g, src_pkg)].append(r)
+
+    group_items = []
+    for (target, eco_g, src_pkg), grp_rows in groups.items():
+        sorted_grp = sorted(grp_rows, key=finding_sort_key)
+        best_row = sorted_grp[0]
+        use_dpkg = (eco_g == "deb")
+        cmp_fn = dpkg_ver_cmp if use_dpkg else ver_cmp
+
+        fixable_rows = [r for r in sorted_grp if r.get("fix_status") in ("available", "pro")]
+        kev_rows = [r for r in sorted_grp if r.get("kev")]
+        has_kev = bool(kev_rows)
+        needs_pro = any(r.get("fix_status") == "pro" for r in fixable_rows)
+
+        if fixable_rows:
+            fix_vers = [str(r.get("fixed_version") or "").strip() for r in fixable_rows if str(r.get("fixed_version") or "").strip()]
+            to_ver = max(fix_vers, key=cmp_to_key(cmp_fn)) if fix_vers else "最新版"
+            cross_major = any(bool(r.get("cross_major")) for r in fixable_rows)
+            if needs_pro:
+                action_text = f"啟用 Ubuntu Pro 後更新 {src_pkg} 至 {to_ver}"
+                if cross_major:
+                    action_text += "（跨主版本，請先測試相容性）"
+            else:
+                action_text = f"更新 {src_pkg} 至 {to_ver}"
+                if cross_major:
+                    action_text += "（跨主版本，請先測試相容性）"
+        else:
+            to_ver = ""
+            cross_major = False
+            if any(r.get("fix_status") == "unknown" for r in kev_rows) and not any(r.get("fix_status") == "none" for r in kev_rows):
+                action_text = "修補狀態未確認（已知遭利用），請先補齊官方索引並評估隔離或緩解措施"
+            else:
+                action_text = "暫無修補，請先隔離或採取緩解措施"
+
+        from_vers = []
+        seen_fv = set()
+        for r in sorted_grp:
+            v = str(r.get("version") or "").strip()
+            if v and v not in seen_fv:
+                seen_fv.add(v)
+                from_vers.append(v)
+
+        cves = []
+        seen_cves = set()
+        for r in sorted_grp:
+            cid = str(r.get("id") or "")
+            if cid and cid not in seen_cves:
+                seen_cves.add(cid)
+                cves.append(cid)
+
+        group_items.append({
+            "target": target,
+            "eco_group": eco_g,
+            "package": src_pkg,
+            "source_package": src_pkg,
+            "from_ver": ", ".join(from_vers[:2]),
+            "to_ver": to_ver,
+            "cross_major": cross_major,
+            "needs_pro": needs_pro,
+            "has_kev": has_kev,
+            "kev_count": len(kev_rows),
+            "action_text": action_text,
+            "count": len(sorted_grp),
+            "high_fixable": sum(1 for r in fixable_rows if r.get("severity") in ("CRITICAL", "HIGH")),
+            "max_sev": max((SEV_ORDER.get(r.get("severity"), 0) for r in sorted_grp), default=0),
+            "max_eng": max((int(r.get("engine_count") or 0) for r in sorted_grp), default=0),
+            "cves": cves[:5],
+            "_sort_key": finding_sort_key(best_row),
+        })
+
+    group_items.sort(key=lambda g: g["_sort_key"])
+    kev_groups = [g for g in group_items if g["has_kev"]]
+    non_kev_groups = [g for g in group_items if not g["has_kev"]]
+
+    # Round-robin non-KEV groups across hosts, ordering hosts by their highest-priority group
+    by_host = defaultdict(list)
+    host_order = []
+    for g in non_kev_groups:
+        t = g["target"]
+        if t not in by_host:
+            host_order.append(t)
+        by_host[t].append(g)
+
+    rr_non_kev = []
+    idx = 0
+    active_hosts = list(host_order)
+    while active_hosts:
+        next_hosts = []
+        for t in active_hosts:
+            if idx < len(by_host[t]):
+                rr_non_kev.append(by_host[t][idx])
+                if idx + 1 < len(by_host[t]):
+                    next_hosts.append(t)
+        active_hosts = next_hosts
+        idx += 1
+
+    eff_limit = max(limit, len(kev_groups)) if limit > 0 else len(group_items)
+    combined = kev_groups + rr_non_kev[:max(0, eff_limit - len(kev_groups))]
+    for g in combined:
+        g.pop("_sort_key", None)
+    return combined
 
 
 def _round_robin_by_target(items: list, limit: int) -> list:
@@ -2213,18 +2648,14 @@ FIX_STATUS_EMBED_ORDER = ("available", "pro", "none", "unknown", "not_affected")
 
 
 def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
-    """Select up to max_rows for HTML embed while reserving quota for every present fix_status."""
+    """Select rows for HTML embed satisfying both Rule A and Rule B:
+    - Rule A: ALL kev==True and ALL actionable (available/pro) rows are mandatory and never dropped.
+    - Rule B: Reserve per-fix_status quota (up to 100 each) for none/unknown/not_affected too, even if
+      mandatory items already exceed max_rows.
+    - Fill remaining slots up to max(max_rows, mandatory_and_reserved) using unified finding_sort_key().
+    """
     def _embed_sort_key(r):
-        return (
-            1 if r.get("fix_status") == "not_affected" else 0,
-            1 if r["excepted"] else 0,
-            -(1 if r["fixed"] else 0),
-            -r["engine_count"],
-            -SEV_ORDER.get(r["severity"], 0),
-            -r["risk"],
-            r["target"],
-            r["id"],
-        )
+        return (1 if r.get("fix_status") == "not_affected" else 0, finding_sort_key(r))
 
     if max_rows <= 0:
         return []
@@ -2243,39 +2674,47 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
         if st not in ordered_statuses and by_status.get(st):
             ordered_statuses.append(st)
 
-    base_quota = min(100, max(1, max_rows // max(1, len(ordered_statuses))))
     selected = []
     selected_ids = set()
 
+    # Rule A: Include ALL KEV and ALL actionable (available / pro) items unconditionally
+    mandatory = [
+        r for r in rows
+        if bool(r.get("kev")) or (r.get("fix_status") in ("available", "pro"))
+    ]
+    mandatory.sort(key=_embed_sort_key)
+    for r in mandatory:
+        rid = id(r)
+        if rid not in selected_ids:
+            selected_ids.add(rid)
+            selected.append(r)
+
+    # Rule B: Ensure every present fix_status (especially none, unknown, not_affected) has reserved quota
+    base_quota = min(100, max(1, max_rows // max(1, len(ordered_statuses))))
+    selected_counts_by_st = Counter(
+        (r.get("fix_status") or ("available" if r.get("fixed") else "unknown"))
+        for r in selected
+    )
     for st in ordered_statuses:
-        bucket = sorted(by_status[st], key=_embed_sort_key)
-        picked = _round_robin_by_target(bucket, min(base_quota, max_rows - len(selected)))
+        need = max(0, base_quota - selected_counts_by_st.get(st, 0))
+        if need <= 0:
+            continue
+        bucket = sorted([r for r in by_status[st] if id(r) not in selected_ids], key=_embed_sort_key)
+        picked = _round_robin_by_target(bucket, need)
         for r in picked:
             rid = id(r)
             if rid not in selected_ids:
                 selected_ids.add(rid)
                 selected.append(r)
-        if len(selected) >= max_rows:
-            break
 
-    rem = max_rows - len(selected)
+    # Fill any remaining budget up to max_rows using unified finding_sort_key()
+    rem = max(0, max_rows - len(selected))
     if rem > 0:
         remaining_rows = [r for r in rows if id(r) not in selected_ids]
-        rem_fixable = sorted([r for r in remaining_rows if r["fixed"]], key=_embed_sort_key)
-        rem_active_unfixable = sorted(
-            [r for r in remaining_rows if (not r["fixed"]) and r.get("fix_status") != "not_affected"],
-            key=_embed_sort_key,
-        )
-        rem_not_affected = sorted(
-            [r for r in remaining_rows if r.get("fix_status") == "not_affected"],
-            key=_embed_sort_key,
-        )
-        for pool in (rem_fixable, rem_active_unfixable, rem_not_affected):
-            if rem <= 0:
-                break
-            picked = _round_robin_by_target(pool, rem)
-            selected.extend(picked)
-            rem -= len(picked)
+        remaining_rows.sort(key=_embed_sort_key)
+        for r in remaining_rows[:rem]:
+            selected_ids.add(id(r))
+            selected.append(r)
 
     selected.sort(key=_embed_sort_key)
     return selected
@@ -2707,6 +3146,7 @@ def update_reports_index(reports_root: str):
             "active_count": kpis.get("active_findings", 0),
             "high_fixable": kpis.get("high_fixable", 0),
             "fixable_total": kpis.get("fixable_total", 0),
+            "kev_total": kpis.get("kev_total", 0),
             "fix_pro": kpis.get("fix_pro", 0),
             "report_url": f"{dname}/report.html",
         }
@@ -2872,6 +3312,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     merged_candidates = _aggregate_by_source(active_candidate_raw)
 
     udb = ubuntu_status.UbuntuStatusDB(db_path=ubuntu_db_path)
+    ubuntu_db_available = bool(udb.is_available())
     ubuntu_db_corrupted = bool(getattr(udb, "corrupted", False))
     ubuntu_db_error = str(getattr(udb, "error", "") or "") if ubuntu_db_corrupted else ""
     try:
@@ -2892,8 +3333,12 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             fix_source = fix_res["fix_source"]
             eff_fixed = bool(fix_res["fixed"]) and fix_status in ("available", "pro")
             eff_fixed_ver = fix_res["fixed_version"]
+            eff_fixed_cands = list(fix_res.get("fixed_candidates") or rec.get("fixed_candidates") or [])
+            eff_cross_major = bool(fix_res.get("cross_major")) and eff_fixed
             is_ubuntu_target = bool(uinfo.get("is_ubuntu"))
             fix_note = NON_UBUNTU_FIX_NOTE if ((not is_ubuntu_target) and fix_status in ("none", "unknown")) else ""
+            grype_ran = ((target_engines.get(rec["target"]) or {}).get("engines", {}).get("grype", {}).get("status") == "ok")
+            kev_val = bool(rec.get("kev")) if grype_ran else False
 
             if eval_exc and fix_status != "not_affected":
                 exc_eval = evaluate_exception(
@@ -2929,8 +3374,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "package": rec["package"],
                 "pkg_key": rec.get("pkg_key") or normalize_pkg_key(rec["package"], rec.get("eco_group", "")),
                 "version": rec["version"],
+                "fixed_candidates": eff_fixed_cands,
                 "fixed_version": eff_fixed_ver,
                 "fixed": eff_fixed,
+                "cross_major": eff_cross_major,
+                "cross_major_note": "跨主版本，請先測試相容性" if eff_cross_major else "",
+                "kev": kev_val,
+                "kev_checked": bool(grype_ran),
                 "fix_status": fix_status,
                 "fix_source": fix_source,
                 "fix_status_label": FIX_STATUS_LABELS.get(fix_status, fix_status),
@@ -2980,6 +3430,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                     item["fix_source_label"] = FIX_SOURCE_LABELS["ubuntu_db_corrupted"]
                     item["fixed"] = False
                     item["fixed_version"] = ""
+                    item["cross_major"] = False
+                    item["cross_major_note"] = ""
                     item["ubuntu_priority"] = ""
                     if was_not_affected:
                         exc_eval = evaluate_exception(
@@ -3012,27 +3464,18 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                     item["fix_source_label"] = FIX_SOURCE_LABELS["ubuntu_db_corrupted"]
                     item["fixed"] = False
                     item["fixed_version"] = ""
+                    item["cross_major"] = False
+                    item["cross_major_note"] = ""
                     item["ubuntu_priority"] = ""
 
+        ubuntu_db_available = bool(udb.is_available()) and (not ubuntu_db_corrupted)
         exc_hit_count = sum(1 for item in rows if item["excepted"])
         expired_exc_count = sum(1 for item in rows if item["expired_exception"])
     finally:
         udb.close()
 
     def _row_sort_key(r):
-        return (
-            1 if r.get("fix_status") == "not_affected" else 0,
-            1 if r["excepted"] else 0,
-            -r["engine_count"],
-            -(1 if r["fixed"] else 0),
-            -SEV_ORDER.get(r["severity"], 0),
-            -r["risk"],
-            -r["epss"],
-            r["target"],
-            r["id"],
-            r["eco_group"],
-            r["source_package"],
-        )
+        return (1 if r.get("fix_status") == "not_affected" else 0, finding_sort_key(r))
 
     rows.sort(key=_row_sort_key)
     other_kernel_rows.sort(key=_row_sort_key)
@@ -3046,10 +3489,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "Severity", "EngineCount", "Engines", "EPSS", "Risk",
             "SourcePath", "Title", "Excepted", "ExceptionReason",
             "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
-            "SourcePackage", "KernelState", "AffectedPackages",
-            "FixStatus", "FixSource",
+            "SourcePackage", "FixStatus", "FixSource", "KEV", "KernelState", "AffectedPackages",
         ])
         for r in rows + other_kernel_rows:
+            kev_cell = "未確認" if not r.get("kev_checked") else ("yes" if r.get("kev") else "no")
             w.writerow([
                 csv_safe(r["target"]), csv_safe(r["id"]), csv_safe(r["package"]), csv_safe(r["version"]),
                 "yes" if r["fix_status"] in ("available", "pro") else "no", csv_safe(r["fixed_version"]), csv_safe(r["severity"]),
@@ -3057,14 +3500,15 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 csv_safe(r["source_path"]), csv_safe(r["title"]),
                 "yes" if r["excepted"] else "no", csv_safe(r["exception_reason"]),
                 csv_safe(r["exception_status"]), csv_safe(r["exception_approver"]), csv_safe(r["exception_ticket"]),
-                csv_safe(r["source_package"]), csv_safe(r["kernel_state"]), csv_safe(r["affected_packages_str"]),
-                csv_safe(r["fix_status"]), csv_safe(r["fix_source"]),
+                csv_safe(r["source_package"]), csv_safe(r["fix_status"]), csv_safe(r["fix_source"]),
+                kev_cell, csv_safe(r["kernel_state"]), csv_safe(r["affected_packages_str"]),
             ])
 
     _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
 
     active_rows = [r for r in rows if (not r["excepted"]) and r.get("fix_status") != "not_affected"]
     sev_counts = Counter(r["severity"] for r in active_rows)
+    kev_total_cnt = sum(1 for r in active_rows if r.get("kev"))
     fix_available_cnt = sum(1 for r in active_rows if r["fix_status"] == "available")
     fix_pro_cnt = sum(1 for r in active_rows if r["fix_status"] == "pro")
     fix_none_cnt = sum(1 for r in active_rows if r["fix_status"] == "none")
@@ -3100,19 +3544,20 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     incomplete_targets_count = 0
     host_health = Counter()
 
+    ubuntu_db_status = "corrupted" if ubuntu_db_corrupted else ("ok" if ubuntu_db_available else "missing")
+    _LAMP_ORDER = {"crit": 0, "incomplete": 1, "warn": 2, "ok": 3}
+
     for t in targets:
         name = t["name"]
         rt = runtimes[name]
         te = target_engines[name]
         eng_st = te["engines"]
-        scan_incomplete = te["scan_incomplete"]
-        inc_eng_names = [ENGINE_DISPLAY_NAMES.get(e, e) for e in te["incomplete_engines"]]
-        if scan_incomplete:
-            incomplete_targets_count += 1
+        grype_ran = ((eng_st.get("grype") or {}).get("status") == "ok")
 
         t_rows = [r for r in active_rows if r["target"] == name]
         t_hi_fix = sum(1 for r in t_rows if r["fixed"] and r["severity"] in ("CRITICAL", "HIGH"))
         t_fix = sum(1 for r in t_rows if r["fixed"])
+        t_kev_cnt = sum(1 for r in t_rows if r.get("kev"))
         t_trivy = raw_totals.get((name, "trivy"), 0)
         t_grype = raw_totals.get((name, "grype"), 0)
         t_osv = raw_totals.get((name, "osv"), 0)
@@ -3156,33 +3601,25 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 reason = "（可能已過標準支援期，或資料庫尚未涵蓋此版本）" if rt["eol"] else "（建議搭配其他工具結果一起判讀）"
                 blindspots.append(f"{name}：{', '.join(zero_engines)} 回報 0 筆，但其他工具最多找到 {other_max} 筆{reason}")
 
-        if t_hi_fix > 0:
-            level = "crit"
-            if rt["eol"] and scan_incomplete:
-                label = "先處理（已過 EOL，掃描不完整）"
-            elif rt["eol"]:
-                label = "先處理（已過 EOL）"
-            elif scan_incomplete:
-                label = "先處理（掃描不完整）"
-            else:
-                label = "先處理"
-            host_health["crit"] += 1
-        elif rt["eol"]:
-            level = "eol"
-            label = "已過 EOL，需汰換或納管 Pro ESM（掃描不完整）" if scan_incomplete else "已過 EOL，需汰換或納管 Pro ESM"
-            host_health["eol"] += 1
-        elif scan_incomplete:
-            level = "incomplete"
-            label = f"掃描不完整（{', '.join(inc_eng_names)}）"
-            host_health["incomplete"] += 1
-        elif rt["reboot_required"]:
-            level = "warn"
-            label = "排程處理"
-            host_health["warn"] += 1
-        else:
-            level = "ok"
-            label = "正常"
-            host_health["ok"] += 1
+        uinfo_card = ubuntu_targets.get(name) or {"is_ubuntu": False, "release": ""}
+        is_ubuntu_card = bool(uinfo_card.get("is_ubuntu"))
+        lamp = evaluate_host_lamp(
+            t_rows,
+            incomplete_engines=te["incomplete_engines"],
+            eng_statuses=eng_st,
+            is_ubuntu=is_ubuntu_card,
+            ubuntu_release=str(uinfo_card.get("release") or ""),
+            ubuntu_db_status=ubuntu_db_status,
+            eol=bool(rt["eol"]),
+            reboot_required=bool(rt["reboot_required"]),
+            grype_ran=grype_ran,
+        )
+        level = lamp["level"]
+        label = lamp["label"]
+        scan_incomplete = bool(lamp["scan_incomplete"])
+        if scan_incomplete:
+            incomplete_targets_count += 1
+        host_health[level] += 1
 
         target_meta[name] = {
             "target_uid": rt["target_uid"],
@@ -3200,8 +3637,6 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "user": rt["host_user"],
             "notes": rt["host_notes"],
         }
-        uinfo_card = ubuntu_targets.get(name) or {"is_ubuntu": False}
-        is_ubuntu_card = bool(uinfo_card.get("is_ubuntu"))
         target_cards.append({
             "name": name,
             "target_uid": rt["target_uid"],
@@ -3213,6 +3648,13 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "level": level,
             "label": label,
             "scan_incomplete": scan_incomplete,
+            "incomplete_reasons": lamp["incomplete_reasons"],
+            "high_none_count": lamp["high_none_count"],
+            "high_none_note": lamp["high_none_note"],
+            "grype_ran": grype_ran,
+            "kev_checked": lamp["kev_checked"],
+            "kev_note": lamp["kev_note"],
+            "kev_count": t_kev_cnt,
             "incomplete_engines": te["incomplete_engines"],
             "engine_statuses": eng_st,
             "os_pretty": rt["os_pretty"],
@@ -3244,62 +3686,14 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         })
 
     target_cards.sort(key=lambda c: (
+        _LAMP_ORDER.get(c.get("level") or "ok", 9),
+        -int(c.get("kev_count") or 0),
         -int(c.get("high_fixable") or 0),
-        0 if c.get("eol") else 1,
         -int(c.get("fixable_total") or 0),
         str(c.get("name") or ""),
     ))
 
-    # Priority actions sorted by high_fixable -> total fixable -> max_sev -> max_eng
-    action_groups = defaultdict(lambda: {
-        "package": "", "count": 0, "high_fixable": 0, "max_sev": 0,
-        "max_eng": 0, "fixed_ver": "", "cves": set(), "max_risk": 0.0,
-    })
-    for r in active_rows:
-        if not r["fixed"]:
-            continue
-        eco_g = r.get("eco_group") or "unknown"
-        src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
-        k = (r["target"], eco_g, src_pkg, r["version"])
-        ag = action_groups[k]
-        if not ag["package"]:
-            ag["package"] = src_pkg
-        ag["count"] += 1
-        if r["severity"] in ("CRITICAL", "HIGH"):
-            ag["high_fixable"] += 1
-        ag["max_sev"] = max(ag["max_sev"], SEV_ORDER.get(r["severity"], 0))
-        ag["max_eng"] = max(ag["max_eng"], r["engine_count"])
-        ag["max_risk"] = max(ag["max_risk"], r["risk"])
-        if r["fixed_version"]:
-            ag["fixed_ver"] = pick_best_fixed(ag["fixed_ver"], r["fixed_version"])
-        ag["cves"].add(r["id"])
-
-    sorted_actions = sorted(
-        action_groups.items(),
-        key=lambda kv: (
-            -kv[1]["high_fixable"],
-            -kv[1]["count"],
-            -kv[1]["max_sev"],
-            -kv[1]["max_eng"],
-            -kv[1]["max_risk"],
-            kv[0][0],
-            kv[0][2],
-        ),
-    )
-    top_actions = [
-        {
-            "target": k[0],
-            "package": ag["package"] or k[2],
-            "from_ver": k[3],
-            "to_ver": ag["fixed_ver"] or "最新版",
-            "count": ag["count"],
-            "high_fixable": ag["high_fixable"],
-            "max_sev": ag["max_sev"],
-            "max_eng": ag["max_eng"],
-            "cves": sorted(ag["cves"])[:3],
-        }
-        for k, ag in sorted_actions[:6]
-    ]
+    top_actions = build_recommendations(active_rows, limit=12)
 
     db_metadata = collect_db_metadata(ubuntu_db=ubuntu_db_path, today_str=ref_today)
     if ubuntu_db_corrupted:
@@ -3332,6 +3726,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "severity": r["severity"],
                 "fixed": r["fixed"],
                 "fixed_version": r["fixed_version"],
+                "fixed_candidates": list(r.get("fixed_candidates") or []),
+                "cross_major": bool(r.get("cross_major")),
+                "kev": bool(r.get("kev")),
+                "kev_checked": bool(r.get("kev_checked")),
                 "fix_status": r["fix_status"],
                 "fix_source": r["fix_source"],
                 "engines": list(r["engines"]),
@@ -3344,10 +3742,27 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         else:
             if SEV_ORDER.get(r["severity"], 0) > SEV_ORDER.get(existing["severity"], 0):
                 existing["severity"] = r["severity"]
+            if r.get("kev"):
+                existing["kev"] = True
+            existing_cands = list(existing.get("fixed_candidates") or [])
+            for c in (r.get("fixed_candidates") or ([r.get("fixed_version")] if r.get("fixed_version") else [])):
+                if c and c not in existing_cands:
+                    existing_cands.append(c)
+            existing["fixed_candidates"] = existing_cands
             if r["fixed"]:
                 existing["fixed"] = True
-                if r["fixed_version"]:
-                    existing["fixed_version"] = pick_best_fixed(existing["fixed_version"], r["fixed_version"])
+                use_dpkg = (eco_g == "deb")
+                if r.get("fix_source") == "canonical_osv":
+                    vers = [v for v in (existing.get("fixed_version"), r.get("fixed_version")) if v]
+                    if vers:
+                        existing["fixed_version"] = max(vers, key=cmp_to_key(dpkg_ver_cmp))
+                else:
+                    chosen_fv, is_cross = select_nearest_fixed(existing_cands, r.get("version") or "", use_dpkg=use_dpkg, is_meta=bool(r.get("is_meta")))
+                    if chosen_fv:
+                        existing["fixed_version"] = chosen_fv
+                        existing["cross_major"] = bool(is_cross)
+                    elif r["fixed_version"]:
+                        existing["fixed_version"] = r["fixed_version"]
             existing["engines"] = sorted(set(existing["engines"]) | set(r["engines"]))
             if not existing.get("exception_reason") and r.get("exception_reason"):
                 existing["exception_reason"] = r["exception_reason"]
@@ -3368,6 +3783,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "kpis": {
             "target_count": len(targets),
             "active_findings": len(active_rows),
+            "kev_total": kev_total_cnt,
             "fixable_total": fixable_all,
             "unfixable_total": unfixable_all,
             "fix_available": fix_available_cnt,
@@ -3446,6 +3862,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "target_engines": target_engines,
         "target_cards": target_cards,
         "top_actions": top_actions,
+        "recommendations": top_actions,
         "blindspots": blindspots,
         "host_diffs": host_diffs,
         "diff_unmatched": diff_unmatched,
@@ -3617,7 +4034,6 @@ footer a { color:var(--aub2); }
           <option value="">全部狀態</option>
           <option value="crit">先處理</option>
           <option value="incomplete">掃描不完整</option>
-          <option value="eol">已過 EOL 警示</option>
           <option value="warn">排程處理</option>
           <option value="ok">正常</option>
         </select>
@@ -3638,7 +4054,7 @@ footer a { color:var(--aub2); }
     <div class="card">
       <h2>這三套工具掃出來差在哪？</h2>
       <div class="explain-box">
-        不同工具查的漏洞庫和判定標準不完全一樣。把結果放在一起比對，主要用來確認兩件事：<strong>① 三套都報的漏洞（可信度最高，先修）</strong>，以及 <strong>② 哪台主機出現「單一工具報 0 筆」，避免誤以為沒事</strong>。
+        不同工具查的漏洞庫和判定標準不完全一樣。把結果放在一起比對，主要用來確認兩件事：<strong>① 多套都報的漏洞（作為可信度參考；實際處理順序以「已知遭利用」與 EPSS 風險為準）</strong>，以及 <strong>② 哪台主機出現「單一工具報 0 筆」，避免誤以為沒事</strong>。
       </div>
       <div id="consensusBox"></div>
     </div>
@@ -3647,11 +4063,11 @@ footer a { color:var(--aub2); }
       <div class="eng-grid">
         <div class="eng-card">
           <div class="eng-head"><span class="eng-title">Trivy</span></div>
-          <div class="small">以發行版官方標準期公告（如 USN）與語言相依為主，不含未授權之 ESM 延伸修補與 NVD CPE 猜測，誤報最少。</div>
+          <div class="small">以發行版官方標準期公告（如 USN）與語言相依為主，不含未授權之 ESM 延伸修補與 NVD CPE 猜測，誤報最少；Ubuntu 系統套件的最終修補狀態仍以 Canonical 官方資料為準。</div>
         </div>
         <div class="eng-card">
           <div class="eng-head"><span class="eng-title">Grype</span></div>
-          <div class="small">涵蓋上游未修補漏洞與 NVD CPE 比對，檢出筆數通常較多，但會包含較多尚無發行版修補的 unfixable 雜訊。</div>
+          <div class="small">涵蓋上游未修補漏洞、NVD CPE 比對、EPSS（30 天內遭利用機率）與 CISA KEV（已知遭利用）情資；檢出筆數通常較多且包含尚無發行版修補的項目，若未執行 Grype 則已知遭利用會標示為「未確認」。</div>
         </div>
         <div class="eng-card">
           <div class="eng-head"><span class="eng-title">OSV-Scanner</span></div>
@@ -3721,6 +4137,12 @@ footer a { color:var(--aub2); }
           <option value="unknown">未確認</option>
           <option value="not_affected">官方判定已修補</option>
         </select>
+        <select id="fKev">
+          <option value="">全部（已知遭利用）</option>
+          <option value="yes">僅顯示已知遭利用</option>
+          <option value="no">排除已知遭利用</option>
+          <option value="unchecked">未確認（未執行 Grype）</option>
+        </select>
         <label class="small"><input type="checkbox" id="fFixed"> 只看可修補</label>
         <label class="small"><input type="checkbox" id="fExc"> 顯示已接受例外</label>
         <a class="btn-csv" href="./findings.csv" download="findings.csv">下載完整清單（CSV）</a>
@@ -3730,13 +4152,13 @@ footer a { color:var(--aub2); }
       <div style="overflow-x:auto;">
         <table>
           <colgroup>
-            <col style="width:12%"><col style="width:17%"><col style="width:22%">
-            <col style="width:18%"><col style="width:10%"><col style="width:11%"><col style="width:10%">
+            <col style="width:11%"><col style="width:16%"><col style="width:20%">
+            <col style="width:17%"><col style="width:9%"><col style="width:9%"><col style="width:10%"><col style="width:8%">
           </colgroup>
           <thead>
             <tr>
               <th>主機</th><th>CVE／編號</th><th>套件與目前版本</th><th>修補版本</th>
-              <th>嚴重度</th><th>工具回報</th>
+              <th>嚴重度</th><th>已知遭利用</th><th>可信度（工具）</th>
               <th title="EPSS 為 30 天內被利用機率，Risk 為 Grype 風險分數">EPSS／Risk</th>
             </tr>
           </thead>
@@ -3864,23 +4286,31 @@ function donutCard(title, segments) {
 
 const k = DATA.kpis;
 document.getElementById('kpiBox').innerHTML = [
-  ['受檢主機／映像', k.target_count, ''],
-  ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
+  ['已知遭利用', k.kev_total || 0, (k.kev_total || 0) > 0 ? 'crit' : 'ok'],
   ['一般更新可修', k.fix_available || 0, ''],
   ['需 Ubuntu Pro', k.fix_pro || 0, (k.fix_pro || 0) > 0 ? 'warn' : ''],
   ['未確認', k.fix_unknown || 0, (k.fix_unknown || 0) > 0 ? 'warn' : ''],
+  ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
+  ['受檢主機／映像', k.target_count, ''],
   ['官方判定已修補', k.not_affected || 0, 'ok'],
   ['掃描不完整', k.incomplete_targets || 0, (k.incomplete_targets || 0) > 0 ? 'warn' : ''],
   ['待重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
   ['已過支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
-  ['三套都報', k.consensus_3, ''],
+  ['三套都報（可信度）', k.consensus_3, ''],
   ['已接受例外', k.excepted_count, ''],
   ['到期例外', k.expired_exceptions || 0, (k.expired_exceptions || 0) > 0 ? 'warn' : ''],
 ].map(([l,v,cls]) => `<div class="kpi ${cls}"><div class="val">${v}</div><div class="lbl">${esc(l)}</div></div>`).join('');
 
 const ovAlerts = [];
+if ((k.kev_total || 0) > 0) {
+  ovAlerts.push(`目前共有 ${k.kev_total} 筆已知遭利用（KEV）待處理漏洞，請優先處置。`);
+}
 if ((k.incomplete_targets || 0) > 0) {
-  ovAlerts.push(`目前有 ${k.incomplete_targets} 台主機掃描不完整（引擎失敗、略過或無執行紀錄），請見「主機清單」與「工具比較」。`);
+  ovAlerts.push(`目前有 ${k.incomplete_targets} 台主機掃描不完整（引擎異常、缺少官方索引或高危狀態未確認），請見「主機清單」與「工具比較」。`);
+}
+const uncheckedGrypeHosts = (DATA.target_cards || []).filter(t => t.kev_checked === false).map(t => t.name);
+if (uncheckedGrypeHosts.length > 0) {
+  ovAlerts.push(`以下主機未執行 Grype（${uncheckedGrypeHosts.join('、')}），已知遭利用（KEV）標示為「未確認」。`);
 }
 if ((k.expired_exceptions || 0) > 0) {
   ovAlerts.push(`目前有 ${k.expired_exceptions} 筆漏洞命中「已到期」的例外規則，已失效並重新列入待處理清單。`);
@@ -3896,7 +4326,6 @@ document.getElementById('chartsBox').innerHTML = [
   donutCard('主機狀態', [
     { label: '先處理', value: hh.crit || 0, color: '#C7162B' },
     { label: '掃描不完整', value: hh.incomplete || 0, color: '#D46010' },
-    { label: '已過 EOL 警示', value: hh.eol || 0, color: '#E95420' },
     { label: '排程處理', value: hh.warn || 0, color: '#D49A00' },
     { label: '正常', value: hh.ok || 0, color: '#0E8420' },
   ]),
@@ -3963,26 +4392,40 @@ document.getElementById('engCompareBox').innerHTML = [
 }).join('');
 
 document.getElementById('actionList').innerHTML = DATA.top_actions.length
-  ? DATA.top_actions.map((a,i) => `<li>
-      <div><strong>#${i+1} ${esc(a.target)}</strong>　升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>
-      <div class="small">涵蓋 ${a.cves.map(esc).join('、')}${a.count > a.cves.length ? `…等 ${a.count} 筆` : ''}</div></div>
-      <span class="pill eng">可解 ${a.count} 筆${a.high_fixable ? `（高危 ${a.high_fixable}）` : ''}｜最高 ${a.max_eng}/3 工具</span>
-    </li>`).join('')
-  : '<li>目前沒有可直接升級修補的套件。</li>';
+  ? DATA.top_actions.map((a,i) => {
+      const actionDesc = a.action_text
+        ? esc(a.action_text)
+        : `升級 <span class="mono">${esc(a.package)}</span> <span class="mono">${esc(a.from_ver)} → ${esc(a.to_ver)}</span>`;
+      const badges = [
+        a.has_kev ? `<span class="pill crit">已知遭利用 ${a.kev_count || 1}</span>` : '',
+        a.needs_pro ? '<span class="pill eol-alert">需 Ubuntu Pro</span>' : '',
+        a.cross_major ? '<span class="pill warn">跨主版本</span>' : '',
+      ].filter(Boolean).join(' ');
+      return `<li>
+        <div><strong>#${i+1} ${esc(a.target)}</strong>　${actionDesc} ${badges}
+        ${a.from_ver ? `<span class="small mono">（目前：${esc(a.from_ver)}）</span>` : ''}
+        <div class="small">涵蓋 ${a.cves.map(esc).join('、')}${a.count > a.cves.length ? `…等 ${a.count} 筆` : ''}</div></div>
+        <span class="pill eng">涵蓋 ${a.count} 筆${a.high_fixable ? `（高危可修 ${a.high_fixable}）` : ''}｜可信度 ${a.max_eng}/3 工具</span>
+      </li>`;
+    }).join('')
+  : '<li>目前沒有需要優先處理的建議項目。</li>';
 
 function renderHosts() {
   const q = document.getElementById('hSearch').value.trim().toLowerCase();
   const lv = document.getElementById('hLevel').value;
+  const LAMP_RANK = { crit: 0, incomplete: 1, warn: 2, ok: 3 };
   const list = DATA.target_cards.filter(t => {
     if (lv && t.level !== lv) return false;
     const hay = [t.name, t.os_pretty, t.kernel_running, t.owner, t.host_addr, t.host_notes].filter(Boolean).join(' ').toLowerCase();
     if (q && !hay.includes(q)) return false;
     return true;
   }).sort((a, b) => {
+    const dLv = (LAMP_RANK[a.level] ?? 9) - (LAMP_RANK[b.level] ?? 9);
+    if (dLv !== 0) return dLv;
+    const dKev = (b.kev_count || 0) - (a.kev_count || 0);
+    if (dKev !== 0) return dKev;
     const dHi = (b.high_fixable || 0) - (a.high_fixable || 0);
     if (dHi !== 0) return dHi;
-    const dEol = (b.eol ? 1 : 0) - (a.eol ? 1 : 0);
-    if (dEol !== 0) return dEol;
     const dFix = (b.fixable_total || 0) - (a.fixable_total || 0);
     if (dFix !== 0) return dFix;
     return String(a.name || '').localeCompare(String(b.name || ''));
@@ -4018,6 +4461,8 @@ function renderHosts() {
           <span class="small" style="margin-left:8px;">${esc(t.os_pretty)}</span>
           ${t.owner ? `<span class="small" style="margin-left:8px;">負責人：<strong>${esc(t.owner)}</strong></span>` : ''}
           ${addrStr ? `<span class="mono small" style="margin-left:8px;color:var(--muted);">${esc(addrStr)}</span>` : ''}
+          ${t.kev_count ? `<span class="pill crit" style="margin-left:6px;">已知遭利用 ${t.kev_count}</span>` : ''}
+          ${t.kev_checked === false ? '<span class="pill warn" style="margin-left:6px;">未檢查是否已知遭利用</span>' : ''}
           ${t.eol ? '<span class="pill eol" style="margin-left:6px;">已過支援 EOL</span>' : ''}
           ${t.reboot_required ? '<span class="pill warn" style="margin-left:6px;">待重開機</span>' : ''}
           ${t.kernel_unknown ? '<span class="pill warn" style="margin-left:6px;">無法判斷執行中核心</span>' : ''}
@@ -4043,6 +4488,8 @@ function renderHosts() {
         <div class="kv"><b>Syft (SBOM)</b>${hS.status === 'ok' ? '正常' : `<strong>${esc(ENG_STATUS_TEXT[hS.status] || hS.status)}</strong>${hS.reason ? `（${esc(hS.reason)}）` : ''}`}</div>
         <div class="kv"><b>Grype</b>${fmtDetail(hG)}</div>
         <div class="kv"><b>OSV-Scanner</b>${fmtDetail(hO)}</div>
+        ${t.kev_checked === false ? '<div class="kv"><b>已知遭利用檢查</b><span class="pill warn">未檢查是否已知遭利用</span></div>' : ''}
+        ${t.high_none_note ? `<div class="kv"><b>高危無修補提醒</b><span>${esc(t.high_none_note)}</span></div>` : ''}
         ${((t.other_kernels && t.other_kernels.length) || t.other_kernel_count) ? `<div class="kv" style="grid-column:1/-1;"><b>${t.is_container ? '容器內核心套件（容器使用主機核心）' : '其他已安裝核心'}</b><span class="mono wrap-any">${esc((t.other_kernels || []).join(', ') || '無')}</span>（已排除不計入待處理：${t.other_kernel_count || 0} 筆）</div>` : ''}
         ${hasMeta && t.host_notes ? `<div class="kv" style="grid-column:1/-1;"><b>備註</b>${esc(t.host_notes)}</div>` : ''}
         ${t.image_id ? `<div class="kv" style="grid-column:1/-1;"><b>Image ID 指紋</b><span class="mono wrap-any">${esc(t.image_id)}</span></div>` : ''}
@@ -4137,11 +4584,17 @@ function fmtFixCell(r) {
   const srcTxt = FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '';
   const pillCls = fs === 'available' ? 'ok' : (fs === 'pro' ? 'eol-alert' : (fs === 'not_affected' ? 'ok' : (fs === 'none' ? 'exc' : 'warn')));
   const verLine = r.fixed_version ? `<div class="mono wrap-any" style="margin-top:2px;">${esc(r.fixed_version)}</div>` : '';
+  const crossLine = r.cross_major ? `<div class="small" style="color:var(--warn);margin-top:2px;">${esc(r.cross_major_note || '跨主版本，請先測試相容性')}</div>` : '';
   const srcLine = srcTxt ? `<div class="small">${esc(srcTxt)}</div>` : '';
   const noteTxt = r.fix_note || '';
   const noteLine = noteTxt ? `<div class="small" style="margin-top:2px;">${esc(noteTxt)}</div>` : '';
   const titleAttr = noteTxt ? ` title="${esc(noteTxt)}"` : '';
-  return `<span class="pill ${pillCls}"${titleAttr}>${esc(fsTxt)}</span>${verLine}${srcLine}${noteLine}`;
+  return `<span class="pill ${pillCls}"${titleAttr}>${esc(fsTxt)}</span>${verLine}${crossLine}${srcLine}${noteLine}`;
+}
+function fmtKevCell(r) {
+  if (r.kev_checked === false) return '<span class="pill warn">未確認</span>';
+  if (r.kev) return '<span class="pill crit">已知遭利用</span>';
+  return '<span class="small">否</span>';
 }
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
@@ -4150,11 +4603,16 @@ function renderTable() {
   const q = document.getElementById('q').value.trim().toLowerCase();
   const t = fT.value, s = document.getElementById('fSev').value, e = parseInt(document.getElementById('fEng').value, 10);
   const ffs = document.getElementById('fFixStatus').value;
+  const fkevEl = document.getElementById('fKev');
+  const fkev = fkevEl ? fkevEl.value : '';
   const fx = document.getElementById('fFixed').checked, ex = document.getElementById('fExc').checked;
   filtered = DATA.rows.filter(r => {
     const fs = r.fix_status || (r.fixed ? 'available' : 'unknown');
     if (ffs === 'active' && fs === 'not_affected') return false;
     else if (ffs !== 'active' && ffs !== 'all' && fs !== ffs) return false;
+    if (fkev === 'yes' && !(r.kev && r.kev_checked !== false)) return false;
+    if (fkev === 'no' && (r.kev || r.kev_checked === false)) return false;
+    if (fkev === 'unchecked' && r.kev_checked !== false) return false;
     if (!ex && r.excepted) return false;
     if (t && r.target !== t) return false;
     if (s && r.severity !== s) return false;
@@ -4230,6 +4688,7 @@ function renderTable() {
     const pkgDetailText = pkgsList.map(p => p.version ? `${p.name}@${p.version}` : p.name).join(', ');
     const srcLabel = r.source_package ? `${esc(r.eco_group || 'unknown')} / ${esc(r.source_package)}${r.source_inferred ? '（推測）' : ''}` : '-';
     const multiPkgHint = pkgsList.length > 1 ? ` <span class="pill eng">共 ${pkgsList.length} 套件</span>` : '';
+    const kevTxt = r.kev_checked === false ? '未確認（未執行 Grype）' : (r.kev ? '是（已知遭利用）' : '否');
     return `
     <tr class="data-row" data-idx="${start + i}">
       <td class="nowrap">${esc(r.target)}</td>
@@ -4237,12 +4696,13 @@ function renderTable() {
       <td class="mono wrap-any">${esc(r.package)}${multiPkgHint}<br><span class="small">${esc(r.version)}</span></td>
       <td class="mono wrap-any">${fmtFixCell(r)}</td>
       <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
-      <td class="nowrap"><span class="pill eng">${r.engine_count}/3</span> <span class="small">${esc(r.engines.join(','))}</span></td>
+      <td class="nowrap">${fmtKevCell(r)}</td>
+      <td class="nowrap"><span class="pill eng">可信度 ${r.engine_count}/3</span> <span class="small">${esc(r.engines.join(','))}</span></td>
       <td class="small nowrap">${r.epss ? (r.epss*100).toFixed(2)+'%' : '-'} / ${r.risk ? r.risk.toFixed(2) : '-'}</td>
     </tr>
-    <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="7">
+    <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="8">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
-      <div style="margin-top:4px;"><strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
+      <div style="margin-top:4px;"><strong>已知遭利用：</strong>${esc(kevTxt)}｜<strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.cross_major ? `｜<span class="small" style="color:var(--warn);">${esc(r.cross_major_note || '跨主版本，請先測試相容性')}</span>` : ''}${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
@@ -4324,7 +4784,7 @@ document.getElementById('fEng').addEventListener('input', () => {
   page = 1;
   renderTable();
 });
-['q','fTarget','fSev','fFixStatus','fFixed','fExc'].forEach(id => document.getElementById(id).addEventListener('input', () => { page = 1; renderTable(); }));
+['q','fTarget','fSev','fFixStatus','fKev','fFixed','fExc'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', () => { page = 1; renderTable(); }); });
 document.getElementById('prevPage').addEventListener('click', () => { if (page > 1) { page--; renderTable(); } });
 document.getElementById('nextPage').addEventListener('click', () => { page++; renderTable(); });
 renderTable();

@@ -260,7 +260,9 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
                 html_text = f.read()
             data = _extract_embedded_data(html_text)
 
-            self.assertEqual(summary["kpis"]["incomplete_targets"], 1)
+            # Under P0-2, Ubuntu host-alpha without Canonical index is also scan_incomplete alongside host-beta
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 2)
+            self.assertFalse(summary["target_engines"]["host-alpha"]["scan_incomplete"])
             beta_eng = summary["target_engines"]["host-beta"]
             self.assertTrue(beta_eng["scan_incomplete"])
             self.assertEqual(beta_eng["engines"]["grype"]["status"], "failed")
@@ -332,7 +334,9 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
             cards = {c["name"]: c for c in data["target_cards"]}
             self.assertEqual(cards["host-alpha"]["level"], "crit")
             self.assertIn("掃描不完整", cards["host-alpha"]["label"])
-            self.assertEqual(cards["host-beta"]["level"], "eol")
+            # Under P0-2 4-level lamp (crit -> incomplete -> warn -> ok), EOL is under warn so incomplete takes precedence
+            self.assertEqual(cards["host-beta"]["level"], "incomplete")
+            self.assertTrue(cards["host-beta"]["eol"])
             self.assertIn("掃描不完整", cards["host-beta"]["label"])
 
     def test_legacy_without_engines_json_marks_no_record_as_incomplete(self):
@@ -441,7 +445,9 @@ class TestBatch1EngineFailuresP12(unittest.TestCase):
             self.assertEqual(beta_eng["engines"]["grype"]["status"], "failed")
             self.assertIn("parse_error", beta_eng["engines"]["grype"]["reason"])
             self.assertEqual(beta_eng["engines"]["grype"]["reason"], "parse_error: RuntimeError")
-            self.assertEqual(summary["kpis"]["incomplete_targets"], 1)
+            # Under P0-2, Ubuntu host-alpha without Canonical index is also scan_incomplete alongside host-beta
+            self.assertEqual(summary["kpis"]["incomplete_targets"], 2)
+            self.assertFalse(summary["target_engines"]["host-alpha"]["scan_incomplete"])
 
             cards = {c["name"]: c for c in data["target_cards"]}
             self.assertEqual(cards["host-beta"]["level"], "incomplete")

@@ -2323,9 +2323,12 @@
       if (latest) {
         const activeTotal = Number(latest.active_count ?? 0);
         const highFixable = Number(latest.high_fixable ?? 0);
+        const kevTotal = latest.kev_total !== undefined ? Number(latest.kev_total || 0) : null;
         const fixableTotal = latest.fixable_total !== undefined ? Number(latest.fixable_total) : highFixable;
         document.getElementById('kpiHighFixableVal').textContent = String(highFixable);
-        document.getElementById('kpiHighFixableNote').textContent = `最新報告最優先項目 · 來自 ${Array.isArray(latest.hosts) ? latest.hosts.length : 0} 個目標`;
+        document.getElementById('kpiHighFixableNote').textContent =
+          (kevTotal !== null ? `已知遭利用 ${kevTotal.toLocaleString()} 筆 · ` : '')
+          + `最新報告最優先項目 · 來自 ${Array.isArray(latest.hosts) ? latest.hosts.length : 0} 個目標`;
         document.getElementById('kpiFixableVal').textContent = String(fixableTotal);
         if (latest.fix_available !== undefined && latest.fix_available !== null) {
           const fa = Number(latest.fix_available || 0);

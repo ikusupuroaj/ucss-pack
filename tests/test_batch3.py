@@ -705,10 +705,10 @@ class TestBatch3AcceptanceAndP14(unittest.TestCase):
             self.assertEqual(summary["db_metadata"]["ubuntu"]["status"], "ok")
             self.assertEqual(summary["db_metadata"]["ubuntu"]["data_date"], "2026-12-23")
 
-            # Both rows remain in findings.csv with FixStatus/FixSource appended at the end
+            # Both rows remain in findings.csv with Batch 4 trailing 6 columns in spec order
             with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig", newline="") as f:
                 reader = csv.DictReader(f)
-                self.assertEqual(reader.fieldnames[-2:], ["FixStatus", "FixSource"])
+                self.assertEqual(reader.fieldnames[-6:], ["SourcePackage", "FixStatus", "FixSource", "KEV", "KernelState", "AffectedPackages"])
                 csv_rows = {r["SourcePackage"]: r for r in reader}
             self.assertEqual(csv_rows["bind9"]["FixStatus"], "not_affected")
             self.assertEqual(csv_rows["bind9"]["Fixed"], "no")

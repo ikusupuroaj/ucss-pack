@@ -715,6 +715,7 @@ class ConsoleContext:
                         "active_count": kpis.get("active_findings", 0),
                         "high_fixable": kpis.get("high_fixable", 0),
                         "fixable_total": kpis.get("fixable_total", 0),
+                        "kev_total": kpis.get("kev_total", 0),
                         "fix_pro": kpis.get("fix_pro", 0),
                         "report_url": f"{dname}/report.html",
                     }
@@ -738,6 +739,7 @@ class ConsoleContext:
                 copy_item = dict(item)
                 needs_enrich = (
                     "fixable_total" not in copy_item
+                    or "kev_total" not in copy_item
                     or "fix_pro" not in copy_item
                     or "fix_available" not in copy_item
                     or "fix_none" not in copy_item
@@ -749,6 +751,7 @@ class ConsoleContext:
                     if isinstance(doc, dict):
                         kpis = doc.get("kpis") or {}
                         copy_item["fixable_total"] = kpis.get("fixable_total", 0)
+                        copy_item["kev_total"] = kpis.get("kev_total", 0)
                         copy_item["fix_pro"] = kpis.get("fix_pro", 0)
                         if "fix_available" in kpis:
                             copy_item["fix_available"] = kpis.get("fix_available", 0)
