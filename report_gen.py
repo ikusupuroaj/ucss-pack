@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ucss-pack v0.3.6 — report_gen.py
+ucss-pack v0.3.7 — report_gen.py
 Pure Python standard-library report & diff generator.
 - Zero external dependencies, zero hardcoded CVE IDs or kernel module names.
 - Single-file 5-tab HTML report (Canonical/Vanilla palette per DESIGN.md).
@@ -32,7 +32,7 @@ if _PACK_DIR_DEFAULT not in sys.path:
 import pro_probe  # noqa: E402
 import ubuntu_status  # noqa: E402
 
-REPORT_VERSION = "v0.3.6"
+REPORT_VERSION = "v0.3.7"
 SCHEMA_VERSION = 2
 SCHEMA_MISMATCH_MSG = "計算方式已更新，請以新版重新掃描作為基準"
 TZ_TPE = timezone(timedelta(hours=8))
