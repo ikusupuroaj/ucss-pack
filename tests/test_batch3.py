@@ -303,7 +303,9 @@ class TestBatch3UbuntuStatusIndex(unittest.TestCase):
                 'python3() { if [[ "$*" == *"ubuntu_status.py"* ]]; then echo "mock network error" >&2; return 1; fi; command python3 "$@"; }; '
                 'run_update_selected "osv"'
             )
-            proc = subprocess.run(["bash", "-c", bash_cmd], env=env, text=True, capture_output=True, check=True)
+            proc = subprocess.run(["bash", "-c", bash_cmd], env=env, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("[失敗] Canonical Ubuntu 官方漏洞狀態索引更新失敗", proc.stdout)
             self.assertIn("[警告] Canonical Ubuntu 官方漏洞狀態索引更新失敗", proc.stdout)
             # Existing DB must still work
             with ubuntu_status.UbuntuStatusDB(db_path=db_path) as db:

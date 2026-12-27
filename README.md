@@ -34,7 +34,7 @@ A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrap
   - **Zero-Dependency Web Console (`web_console.py` + `web/index.html`)**: Pure Python stdlib HTTP + JSON server for managing tools, hosts, SSH collection, scans, reports, exceptions, and cleanup. Binds `127.0.0.1:18473` by default (loopback no-token); a non-loopback bind such as `0.0.0.0` requires an access code (see **Remote access** below).
   - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
   - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
-  - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
+  - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`, and `incomplete` for interrupted scan leftovers `reports/*/raw` without touching complete reports or active scans) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
   - **Automation Ready**: Includes non-interactive `auto status | self-update | update | hosts | collect | scan | diff | clean` CLI hooks for Cron / Systemd Timer, plus `--help`, `--version`, and `--skip-welcome`.
 
 ---
@@ -66,7 +66,7 @@ Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) a
 4. List recent reports (`report.html` / `diff.html`)
 5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a 16-character access code; fallback HTTP preview binds `127.0.0.1` only)
 6. Manage exceptions (`exceptions/ignore.json`)
-7. Safe cleanup (`work/` / `reports/` / `cache/`, defaults to No confirmation, keeping `collected/` and `images/` untouched)
+7. Safe cleanup (`work/` / `reports/` / `cache/` / `incomplete` interrupted scan leftovers, defaults to No confirmation, keeping `collected/` and `images/` untouched)
 8. View tool info & disclaimer
 0. Exit
 
@@ -83,13 +83,17 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 # LAN / remote access (see below; prefer the SSH tunnel above)
 ./scanpack.sh web --bind 0.0.0.0 --port 18473
 
+# Set a fixed access token via UCSS_WEB_TOKEN (recommended over --token CLI flag to avoid ps exposure)
+UCSS_WEB_TOKEN="replace-with-16-plus-chars-token" ./scanpack.sh web --bind 0.0.0.0 --port 18473
+
 # Also accept a DNS name (or NAT address) in the browser's Host header
 ./scanpack.sh web --bind 0.0.0.0 --allowed-host scanner.example.test
 ```
 
 #### Remote access
 
-- **Access code**: a non-loopback bind without `--token` generates a new 16-character code at each start, printed as `ACCESS_TOKEN=...`. It stays valid while that server runs.
+- **Access code**: a non-loopback bind without `--token` or `UCSS_WEB_TOKEN` generates a new 16-character code at each start, printed as `ACCESS_TOKEN=...`. It stays valid while that server runs.
+- **`UCSS_WEB_TOKEN`**: set this environment variable (or `--token`) to supply a fixed access code instead of auto-generating one. If a custom token shorter than 16 characters is used on a non-loopback bind (e.g. `0.0.0.0`), the startup banner and TUI emit a security warning recommending at least 16 characters or leaving it unset to auto-generate.
 - **HTTP is not encrypted**: prefer the default `127.0.0.1` bind with an SSH tunnel (`ssh -L`).
 - **`--allowed-host HOST`**: requests are rejected (403) unless the `Host` header is `localhost`, `127.0.0.1`, `::1`, the server IP the connection arrived on, or a value given here. Use it for DNS names or NAT addresses; repeat the option or separate values with commas (no port).
 
@@ -102,7 +106,7 @@ ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
 - 各工具都設為離線（Trivy、Syft、Grype、OSV-Scanner 各自的離線設定）。
 - 掃描期間另外啟動只聽 `127.0.0.1` 的攔截程式（`offline_guard.py`），拒絕並記錄經由代理設定的 HTTP／HTTPS 連線（只記主機、埠、時間），結果寫在 `raw/offline_guard.json` 並顯示在報告上方。攔截程式啟動失敗時掃描會中止。
 - 這不是網路層的封鎖：不理會代理設定的連線攔不到。需要更嚴格的保證時，請另以防火牆或實體隔離處理。
-- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。掃描前會先依主機套件清單做一份暫時的精簡資料庫（比對結果不變、記憶體用量大幅減少），掃完即刪。
+- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。若只需特定生態系，可指定類別縮小下載範圍，例如 `./scanpack.sh auto update osv-db Ubuntu,PyPI`（或以空白分隔 `Ubuntu PyPI`，支援 `Ubuntu`、`Debian`、`Rocky Linux`、`Red Hat`、`AlmaLinux`、`Alpine`、`PyPI`、`npm`、`Go`、`Maven`、`crates.io`、`RubyGems`、`Packagist`、`NuGet`）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。掃描前會先依主機套件清單做一份暫時的精簡資料庫（比對結果不變、記憶體用量大幅減少），掃完即刪。
 - 離線模式下 `auto update` 與 `self-update`（含 `--check`）會拒絕執行。SSH 採集屬內部連線，不受影響。
 - 要離線掃描含 Java（JAR）的內容時，先在可連網時下載 Trivy 的 Java 資料庫，否則 Trivy 可能失敗並顯示「掃描不完整」：`TRIVY_CACHE_DIR="$PWD/cache/trivy" ./bin/trivy image --download-java-db-only`。
 
@@ -168,12 +172,12 @@ Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./sc
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
 - `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
-- `scanpack.sh auto update [trivy,grype,osv,osv-db]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits `2` on unknown engine/flag). `osv-db` (~1.4 GB, not part of the default) downloads the OSV offline databases; see **離線模式**
+- `scanpack.sh auto update [trivy,grype,osv,osv-db] [osv-db ecosystems...]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits non-zero if any item fails, `2` on unknown engine/flag). `osv-db` (~1.4 GB full, not part of the default) downloads OSV offline databases; you can pass specific ecosystems after `osv-db`, e.g. `./scanpack.sh auto update osv-db Ubuntu,PyPI` or `./scanpack.sh auto update osv-db Ubuntu PyPI`. See **離線模式**
 - `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
-- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds)
+- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json] [--scan] [--engines trivy,grype,osv] [--offline]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds). Add `--scan` to scan collected data immediately afterwards; `--engines` selects which engines to run (default `trivy,grype,osv`), and `--offline` forces offline scan mode (e.g. `./scanpack.sh auto collect --allow-partial --scan --engines trivy,grype --offline`).
 - `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning). A listed engine that is not installed is recorded as skipped and the host is not reported as 正常. `--offline` (same as `UCSS_OFFLINE=1`) does not just label the report; see **離線模式**.
 - `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
-- `scanpack.sh auto clean <work|reports|cache>` — Clean selected directory (`collected/` and `images/` untouched; recreates `cache/{trivy,grype,osv,ubuntu}`; cleaning `cache` also removes the Canonical index, so update again)
+- `scanpack.sh auto clean <work|reports|cache|incomplete>` — Clean selected directory (`incomplete` removes only interrupted scan leftovers `reports/*/raw` without a complete `summary.json` + `report.html`, skipping active scans and symlinks; `collected/` and `images/` untouched; `cache` recreates `cache/{trivy,grype,osv,ubuntu}` and removes the Canonical index so update again)
 
 ```cron
 0 3 * * 1 /path/to/scanpack/scanpack.sh auto update >> /var/log/scanpack.log 2>&1

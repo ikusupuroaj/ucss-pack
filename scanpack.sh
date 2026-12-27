@@ -459,14 +459,22 @@ PY
 
 gh_latest_tag() {
   local repo="$1"
-  curl --connect-timeout 15 --max-time 300 -fsSL "https://api.github.com/repos/${repo}/releases/latest" \
-    | python3 -c "import sys, json; print(json.load(sys.stdin)['tag_name'])"
+  local raw="" rc=0
+  raw="$(curl --connect-timeout 15 --max-time 300 -fsSL "https://api.github.com/repos/${repo}/releases/latest")" || rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$raw" ]; then
+    return "${rc:-1}"
+  fi
+  printf '%s' "$raw" | python3 -c "import sys, json; tag = str(json.load(sys.stdin).get('tag_name') or '').strip(); print(tag); sys.exit(0 if tag else 1)"
 }
 
 install_or_update_binary() {
   local tool="$1" repo="$2"
-  local latest cur base
-  latest="$(gh_latest_tag "$repo")"
+  local latest="" gh_rc=0
+  latest="$(gh_latest_tag "$repo")" || gh_rc=$?
+  if [ "$gh_rc" -ne 0 ] || [ -z "$latest" ]; then
+    echo "錯誤：無法取得 ${tool}（${repo}）最新版本資訊（exit ${gh_rc:-1}）" >&2
+    return "${gh_rc:-1}"
+  fi
   local latest_ver="${latest#v}"
   local cur_raw cur=""
   cur_raw="$(get_tool_version "$tool")"
@@ -480,8 +488,8 @@ install_or_update_binary() {
   else
     echo "[更新] ${tool}：${cur} → ${latest_ver}"
   fi
-  local tmp dl_rc=0
-  tmp="$(mktemp -d)"
+  local tmp="" dl_rc=0 base=""
+  tmp="$(mktemp -d)" || return 1
   _TEMP_PATHS+=("$tmp")
   base="https://github.com/${repo}/releases/download/${latest}"
   case "$tool" in
@@ -512,14 +520,27 @@ install_or_update_binary() {
       ;;
   esac
   rm -rf "$tmp"
-  [ "$dl_rc" -eq 0 ] || return "$dl_rc"
-  chmod +x "${BIN_DIR}/${tool}"
+  if [ "$dl_rc" -ne 0 ]; then
+    echo "錯誤：${tool} ${latest_ver} 下載、校驗或解壓縮失敗（exit ${dl_rc}）" >&2
+    return "$dl_rc"
+  fi
+  if ! chmod +x "${BIN_DIR}/${tool}"; then
+    echo "錯誤：無法設定 ${BIN_DIR}/${tool} 執行權限" >&2
+    return 1
+  fi
   echo "[完成] ${tool} ${latest_ver}（SHA256 驗證通過）"
 }
+
+_RUN_UPDATE_OSV_ECOS=()
 
 run_update_selected() {
   local selected="$1" log_file="${2:-}"
   refuse_if_offline "安裝／更新工具與資料庫" || return 1
+  local -a osv_ecos=()
+  if [ "${#_RUN_UPDATE_OSV_ECOS[@]}" -gt 0 ]; then
+    osv_ecos=("${_RUN_UPDATE_OSV_ECOS[@]}")
+    _RUN_UPDATE_OSV_ECOS=()
+  fi
   local write_log=false
   [ -n "$log_file" ] && write_log=true
   emit() {
@@ -530,12 +551,22 @@ run_update_selected() {
       echo "$msg"
     fi
   }
-  log_out() {
+  log_line() {
+    local line="$1"
     if [ "$write_log" = true ]; then
-      tee -a "$log_file" >/dev/null
+      printf '%s\n' "$line" >> "$log_file"
     else
-      cat
+      printf '%s\n' "$line"
     fi
+  }
+  run_upd_cmd() {
+    local rc=0
+    if [ "$write_log" = true ]; then
+      "$@" >>"$log_file" 2>&1 || rc=$?
+    else
+      "$@" 2>&1 || rc=$?
+    fi
+    return "$rc"
   }
   local want_trivy=false want_grype=false want_osv=false want_osv_db=false
   local _tok _cleaned="${selected//\"/ }"
@@ -547,43 +578,174 @@ run_update_selected() {
       osv-db) want_osv_db=true ;;
     esac
   done
+  local -a ok_items=() fail_items=()
+  local step_rc=0
+
   if [ "$want_trivy" = true ]; then
     emit 10 "正在檢查／安裝 Trivy..."
-    install_or_update_binary trivy aquasecurity/trivy 2>&1 | log_out
-    emit 28 "正在更新 Trivy 漏洞資料庫（約 1.9G）..."
-    "${BIN_DIR}/trivy" image --download-db-only -q 2>&1 | log_out
+    step_rc=0
+    run_upd_cmd install_or_update_binary trivy aquasecurity/trivy || step_rc=$?
+    if [ "$step_rc" -eq 0 ]; then
+      ok_items+=("Trivy 執行檔")
+    else
+      log_line "[失敗] Trivy 執行檔安裝／更新失敗（exit ${step_rc}）"
+      fail_items+=("Trivy 執行檔（exit ${step_rc}）")
+    fi
+
+    emit 28 "正在更新 Trivy 主漏洞資料庫（約 1.9G）..."
+    if [ -x "${BIN_DIR}/trivy" ]; then
+      step_rc=0
+      run_upd_cmd "${BIN_DIR}/trivy" image --download-db-only -q || step_rc=$?
+      if [ "$step_rc" -eq 0 ]; then
+        log_line "[完成] Trivy 主資料庫已更新"
+        ok_items+=("Trivy 主資料庫")
+      else
+        log_line "[失敗] Trivy 主資料庫更新失敗（exit ${step_rc}）"
+        fail_items+=("Trivy 主資料庫（exit ${step_rc}）")
+      fi
+    else
+      log_line "[失敗] Trivy 主資料庫更新失敗（找不到 trivy 執行檔）"
+      fail_items+=("Trivy 主資料庫（找不到執行檔）")
+    fi
+
     emit 36 "正在更新 Trivy Java 漏洞資料庫..."
-    "${BIN_DIR}/trivy" image --download-java-db-only --cache-dir "${CACHE_DIR}/trivy" -q 2>&1 | log_out
-    echo "[完成] Trivy 資料庫已更新" | log_out
+    if [ -x "${BIN_DIR}/trivy" ]; then
+      step_rc=0
+      run_upd_cmd "${BIN_DIR}/trivy" image --download-java-db-only --cache-dir "${CACHE_DIR}/trivy" -q || step_rc=$?
+      if [ "$step_rc" -eq 0 ]; then
+        log_line "[完成] Trivy Java 資料庫已更新"
+        ok_items+=("Trivy Java 資料庫")
+      else
+        log_line "[失敗] Trivy Java 資料庫更新失敗（exit ${step_rc}）"
+        fail_items+=("Trivy Java 資料庫（exit ${step_rc}）")
+      fi
+    else
+      log_line "[失敗] Trivy Java 資料庫更新失敗（找不到 trivy 執行檔）"
+      fail_items+=("Trivy Java 資料庫（找不到執行檔）")
+    fi
   fi
+
   if [ "$want_grype" = true ]; then
     emit 45 "正在檢查／安裝 Syft..."
-    install_or_update_binary syft anchore/syft 2>&1 | log_out
+    step_rc=0
+    run_upd_cmd install_or_update_binary syft anchore/syft || step_rc=$?
+    if [ "$step_rc" -eq 0 ]; then
+      ok_items+=("Syft 執行檔")
+    else
+      log_line "[失敗] Syft 執行檔安裝／更新失敗（exit ${step_rc}）"
+      fail_items+=("Syft 執行檔（exit ${step_rc}）")
+    fi
+
     emit 58 "正在檢查／安裝 Grype..."
-    install_or_update_binary grype anchore/grype 2>&1 | log_out
+    step_rc=0
+    run_upd_cmd install_or_update_binary grype anchore/grype || step_rc=$?
+    if [ "$step_rc" -eq 0 ]; then
+      ok_items+=("Grype 執行檔")
+    else
+      log_line "[失敗] Grype 執行檔安裝／更新失敗（exit ${step_rc}）"
+      fail_items+=("Grype 執行檔（exit ${step_rc}）")
+    fi
+
     emit 72 "正在更新 Grype 漏洞資料庫（約 4.1G）..."
-    "${BIN_DIR}/grype" db update 2>&1 | awk '!/Vulnerability database updated to latest version!/' | log_out
-    echo "[完成] Grype 資料庫已更新" | log_out
+    if [ -x "${BIN_DIR}/grype" ]; then
+      local grype_tmp=""
+      step_rc=0
+      grype_tmp="$(mktemp)" || grype_tmp=""
+      if [ -n "$grype_tmp" ]; then
+        "${BIN_DIR}/grype" db update >"$grype_tmp" 2>&1 || step_rc=$?
+        if [ -s "$grype_tmp" ]; then
+          if [ "$write_log" = true ]; then
+            awk '!/Vulnerability database updated to latest version!/' "$grype_tmp" >>"$log_file" || true
+          else
+            awk '!/Vulnerability database updated to latest version!/' "$grype_tmp" || true
+          fi
+        fi
+        rm -f "$grype_tmp"
+      else
+        run_upd_cmd "${BIN_DIR}/grype" db update || step_rc=$?
+      fi
+      if [ "$step_rc" -eq 0 ]; then
+        log_line "[完成] Grype 資料庫已更新"
+        ok_items+=("Grype 資料庫")
+      else
+        log_line "[失敗] Grype 資料庫更新失敗（exit ${step_rc}）"
+        fail_items+=("Grype 資料庫（exit ${step_rc}）")
+      fi
+    else
+      log_line "[失敗] Grype 資料庫更新失敗（找不到 grype 執行檔）"
+      fail_items+=("Grype 資料庫（找不到執行檔）")
+    fi
   fi
+
   if [ "$want_osv" = true ]; then
     emit 84 "正在檢查／安裝 OSV-Scanner..."
-    install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
-    printf '[提醒] OSV-Scanner：線上掃描時查詢 api.osv.dev；離線掃描需先下載離線資料庫\n       （./scanpack.sh auto update osv-db，約 1.4 GB）。\n' | log_out
+    step_rc=0
+    run_upd_cmd install_or_update_binary osv-scanner google/osv-scanner || step_rc=$?
+    if [ "$step_rc" -eq 0 ]; then
+      ok_items+=("OSV-Scanner 執行檔")
+      log_line "[提醒] OSV-Scanner：線上掃描時查詢 api.osv.dev；離線掃描需先下載離線資料庫"
+      log_line "       （./scanpack.sh auto update osv-db，約 1.4 GB）。"
+    else
+      log_line "[失敗] OSV-Scanner 執行檔安裝／更新失敗（exit ${step_rc}）"
+      fail_items+=("OSV-Scanner 執行檔（exit ${step_rc}）")
+    fi
   fi
+
   if [ "$want_osv_db" = true ]; then
     emit 90 "正在更新 OSV 離線資料庫（約 1.4G）..."
-    python3 "${PACK_DIR}/osv_db.py" download 2>&1 | log_out
+    step_rc=0
+    if [ "${#osv_ecos[@]}" -gt 0 ]; then
+      run_upd_cmd python3 "${PACK_DIR}/osv_db.py" download "${osv_ecos[@]}" || step_rc=$?
+    else
+      run_upd_cmd python3 "${PACK_DIR}/osv_db.py" download || step_rc=$?
+    fi
+    if [ "$step_rc" -eq 0 ]; then
+      ok_items+=("OSV 離線資料庫")
+    else
+      log_line "[失敗] OSV 離線資料庫更新失敗（exit ${step_rc}）"
+      fail_items+=("OSV 離線資料庫（exit ${step_rc}）")
+    fi
   fi
+
   if [ "$want_trivy" = true ] || [ "$want_grype" = true ] || [ "$want_osv" = true ]; then
     emit 95 "正在更新 Canonical Ubuntu 官方漏洞狀態索引..."
     local ubuntu_db_path="${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}"
-    if python3 "${PACK_DIR}/ubuntu_status.py" update --db "$ubuntu_db_path" 2>&1 | log_out; then
-      echo "[完成] Canonical Ubuntu 官方漏洞狀態索引已更新" | log_out
+    step_rc=0
+    run_upd_cmd python3 "${PACK_DIR}/ubuntu_status.py" update --db "$ubuntu_db_path" || step_rc=$?
+    if [ "$step_rc" -eq 0 ]; then
+      log_line "[完成] Canonical Ubuntu 官方漏洞狀態索引已更新"
+      ok_items+=("Canonical Ubuntu 官方索引")
     else
-      echo "[警告] Canonical Ubuntu 官方漏洞狀態索引更新失敗，保留既有索引（若有）" | log_out
+      log_line "[失敗] Canonical Ubuntu 官方漏洞狀態索引更新失敗（exit ${step_rc}）"
+      log_line "[警告] Canonical Ubuntu 官方漏洞狀態索引更新失敗，保留既有索引（若有）"
+      fail_items+=("Canonical Ubuntu 官方索引（exit ${step_rc}）")
     fi
   fi
+
+  local ok_summary="無" fail_summary="無" item
+  if [ "${#ok_items[@]}" -gt 0 ]; then
+    ok_summary=""
+    for item in "${ok_items[@]}"; do
+      ok_summary="${ok_summary:+${ok_summary}、}${item}"
+    done
+  fi
+  if [ "${#fail_items[@]}" -gt 0 ]; then
+    fail_summary=""
+    for item in "${fail_items[@]}"; do
+      fail_summary="${fail_summary:+${fail_summary}、}${item}"
+    done
+  fi
+  log_line ""
+  log_line "=== 更新彙整 ==="
+  log_line "成功項目（${#ok_items[@]}）：${ok_summary}"
+  log_line "失敗項目（${#fail_items[@]}）：${fail_summary}"
+
+  if [ "${#fail_items[@]}" -gt 0 ]; then
+    emit 100 "安裝／更新結束（${#fail_items[@]} 項失敗）。"
+    return 1
+  fi
   emit 100 "安裝／更新完成。"
+  return 0
 }
 
 self_update_check() {
@@ -692,15 +854,27 @@ menu_update_tools() {
       "osv-db" "OSV 離線資料庫（約 1.4G，離線掃描用）" OFF \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$selected" ] || return 0
-    local logf
-    logf="$(mktemp)"
-    _TEMP_PATHS+=("$logf")
+    local logf upd_rc=0 rc_file=""
+    logf="$(mktemp)" || return 1
+    rc_file="$(mktemp)" || { rm -f "$logf"; return 1; }
+    _TEMP_PATHS+=("$logf" "$rc_file")
     (
       _TEMP_PATHS=()
       restore_default_traps
-      run_update_selected "$selected" "$logf"
-    ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0
-    tui_msg "安裝／更新結果" "$(tail -n 25 "$logf")" 20 78
+      local inner_rc=0
+      run_update_selected "$selected" "$logf" || inner_rc=$?
+      printf '%s\n' "$inner_rc" > "$rc_file" 2>/dev/null || true
+      exit "$inner_rc"
+    ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0 || upd_rc=$?
+    if [ -s "$rc_file" ]; then
+      local recorded_rc=""
+      recorded_rc="$(tr -d '[:space:]' < "$rc_file" 2>/dev/null || true)"
+      [ -n "$recorded_rc" ] && upd_rc="$recorded_rc"
+    fi
+    rm -f "$rc_file"
+    local res_title="安裝／更新結果"
+    [ "${upd_rc:-0}" -eq 0 ] || res_title="安裝／更新結果（有項目失敗）"
+    tui_msg "$res_title" "$(tail -n 25 "$logf")" 20 78
     rm -f "$logf"
   else
     echo "=== 工具適用場景 ==="
@@ -721,8 +895,13 @@ menu_update_tools() {
       echo "ERROR: 無效的掃描引擎 '${selected}'（僅支援 trivy、grype、osv、osv-db）。" >&2
       return 2
     fi
-    run_update_selected "$selected"
+    local upd_rc=0
+    run_update_selected "$selected" || upd_rc=$?
+    if [ "$upd_rc" -ne 0 ]; then
+      echo "[失敗] 安裝／更新未全部成功（exit ${upd_rc}），請檢查上方失敗項目。" >&2
+    fi
   fi
+  return 0
 }
 
 menu_update() {
@@ -1072,7 +1251,7 @@ run_osv_engine() {
 scan_rootfs_target() {
   local name="$1" src_dir="$2" raw_dir="$3" engines="$4"
   set_trivy_flags
-  collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json"
+  collect_dir_runtime "$src_dir" "${raw_dir}/${name}-runtime.json" || _log_scan_warn "[WARN] ${name} 無法產生 runtime metadata"
   if [ -f "${src_dir}/meta/host_info.json" ]; then
     cp -f "${src_dir}/meta/host_info.json" "${raw_dir}/${name}-host_info.json" || true
   elif [ -f "${src_dir}/host_info.json" ]; then
@@ -1133,7 +1312,7 @@ scan_rootfs_target() {
 scan_local_target() {
   local name="$1" raw_dir="$2" engines="$3"
   set_trivy_flags
-  collect_local_runtime "${raw_dir}/${name}-runtime.json"
+  collect_local_runtime "${raw_dir}/${name}-runtime.json" || _log_scan_warn "[WARN] ${name} 無法產生 runtime metadata"
 
   if ! engine_selected "$engines" "trivy"; then
     record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
@@ -1203,7 +1382,7 @@ scan_archive_target() {
   set_trivy_flags
   local img_id=""
   img_id="$(tar -xOf "$tar_path" manifest.json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); cfg=str(d[0].get('Config','') or ''); print((cfg[:-5] if cfg.endswith('.json') else cfg)[:16])" 2>/dev/null || true)"
-  python3 - "$name" "$img_id" "${raw_dir}/${name}-runtime.json" <<'PY'
+  python3 - "$name" "$img_id" "${raw_dir}/${name}-runtime.json" <<'PY' || _log_scan_warn "[WARN] ${name} 無法產生 runtime metadata"
 import hashlib, json, sys
 name, img_id, out = sys.argv[1:4]
 tuid = "ctr-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
@@ -1317,7 +1496,12 @@ run_scan_job() {
   ts="$(date +%Y%m%d-%H%M%S)"
   report_dir="${REPORT_ROOT}/${ts}"
   raw_dir="${report_dir}/raw"
-  mkdir -p "$raw_dir"
+  if ! mkdir -p "$raw_dir"; then
+    local mkdir_err="無法建立報告目錄：${raw_dir}"
+    [ -n "$summary_out" ] && printf '%s\n' "$mkdir_err" > "$summary_out"
+    printf 'ERROR: %s\n' "$mkdir_err" >&2
+    return 1
+  fi
   scan_pid_file="${report_dir}/.scanning.pid"
   sh -c 'echo $PPID; true' > "$scan_pid_file" 2>/dev/null || true
   _TEMP_PATHS+=("$scan_pid_file")
@@ -1325,8 +1509,8 @@ run_scan_job() {
   SCAN_USE_GAUGE="$use_gauge"
   SCAN_WARN_LOG=""
   if [ "$use_gauge" = true ]; then
-    SCAN_WARN_LOG="$(mktemp)"
-    _TEMP_PATHS+=("$SCAN_WARN_LOG")
+    SCAN_WARN_LOG="$(mktemp)" || SCAN_WARN_LOG=""
+    [ -n "$SCAN_WARN_LOG" ] && _TEMP_PATHS+=("$SCAN_WARN_LOG")
   fi
 
   emit_g() {
@@ -1338,7 +1522,8 @@ run_scan_job() {
     fi
   }
 
-  python3 - "$mode" "$path_arg" "$report_dir" <<'PY'
+  local tgt_rc=0
+  python3 - "$mode" "$path_arg" "$report_dir" <<'PY' || tgt_rc=$?
 import json, os, sys
 mode, arg, rdir = sys.argv[1], sys.argv[2], sys.argv[3]
 targets = []
@@ -1363,13 +1548,27 @@ with open(os.path.join(rdir, "targets.json"), "w", encoding="utf-8") as f:
 PY
 
   local targets_json="${report_dir}/targets.json"
-  local count
-  count="$(python3 - "$targets_json" <<'PY'
+  local count="" cnt_rc=0
+  if [ "$tgt_rc" -eq 0 ] && [ -f "$targets_json" ]; then
+    count="$(python3 - "$targets_json" <<'PY' || cnt_rc=$?
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     print(len(json.load(f)))
 PY
 )"
+  else
+    cnt_rc="${tgt_rc:-1}"
+  fi
+  if [ "$cnt_rc" -ne 0 ] || ! [[ "$count" =~ ^[0-9]+$ ]]; then
+    local tgt_err="建立掃描目標清單失敗（targets.json 無法解析）。"
+    [ -n "$summary_out" ] && printf '%s\n' "$tgt_err" > "$summary_out"
+    printf 'ERROR: %s\n' "$tgt_err" >&2
+    [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
+    SCAN_WARN_LOG=""
+    SCAN_USE_GAUGE=false
+    rm -rf "$report_dir"
+    return 1
+  fi
   if [ "$count" -eq 0 ]; then
     local empty_msg="找不到可掃描的目標（mode=${mode}, path=${path_arg}，targets.json 為空）。"
     [ -n "$summary_out" ] && printf '%s\n' "$empty_msg" > "$summary_out"
@@ -1397,25 +1596,30 @@ PY
 
   local idx=0
   while [ "$idx" -lt "$count" ]; do
-    local tname tkind tsrc pct
-    tname="$(python3 - "$targets_json" "$idx" <<'PY'
+    local tname="" tkind="" tsrc="" pct meta_rc=0 t_meta=""
+    t_meta="$(python3 - "$targets_json" "$idx" <<'PY' || meta_rc=$?
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
-    print(json.load(f)[int(sys.argv[2])]["name"])
+    item = json.load(f)[int(sys.argv[2])]
+print(item["name"])
+print(item["kind"])
+print(item["src"])
 PY
 )"
-    tkind="$(python3 - "$targets_json" "$idx" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    print(json.load(f)[int(sys.argv[2])]["kind"])
-PY
-)"
-    tsrc="$(python3 - "$targets_json" "$idx" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    print(json.load(f)[int(sys.argv[2])]["src"])
-PY
-)"
+    if [ "$meta_rc" -ne 0 ] || [ -z "$t_meta" ]; then
+      if is_offline; then offline_guard_stop; fi
+      local meta_err="無法讀取第 $((idx + 1)) 個掃描目標資訊。"
+      [ -n "$summary_out" ] && printf '%s\n' "$meta_err" > "$summary_out"
+      printf 'ERROR: %s\n' "$meta_err" >&2
+      rm -f "$scan_pid_file" 2>/dev/null || true
+      [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
+      SCAN_WARN_LOG=""
+      SCAN_USE_GAUGE=false
+      return 1
+    fi
+    tname="$(printf '%s\n' "$t_meta" | sed -n '1p')"
+    tkind="$(printf '%s\n' "$t_meta" | sed -n '2p')"
+    tsrc="$(printf '%s\n' "$t_meta" | sed -n '3p')"
     pct=$(( (idx * 85) / count + 5 ))
     emit_g "$pct" "正在掃描（$((idx + 1))/${count}）：${tname}"
     if [ "$tkind" = "container-tar" ]; then
@@ -1429,10 +1633,10 @@ PY
   done
 
   emit_g 92 "正在產生 5 頁籤 HTML 報告與逐台差異比較..."
-  write_tool_versions_json "${report_dir}/tool_versions.json"
+  write_tool_versions_json "${report_dir}/tool_versions.json" || _log_scan_warn "[WARN] 無法寫入 tool_versions.json"
   if is_offline; then offline_guard_stop; fi
-  local rep_out warn_txt=""
-  rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT" --ubuntu-db "${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}")"
+  local rep_out="" rep_rc=0 warn_txt=""
+  rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT" --ubuntu-db "${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}" 2>&1)" || rep_rc=$?
   rm -f "$scan_pid_file" 2>/dev/null || true
   if [ -n "$SCAN_WARN_LOG" ] && [ -s "$SCAN_WARN_LOG" ]; then
     warn_txt="$(cat "$SCAN_WARN_LOG")"
@@ -1440,6 +1644,22 @@ PY
   [ -n "$SCAN_WARN_LOG" ] && rm -f "$SCAN_WARN_LOG"
   SCAN_WARN_LOG=""
   SCAN_USE_GAUGE=false
+
+  if [ "$rep_rc" -ne 0 ] || [ ! -f "${report_dir}/report.html" ]; then
+    local rep_err="報告產生失敗（exit ${rep_rc:-1}）"
+    if [ -n "$summary_out" ]; then
+      {
+        [ -n "$warn_txt" ] && printf "%s\n" "$warn_txt"
+        [ -n "$rep_out" ] && printf "%s\n" "$rep_out"
+        printf "ERROR: %s\n" "$rep_err"
+      } > "$summary_out"
+    else
+      [ -n "$rep_out" ] && printf "%s\n" "$rep_out" >&2
+    fi
+    printf 'ERROR: %s\n' "$rep_err" >&2
+    emit_g 100 "掃描失敗：${rep_err}"
+    return "${rep_rc:-1}"
+  fi
 
   if [ -n "$summary_out" ]; then
     {
@@ -1917,9 +2137,13 @@ menu_inventory() {
     case "$isel" in
       0|"") return 0 ;;
       1)
-        local list_out=""
-        list_out="$(python3 "${PACK_DIR}/collector.py" list 2>&1 || true)"
-        tui_msg "被掃描機器清單" "$list_out"
+        local list_out="" list_rc=0
+        list_out="$(python3 "${PACK_DIR}/collector.py" list 2>&1)" || list_rc=$?
+        if [ "$list_rc" -eq 0 ]; then
+          tui_msg "被掃描機器清單" "$list_out"
+        else
+          tui_msg "讀取主機清單失敗" "$list_out"
+        fi
         ;;
       2)
         local halias hhost hcfg hport huser hkey hjump hos howner happ hnotes add_out="" add_rc=0
@@ -1974,7 +2198,7 @@ menu_inventory() {
         fi
         ;;
       5)
-        local test_args=() test_out=""
+        local test_args=() test_out="" test_rc=0
         if [ -n "$TUI" ]; then
           select_hosts_checklist "測試 SSH 連線" || continue
           test_args+=(--hosts "$SELECTED_HOSTS_CSV")
@@ -1983,8 +2207,12 @@ menu_inventory() {
           read -r -p "指定主機別名（逗號分隔；留空代表全部啟用主機）：" thosts || continue
           [ -n "$thosts" ] && test_args+=(--hosts "$thosts")
         fi
-        test_out="$(python3 "${PACK_DIR}/collector.py" test "${test_args[@]}" 2>&1 || true)"
-        tui_msg "SSH 連線測試結果" "$test_out"
+        test_out="$(python3 "${PACK_DIR}/collector.py" test "${test_args[@]}" 2>&1)" || test_rc=$?
+        if [ "$test_rc" -eq 0 ]; then
+          tui_msg "SSH 連線測試結果" "$test_out"
+        else
+          tui_msg "SSH 連線測試失敗（或部分主機無法連線）" "$test_out"
+        fi
         ;;
       6)
         local col_args=(--json) col_json="" col_rc=0
@@ -1997,8 +2225,8 @@ menu_inventory() {
           [ -n "$chosts" ] && col_args+=(--hosts "$chosts")
         fi
         col_json="$(python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}" 2>&1)" || col_rc=$?
-        local parsed_info="" out_dir="" ok_cnt=0
-        parsed_info="$(python3 - "$col_json" <<'PY'
+        local parsed_info="" out_dir="" ok_cnt=0 parse_rc=0
+        parsed_info="$(python3 - "$col_json" <<'PY' || parse_rc=$?
 import json, sys
 raw = sys.argv[1]
 try:
@@ -2018,6 +2246,7 @@ for r in d.get("results") or []:
         print(f"[失敗] {r.get('alias')}: {r.get('error')}")
 PY
 )"
+        [ "$parse_rc" -eq 0 ] || parsed_info=$'ERR\t0\t\n'"${col_json}"
         local hdr_line body_txt
         hdr_line="$(printf '%s\n' "$parsed_info" | head -n 1)"
         body_txt="$(printf '%s\n' "$parsed_info" | tail -n +2)"
@@ -2029,7 +2258,7 @@ PY
             local scan_eng="trivy,grype,osv"
             if [ -n "$TUI" ]; then
               local sumf scan_ok=true
-              sumf="$(mktemp)"
+              sumf="$(mktemp)" || return 1
               _TEMP_PATHS+=("$sumf")
               if ! ( _TEMP_PATHS=(); restore_default_traps; run_scan_job "collected" "$out_dir" "$scan_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
                 scan_ok=false
@@ -2043,7 +2272,11 @@ PY
                 menu_preview
               fi
             else
-              run_scan_job "collected" "$out_dir" "$scan_eng" false "" || true
+              local inv_scan_rc=0
+              run_scan_job "collected" "$out_dir" "$scan_eng" false "" || inv_scan_rc=$?
+              if [ "$inv_scan_rc" -ne 0 ]; then
+                echo "[失敗] 採集後掃描未完成（exit ${inv_scan_rc}）。" >&2
+              fi
             fi
           else
             [ -n "$TUI" ] && tui_msg "採集結果" "$body_txt" || printf "%s\n" "$body_txt"
@@ -2110,10 +2343,12 @@ menu_scan() {
       "osv"   "$osv_desc"   "$osv_st" \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$engines" ] || return 0
-    if ! engines="$(normalize_engines_csv "$engines")"; then
+    local norm_tui_eng=""
+    if ! norm_tui_eng="$(normalize_engines_csv "$engines")"; then
       tui_msg "無效的掃描引擎" "僅支援 trivy、grype、osv。"
       return 2
     fi
+    engines="$norm_tui_eng"
     if [ -z "$(filter_installed_engines "$engines")" ]; then
       tui_msg "未選取可用工具" "您勾選的工具均尚未安裝，請先選擇「1) 安裝／更新掃描工具」完成安裝。"
       return 0
@@ -2177,7 +2412,11 @@ menu_scan() {
       net="${net:-1}"
       [ "$net" = "1" ] || [ "$net" = "2" ] || { echo "請輸入 1 或 2。"; return 0; }
     fi
-    ( [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" false "" ) || true
+    local scan_rc=0
+    ( [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" false "" ) || scan_rc=$?
+    if [ "$scan_rc" -ne 0 ]; then
+      echo "[失敗] 掃描未完成（exit ${scan_rc}）。" >&2
+    fi
   fi
 }
 
@@ -2695,16 +2934,18 @@ except ValueError as exc:
     sys.exit(2)
 PY
         fi
-        if [ "${#upd_tokens[@]}" -gt 0 ]; then
-          run_update_selected "${upd_tokens[*]}"
-        fi
         if [ "$want_osv_db" = true ]; then
-          if [ "${#osv_db_args[@]}" -gt 0 ]; then
-            python3 "${PACK_DIR}/osv_db.py" download "${osv_db_args[@]}"
-          else
-            python3 "${PACK_DIR}/osv_db.py" download
-          fi
+          upd_tokens+=("osv-db")
         fi
+        if [ "${#osv_db_args[@]}" -gt 0 ]; then
+          _RUN_UPDATE_OSV_ECOS=("${osv_db_args[@]}")
+        else
+          _RUN_UPDATE_OSV_ECOS=()
+        fi
+        upd_rc=0
+        run_update_selected "${upd_tokens[*]}" || upd_rc=$?
+        _RUN_UPDATE_OSV_ECOS=()
+        exit "$upd_rc"
         ;;
       hosts)
         if [ "$#" -lt 3 ]; then
@@ -2766,10 +3007,12 @@ PY
               ;;
           esac
         done
-        if ! c_engines="$(normalize_engines_csv "$c_engines")"; then
+        norm_c_engines=""
+        if ! norm_c_engines="$(normalize_engines_csv "$c_engines")"; then
           echo "ERROR: 無效的掃描引擎 '${c_engines}'（僅支援 trivy、grype、osv，以逗號分隔）。" >&2
           exit 2
         fi
+        c_engines="$norm_c_engines"
         if [ "$allow_partial" = true ] || [ "$do_scan" = true ]; then
           col_tmp="$(mktemp)"
           _TEMP_PATHS+=("$col_tmp")

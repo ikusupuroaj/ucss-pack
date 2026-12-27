@@ -782,6 +782,7 @@
             <tr><td>登入碼錯誤</td><td>服務重新啟動過，舊的登入碼已失效；請看最新的啟動畫面。</td></tr>
             <tr><td>嘗試次數過多</td><td>連續輸錯 5 次會鎖定約 1 分鐘，稍等再試。</td></tr>
             <tr><td>網頁顯示 403</td><td>使用了未允許的網址。請改用 IP 或 <code>127.0.0.1</code> 開啟；要用自訂網域，請 IT 啟動時加上 <code>--allowed-host</code>。</td></tr>
+            <tr><td>需要固定登入碼</td><td>啟動前可用環境變數 <code>UCSS_WEB_TOKEN</code> 指定（如 <code>UCSS_WEB_TOKEN="自訂16碼以上" ./scanpack.sh web --bind 0.0.0.0</code>）。若對外開放（非本機位址）卻使用短於 16 碼的自訂登入碼，啟動畫面會顯示安全警告，建議至少 16 碼或留空自動生成。</td></tr>
             </tbody></table>
           <p class="muted-note">網頁本身沒有加密，建議用啟動畫面上的 <code>ssh -L</code> 指令建立 SSH 通道再開啟。</p>
         </div>
@@ -1003,7 +1004,15 @@
               <tr><td>資料庫超過 7 天沒更新時提醒</td><td>報告上方顯示資料庫日期</td></tr>
             </tbody>
           </table>
+          <p class="muted-note">若只需部分生態系的 OSV 離線資料庫，可在指令指定類別省時間與空間，例如：<code>./scanpack.sh auto update osv-db Ubuntu,PyPI</code>（支援 <code>Ubuntu</code>、<code>Debian</code>、<code>Rocky Linux</code>、<code>Red Hat</code>、<code>AlmaLinux</code>、<code>Alpine</code>、<code>PyPI</code>、<code>npm</code>、<code>Go</code>、<code>Maven</code> 等）。</p>
           <p class="muted-note">「採集後自動掃描」會連網。要離線時請取消勾選，再到「啟動掃描」勾選「離線模式」。它不是防火牆；規定嚴格的環境，請同時由網路設備阻斷對外連線。</p><!--/OFFLINE-->
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>命令列自動化：採集後直接掃描與離線選項</summary>
+        <div class="ref-body">
+          <p class="muted-note">可用 <code>auto collect</code> 一次完成 SSH 採集並接續掃描，支援 <code>--scan</code>、<code>--engines</code>（預設 <code>trivy,grype,osv</code>）與 <code>--offline</code>：</p>
+          <p class="muted-note"><code>./scanpack.sh auto collect --allow-partial --scan --engines trivy,grype,osv --offline</code></p>
         </div>
       </details>
     </section>
@@ -1159,7 +1168,7 @@
         </div>
         <div class="mini-card mini-card--accent">
           <strong>安全清理</strong>
-          <p>可清暫存檔、舊報告或資料庫。不會刪除主機清單、例外紀錄與採集資料。清空資料庫後，要重新更新才能掃描。</p>
+          <p>可清暫存檔、舊報告、資料庫，或只清<strong>中斷掃描殘留</strong>（<code>./scanpack.sh auto clean incomplete</code>，僅清未完成的 <code>reports/*/raw</code>，會避開完整報告與進行中任務）。不會刪除主機清單、例外紀錄與採集資料。清空資料庫後，要重新更新才能掃描。</p>
         </div>
       </div>
       <figure class="shot-figure">
