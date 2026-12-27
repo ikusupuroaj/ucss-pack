@@ -1385,7 +1385,8 @@
               <div class="btn-row">
                 <button class="p-button p-button--positive p-button--sm" type="button" onclick="confirmCleanReportsKeep()">保留最近 N 份（刪更早舊報告）</button>
               </div>
-              <div style="border-top:1px solid var(--canonical-border-light);margin-top:0.85rem;padding-top:0.75rem;">
+              <div style="border-top:1px solid var(--canonical-border-light);margin-top:0.85rem;padding-top:0.75rem;display:flex;flex-wrap:wrap;gap:0.5rem;">
+                <button class="p-button p-button--sm" type="button" onclick="confirmClean('incomplete', '中斷掃描殘留 (reports/*/raw)')">清理中斷掃描殘留</button>
                 <button class="p-button p-button--danger p-button--sm" type="button" onclick="confirmClean('reports', '全部歷史報告 (reports/)')">清空全部 reports/</button>
               </div>
             </div>
@@ -2569,8 +2570,13 @@
     function confirmClean(target, label) {
       state.cleanTargetPending = target;
       state.cleanKeepPending = null;
-      document.getElementById('cleanModalMsg').innerHTML = `確定要清空 <strong>${esc(label)}</strong> 內的全部檔案嗎？`;
-      document.getElementById('cleanConfirmBtn').textContent = '確認清空';
+      if (target === 'incomplete') {
+        document.getElementById('cleanModalMsg').innerHTML = `確定要清理 <strong>${esc(label)}</strong> 嗎？（僅刪除無完整 summary.json／report.html 的殘留目錄，會自動避開完整報告與進行中任務）`;
+        document.getElementById('cleanConfirmBtn').textContent = '清理殘留目錄';
+      } else {
+        document.getElementById('cleanModalMsg').innerHTML = `確定要清空 <strong>${esc(label)}</strong> 內的全部檔案嗎？`;
+        document.getElementById('cleanConfirmBtn').textContent = '確認清空';
+      }
       document.getElementById('cleanModalBackdrop').classList.add('open');
     }
 
@@ -2604,6 +2610,10 @@
         const res = await api('/api/clean', { method: 'POST', body: JSON.stringify(body) });
         if (target === 'reports_keep') {
           showToast(`已清理舊報告：刪除 ${res.deleted_count ?? 0} 份，保留 ${res.kept_count ?? 0} 份`, 'ok');
+          await Promise.all([loadReports(), loadStatus()]);
+        } else if (target === 'incomplete') {
+          const skipped = Array.isArray(res.skipped_active) && res.skipped_active.length ? `，略過 ${res.skipped_active.length} 個進行中目錄` : '';
+          showToast(`已清理中斷掃描殘留：刪除 ${res.deleted_count ?? 0} 個目錄${skipped}`, 'ok');
           await Promise.all([loadReports(), loadStatus()]);
         } else if (res.job && res.job.id) {
           attachJob(res.job.id, true);

@@ -16,6 +16,7 @@ import html
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -3372,6 +3373,61 @@ def update_reports_index(reports_root: str):
     entries.sort(key=lambda e: (e["generated_at"], e["dir"]), reverse=True)
     idx_path = os.path.join(reports_root, "index.json")
     _atomic_write(idx_path, lambda f: json.dump(entries, f, ensure_ascii=False, indent=2))
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def clean_incomplete_reports(reports_root: str) -> dict:
+    """Safely remove interrupted scan directories (has raw/ without complete summary.json + report.html), skipping active scans."""
+    if not reports_root or not os.path.isdir(reports_root):
+        return {"deleted_count": 0, "deleted": [], "skipped_active": []}
+    reports_base = os.path.realpath(reports_root)
+    deleted = []
+    skipped_active = []
+    for entry in sorted(os.listdir(reports_base)):
+        if entry.startswith("."):
+            continue
+        dpath = os.path.join(reports_base, entry)
+        if os.path.islink(dpath) or not os.path.isdir(dpath):
+            continue
+        has_raw = os.path.isdir(os.path.join(dpath, "raw"))
+        has_summary = os.path.isfile(os.path.join(dpath, "summary.json"))
+        has_report = os.path.isfile(os.path.join(dpath, "report.html"))
+        has_diff = os.path.isfile(os.path.join(dpath, "diff.html"))
+        if not has_raw or (has_summary and has_report) or has_diff:
+            continue
+        pid_file = os.path.join(dpath, ".scanning.pid")
+        if os.path.isfile(pid_file):
+            try:
+                with open(pid_file, encoding="utf-8", errors="replace") as pf:
+                    raw_pid = pf.read().strip()
+                if raw_pid.isdigit() and _is_pid_alive(int(raw_pid)):
+                    skipped_active.append(entry)
+                    continue
+            except OSError:
+                skipped_active.append(entry)
+                continue
+        resolved_d = os.path.realpath(dpath)
+        if os.path.dirname(resolved_d) == reports_base:
+            shutil.rmtree(resolved_d)
+            deleted.append(entry)
+    if deleted:
+        update_reports_index(reports_base)
+    return {
+        "deleted_count": len(deleted),
+        "deleted": deleted,
+        "skipped_active": skipped_active,
+    }
 
 
 def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", today_str: str = "", ubuntu_db: str = ""):

@@ -13,12 +13,18 @@ cleanup_temps() {
     [ -n "$p" ] && rm -rf "$p" 2>/dev/null || true
   done
 }
-trap cleanup_temps EXIT INT TERM
 OSV_SLIM_DIR=""
 osv_slim_cleanup() {
   [ -z "$OSV_SLIM_DIR" ] || rm -rf "$OSV_SLIM_DIR" 2>/dev/null || true
   OSV_SLIM_DIR=""
 }
+restore_default_traps() {
+  trap 'osv_slim_cleanup; cleanup_temps' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+restore_default_traps
 PACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${SCANPACK_BIN_DIR:-${PACK_DIR}/bin}"
 CACHE_DIR="${SCANPACK_CACHE_DIR:-${PACK_DIR}/cache}"
@@ -100,7 +106,7 @@ offline_guard_start() {
   python3 "${PACK_DIR}/offline_guard.py" "${raw_dir}/offline_guard.json" "$port_file" \
     </dev/null >/dev/null 2>"${raw_dir}/offline_guard.err.log" &
   GUARD_PID=$!
-  trap 'offline_guard_stop; osv_slim_cleanup; [ "$BASH_SUBSHELL" -ne 0 ] || cleanup_temps' EXIT
+  trap 'offline_guard_stop; osv_slim_cleanup; cleanup_temps' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
@@ -129,11 +135,7 @@ offline_guard_stop() {
     wait "$GUARD_PID" 2>/dev/null || true
     GUARD_PID=""
   fi
-  if [ "$BASH_SUBSHELL" -eq 0 ]; then
-    trap cleanup_temps EXIT INT TERM
-  else
-    trap - EXIT INT TERM
-  fi
+  restore_default_traps
 }
 
 TUI=""
@@ -535,14 +537,26 @@ run_update_selected() {
       cat
     fi
   }
-  if [[ "$selected" == *"trivy"* ]]; then
+  local want_trivy=false want_grype=false want_osv=false want_osv_db=false
+  local _tok _cleaned="${selected//\"/ }"
+  for _tok in ${_cleaned//,/ }; do
+    case "$_tok" in
+      trivy) want_trivy=true ;;
+      grype) want_grype=true ;;
+      osv) want_osv=true ;;
+      osv-db) want_osv_db=true ;;
+    esac
+  done
+  if [ "$want_trivy" = true ]; then
     emit 10 "正在檢查／安裝 Trivy..."
     install_or_update_binary trivy aquasecurity/trivy 2>&1 | log_out
     emit 28 "正在更新 Trivy 漏洞資料庫（約 1.9G）..."
     "${BIN_DIR}/trivy" image --download-db-only -q 2>&1 | log_out
+    emit 36 "正在更新 Trivy Java 漏洞資料庫..."
+    "${BIN_DIR}/trivy" image --download-java-db-only --cache-dir "${CACHE_DIR}/trivy" -q 2>&1 | log_out
     echo "[完成] Trivy 資料庫已更新" | log_out
   fi
-  if [[ "$selected" == *"grype"* ]]; then
+  if [ "$want_grype" = true ]; then
     emit 45 "正在檢查／安裝 Syft..."
     install_or_update_binary syft anchore/syft 2>&1 | log_out
     emit 58 "正在檢查／安裝 Grype..."
@@ -551,12 +565,16 @@ run_update_selected() {
     "${BIN_DIR}/grype" db update 2>&1 | awk '!/Vulnerability database updated to latest version!/' | log_out
     echo "[完成] Grype 資料庫已更新" | log_out
   fi
-  if [[ "$selected" == *"osv"* ]]; then
-    emit 88 "正在檢查／安裝 OSV-Scanner..."
+  if [ "$want_osv" = true ]; then
+    emit 84 "正在檢查／安裝 OSV-Scanner..."
     install_or_update_binary osv-scanner google/osv-scanner 2>&1 | log_out
     printf '[提醒] OSV-Scanner：線上掃描時查詢 api.osv.dev；離線掃描需先下載離線資料庫\n       （./scanpack.sh auto update osv-db，約 1.4 GB）。\n' | log_out
   fi
-  if [[ "$selected" == *"trivy"* ]] || [[ "$selected" == *"grype"* ]] || [[ "$selected" == *"osv"* ]]; then
+  if [ "$want_osv_db" = true ]; then
+    emit 90 "正在更新 OSV 離線資料庫（約 1.4G）..."
+    python3 "${PACK_DIR}/osv_db.py" download 2>&1 | log_out
+  fi
+  if [ "$want_trivy" = true ] || [ "$want_grype" = true ] || [ "$want_osv" = true ]; then
     emit 95 "正在更新 Canonical Ubuntu 官方漏洞狀態索引..."
     local ubuntu_db_path="${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}"
     if python3 "${PACK_DIR}/ubuntu_status.py" update --db "$ubuntu_db_path" 2>&1 | log_out; then
@@ -667,24 +685,30 @@ menu_update_tools() {
   ov="$(get_tool_version osv-scanner)"
   if [ -n "$TUI" ]; then
     selected="$("$TUI" --title "安裝／更新掃描工具（空白鍵勾選）" --checklist \
-      "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 17 84 4 \
-      "trivy" "Trivy（${tv}）：OS／容器／lockfile 快掃（DB 約 1.9G）" ON \
-      "grype" "Syft ${sv}+Grype ${gv}：SBOM、EPSS/Risk（DB 約 4.1G）" ON \
-      "osv"   "OSV-Scanner（${ov}）：Python/Node 相依（約 253M）" ON \
+      "請勾選要安裝或更新的工具組（已是最新版會跳過不下載）：" 18 86 4 \
+      "trivy"  "Trivy（${tv}）：OS／容器／lockfile 快掃（DB 約 1.9G）" ON \
+      "grype"  "Syft ${sv}+Grype ${gv}：SBOM、EPSS/Risk（DB 約 4.1G）" ON \
+      "osv"    "OSV-Scanner（${ov}）：Python/Node 相依（約 253M）" ON \
+      "osv-db" "OSV 離線資料庫（約 1.4G，離線掃描用）" OFF \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$selected" ] || return 0
     local logf
     logf="$(mktemp)"
     _TEMP_PATHS+=("$logf")
-    ( run_update_selected "$selected" "$logf" ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0
+    (
+      _TEMP_PATHS=()
+      restore_default_traps
+      run_update_selected "$selected" "$logf"
+    ) | "$TUI" --title "正在安裝／更新（請稍候）" --gauge "準備中..." 9 74 0
     tui_msg "安裝／更新結果" "$(tail -n 25 "$logf")" 20 78
     rm -f "$logf"
   else
     echo "=== 工具適用場景 ==="
-    echo "  trivy : Trivy（${tv}）— OS／容器／lockfile 快掃主力（DB 約 1.9G）"
-    echo "  grype : Syft ${sv}+Grype ${gv} — 標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
-    echo "  osv   : OSV-Scanner（${ov}）— Python/Node 相依強項（約 253M）"
-    read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected || return 0
+    echo "  trivy  : Trivy（${tv}）— OS／容器／lockfile 快掃主力（DB 約 1.9G）"
+    echo "  grype  : Syft ${sv}+Grype ${gv} — 標準 SBOM、EPSS/Risk 與 OpenVEX（DB 約 4.1G）"
+    echo "  osv    : OSV-Scanner（${ov}）— Python/Node 相依強項（約 253M）"
+    echo "  osv-db : OSV 離線資料庫（約 1.4G，供離線模式掃描使用）"
+    read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv osv-db）: " selected || return 0
     [ -n "$selected" ] || return 0
     local tok upd_check_ok=true
     for tok in ${selected//,/ }; do
@@ -1178,7 +1202,7 @@ scan_archive_target() {
   local name="$1" tar_path="$2" raw_dir="$3" engines="$4"
   set_trivy_flags
   local img_id=""
-  img_id="$(tar -xOf "$tar_path" manifest.json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(d[0].get('Config','').removesuffix('.json')[:16])" 2>/dev/null || true)"
+  img_id="$(tar -xOf "$tar_path" manifest.json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); cfg=str(d[0].get('Config','') or ''); print((cfg[:-5] if cfg.endswith('.json') else cfg)[:16])" 2>/dev/null || true)"
   python3 - "$name" "$img_id" "${raw_dir}/${name}-runtime.json" <<'PY'
 import hashlib, json, sys
 name, img_id, out = sys.argv[1:4]
@@ -1284,11 +1308,19 @@ run_scan_job() {
     return 1
   fi
 
-  local ts report_dir raw_dir
+  if [ "$BASH_SUBSHELL" -ne 0 ]; then
+    _TEMP_PATHS=()
+    restore_default_traps
+  fi
+
+  local ts report_dir raw_dir scan_pid_file
   ts="$(date +%Y%m%d-%H%M%S)"
   report_dir="${REPORT_ROOT}/${ts}"
   raw_dir="${report_dir}/raw"
   mkdir -p "$raw_dir"
+  scan_pid_file="${report_dir}/.scanning.pid"
+  sh -c 'echo $PPID; true' > "$scan_pid_file" 2>/dev/null || true
+  _TEMP_PATHS+=("$scan_pid_file")
 
   SCAN_USE_GAUGE="$use_gauge"
   SCAN_WARN_LOG=""
@@ -1324,7 +1356,8 @@ elif mode in ("tar", "image"):
             if entry.endswith(".tar"):
                 targets.append({"name": entry[:-4], "kind": "container-tar", "src": os.path.join(arg, entry)})
     elif os.path.isfile(arg):
-        targets.append({"name": os.path.basename(arg).removesuffix(".tar"), "kind": "container-tar", "src": arg})
+        bname = os.path.basename(arg)
+        targets.append({"name": bname[:-4] if bname.endswith(".tar") else bname, "kind": "container-tar", "src": arg})
 with open(os.path.join(rdir, "targets.json"), "w", encoding="utf-8") as f:
     json.dump(targets, f, ensure_ascii=False, indent=2)
 PY
@@ -1400,6 +1433,7 @@ PY
   if is_offline; then offline_guard_stop; fi
   local rep_out warn_txt=""
   rep_out="$(python3 "${PACK_DIR}/report_gen.py" report "$report_dir" "$EXC_FILE" "$REPORT_ROOT" --ubuntu-db "${UCSS_UBUNTU_DB:-${CACHE_DIR}/ubuntu/status.sqlite}")"
+  rm -f "$scan_pid_file" 2>/dev/null || true
   if [ -n "$SCAN_WARN_LOG" ] && [ -s "$SCAN_WARN_LOG" ]; then
     warn_txt="$(cat "$SCAN_WARN_LOG")"
   fi
@@ -1517,13 +1551,16 @@ menu_preview() {
         return 0
       fi
     fi
-    trap cleanup_preview EXIT INT TERM
+    trap cleanup_preview EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     local rendered ok_flag="--ok-button"
     [ "$TUI" = "dialog" ] && ok_flag="--ok-label"
     printf -v rendered '%b' "$msg"
     "$TUI" --title "網頁預覽／管理介面運行中" "$ok_flag" "停止服務並返回" --msgbox -- "$rendered" 24 80 || true
     cleanup_preview
-    trap cleanup_temps EXIT INT TERM
+    restore_default_traps
   else
     if [ "$has_console" = true ]; then
       if [ "$bind_addr" != "127.0.0.1" ] && [ "$bind_addr" != "::1" ] && [ "$bind_addr" != "localhost" ]; then
@@ -1994,7 +2031,7 @@ PY
               local sumf scan_ok=true
               sumf="$(mktemp)"
               _TEMP_PATHS+=("$sumf")
-              if ! ( run_scan_job "collected" "$out_dir" "$scan_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
+              if ! ( _TEMP_PATHS=(); restore_default_traps; run_scan_job "collected" "$out_dir" "$scan_eng" true "$sumf" ) | "$TUI" --title "正在掃描採集結果（請稍候）" --gauge "準備掃描..." 9 74 0; then
                 scan_ok=false
               fi
               local result_txt
@@ -2094,7 +2131,7 @@ menu_scan() {
     local sumf scan_ok=true
     sumf="$(mktemp)"
     _TEMP_PATHS+=("$sumf")
-    if ! ( [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
+    if ! ( _TEMP_PATHS=(); restore_default_traps; [ "$net" = "2" ] && export UCSS_OFFLINE=1; run_scan_job "$mode" "$path_arg" "$engines" true "$sumf" ) | "$TUI" --title "正在掃描（請稍候）" --gauge "準備掃描..." 9 74 0; then
       scan_ok=false
     fi
     local result_txt
@@ -2236,17 +2273,45 @@ PY
   esac
 }
 
+clean_incomplete_reports() {
+  python3 - "$REPORT_ROOT" "$PACK_DIR" <<'PY'
+import sys
+report_root, pack_dir = sys.argv[1], sys.argv[2]
+if pack_dir not in sys.path:
+    sys.path.insert(0, pack_dir)
+import report_gen
+res = report_gen.clean_incomplete_reports(report_root)
+deleted = res.get("deleted") or []
+skipped = res.get("skipped_active") or []
+msg = f"CLEAN_OK: incomplete ({report_root}, deleted={len(deleted)})"
+if deleted:
+    msg += "\n已刪除：" + ", ".join(deleted)
+if skipped:
+    msg += "\n已略過進行中：" + ", ".join(skipped)
+print(msg)
+PY
+}
+
 menu_clean() {
   local csel=""
   if [ -n "$TUI" ]; then
-    csel="$("$TUI" --title "清除暫存與報告" --menu "只會清理下列項目（collected 與 images 不受影響）：" 15 74 3 \
+    csel="$("$TUI" --title "清除暫存與報告" --menu "只會清理下列項目（collected 與 images 不受影響）：" 16 78 4 \
       "1" "暫存工作區 (${WORK_DIR})" \
-      "2" "歷史報告 (${REPORT_ROOT})" \
+      "2" "全部歷史報告 (${REPORT_ROOT})" \
       "3" "離線資料庫快取 (${CACHE_DIR})" \
+      "4" "中斷掃描殘留（reports/*/raw，避開完整報告與進行中任務）" \
       3>&1 1>&2 2>&3 || true)"
   else
-    echo "1) 暫存 ${WORK_DIR}  2) 報告 ${REPORT_ROOT}  3) 快取 ${CACHE_DIR}"
-    read -r -p "選擇 [1-3]: " csel || return 0
+    echo "1) 暫存 ${WORK_DIR}  2) 全部報告 ${REPORT_ROOT}  3) 快取 ${CACHE_DIR}  4) 中斷掃描殘留"
+    read -r -p "選擇 [1-4]: " csel || return 0
+  fi
+  if [ "$csel" = "4" ]; then
+    if tui_yesno --defaultno "確認清理中斷掃描殘留" "即將清理 ${REPORT_ROOT} 內無完整報告的殘留 raw/ 目錄。\n（完整報告與進行中的掃描任務不會受影響）\n\n確定繼續嗎？"; then
+      local clean_msg=""
+      clean_msg="$(clean_incomplete_reports)"
+      tui_msg "已清除" "$clean_msg"
+    fi
+    return 0
   fi
   local target=""
   case "$csel" in
@@ -2419,8 +2484,12 @@ auto_clean_target() {
     work) target="$WORK_DIR" ;;
     reports) target="$REPORT_ROOT" ;;
     cache) target="$CACHE_DIR" ;;
+    incomplete)
+      clean_incomplete_reports
+      return 0
+      ;;
     *)
-      echo "ERROR: 無效的清理目標 '${what}'（僅允許 work、reports 或 cache）。" >&2
+      echo "ERROR: 無效的清理目標 '${what}'（僅允許 work、reports、cache 或 incomplete）。" >&2
       return 1
       ;;
   esac
@@ -2466,9 +2535,10 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
   ./scanpack.sh auto self-update [--check]
       檢查或執行 git pull --ff-only 自我更新。
 
-  ./scanpack.sh auto update [trivy,grype,osv,osv-db]
+  ./scanpack.sh auto update [trivy,grype,osv,osv-db] [osv-db 類別...]
       安裝或更新指定掃描工具與離線資料庫（預設：trivy,grype,osv）。
-      osv-db 為 OSV 離線資料庫（約 1.4 GB），要明確指定才下載。
+      osv-db 為 OSV 離線資料庫（全部約 1.4 GB），要明確指定才下載；後方可接生態系類別
+      （如 Ubuntu,PyPI 或 Ubuntu PyPI）僅下載選定類別。
       離線模式（UCSS_OFFLINE=1）下 update 與 self-update 會拒絕執行。
 
   ./scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]
@@ -2490,8 +2560,8 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
   ./scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]
       產生兩次掃描差異報告（diff.html、diff.csv）；若傳入報告目錄會自動補上 /summary.json。
 
-  ./scanpack.sh auto clean <work|reports|cache>
-      安全清理指定目錄（絕不動到 collected/ 與 images/）。
+  ./scanpack.sh auto clean <work|reports|cache|incomplete>
+      安全清理指定目錄（incomplete 僅清理中斷掃描殘留的 reports/*/raw；絕不動到 collected/ 與 images/）。
 EOF
 }
 
@@ -2572,25 +2642,34 @@ case "${1:-}" in
         ;;
       update)
         upd_tokens=()
+        osv_db_args=()
         want_osv_db=false
+        in_osv_ecos=false
         if [ "$#" -lt 3 ]; then
           upd_tokens=(trivy grype osv)
         else
           for arg in "${@:3}"; do
             if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
-              echo "用法：./scanpack.sh auto update [trivy,grype,osv,osv-db]"
+              echo "用法：./scanpack.sh auto update [trivy,grype,osv,osv-db] [osv-db 類別...]"
               exit 0
             fi
             if [[ "$arg" == -* ]]; then
               echo "ERROR: auto update 不支援的參數 '${arg}'。" >&2
               exit 2
             fi
+            if [ "$in_osv_ecos" = true ]; then
+              osv_db_args+=("$arg")
+              continue
+            fi
             IFS=',' read -r -a parts <<< "$arg"
             for tok in "${parts[@]}"; do
               [ -n "$tok" ] || continue
               case "$tok" in
                 trivy|grype|osv) upd_tokens+=("$tok") ;;
-                osv-db) want_osv_db=true ;;
+                osv-db)
+                  want_osv_db=true
+                  in_osv_ecos=true
+                  ;;
                 *)
                   echo "ERROR: 無效的掃描引擎 '${tok}'（僅支援 trivy、grype、osv、osv-db）。" >&2
                   exit 2
@@ -2604,11 +2683,27 @@ case "${1:-}" in
           exit 2
         fi
         refuse_if_offline "安裝／更新工具與資料庫" || exit 1
+        if [ "$want_osv_db" = true ] && [ "${#osv_db_args[@]}" -gt 0 ]; then
+          python3 - "$PACK_DIR" "${osv_db_args[@]}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import osv_db
+try:
+    osv_db.resolve_ecosystems(sys.argv[2:])
+except ValueError as exc:
+    print(f"ERROR: {exc}", file=sys.stderr)
+    sys.exit(2)
+PY
+        fi
         if [ "${#upd_tokens[@]}" -gt 0 ]; then
           run_update_selected "${upd_tokens[*]}"
         fi
         if [ "$want_osv_db" = true ]; then
-          python3 "${PACK_DIR}/osv_db.py" download
+          if [ "${#osv_db_args[@]}" -gt 0 ]; then
+            python3 "${PACK_DIR}/osv_db.py" download "${osv_db_args[@]}"
+          else
+            python3 "${PACK_DIR}/osv_db.py" download
+          fi
         fi
         ;;
       hosts)
@@ -2854,7 +2949,7 @@ PY
         ;;
       clean)
         if [ "${3:-}" = "--help" ] || [ "${3:-}" = "-h" ]; then
-          echo "用法：./scanpack.sh auto clean <work|reports|cache>"
+          echo "用法：./scanpack.sh auto clean <work|reports|cache|incomplete>"
           exit 0
         fi
         auto_clean_target "${3:-}"

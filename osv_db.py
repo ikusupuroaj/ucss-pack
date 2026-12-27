@@ -3,7 +3,7 @@
 
 用法：
   osv_db.py missing <sbom.cdx.json>   印出缺少的資料庫（逗號分隔）；SBOM 無法讀取時結束碼 1
-  osv_db.py download                  下載全部資料庫（約 1.4 GB）
+  osv_db.py download [ecosystems...]  下載全部或指定類別的離線資料庫（全部約 1.4 GB）
   osv_db.py slim <sbom.cdx.json> <outdir>
                                       在 outdir 建出只含這台主機套件的資料庫（省記憶體）
 資料庫位置：$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/<ecosystem>/all.zip
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import struct
 import sys
 import tempfile
 import urllib.request
@@ -102,12 +103,41 @@ def download_one(base: str, root: str, eco: str) -> None:
             os.unlink(tmp)
 
 
-def download_all() -> int:
+def resolve_ecosystems(raw_args: list) -> list:
+    """將命令列類別參數（支援逗號與空白分隔、大小寫寬容）對應至 ECOSYSTEMS；無效時拋 ValueError。"""
+    if not raw_args:
+        return list(ECOSYSTEMS)
+    by_lower = {eco.lower(): eco for eco in ECOSYSTEMS}
+    selected = []
+    seen = set()
+    for arg in raw_args:
+        parts = str(arg).split(",")
+        for part in parts:
+            tok = part.strip()
+            if not tok:
+                raise ValueError(
+                    f"生態系類別不可為空（參數 {arg!r}）。有效類別：{', '.join(ECOSYSTEMS)}"
+                )
+            canonical = by_lower.get(tok.lower())
+            if not canonical:
+                raise ValueError(
+                    f"不支援的 OSV 生態系類別 '{tok}'。有效類別：{', '.join(ECOSYSTEMS)}"
+                )
+            if canonical not in seen:
+                seen.add(canonical)
+                selected.append(canonical)
+    if not selected:
+        raise ValueError(f"請指定至少一個有效類別。有效類別：{', '.join(ECOSYSTEMS)}")
+    return selected
+
+
+def download_all(ecosystems: list = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # 讓暫存檔有機會清掉
+    targets = list(ECOSYSTEMS) if ecosystems is None else list(ecosystems)
     base = os.environ.get("UCSS_OSV_DB_BASE_URL", BASE_URL).rstrip("/")
     failed = []
-    for i, eco in enumerate(ECOSYSTEMS, 1):
-        print(f"[下載] OSV 離線資料庫 {eco}（{i}/{len(ECOSYSTEMS)}）", flush=True)
+    for i, eco in enumerate(targets, 1):
+        print(f"[下載] OSV 離線資料庫 {eco}（{i}/{len(targets)}）", flush=True)
         try:
             download_one(base, cache_dir(), eco)
         except Exception as exc:
@@ -116,7 +146,10 @@ def download_all() -> int:
     if failed:
         print(f"[警告] 有 {len(failed)} 個資料庫下載失敗：{'、'.join(failed)}")
         return 1
-    print("[完成] OSV 離線資料庫已全部更新（MD5 驗證通過）")
+    if len(targets) == len(ECOSYSTEMS):
+        print("[完成] OSV 離線資料庫已全部更新（MD5 驗證通過）")
+    else:
+        print(f"[完成] OSV 離線資料庫已更新：{'、'.join(targets)}（MD5 驗證通過）")
     return 0
 
 
@@ -225,12 +258,22 @@ def slim(sbom_path: str, outdir: str, root: str = "") -> None:
         if eco in need and eco in OS_ECOSYSTEMS:
             slim_zip(src, dest, names)
         else:
+            if eco in need:
+                with zipfile.ZipFile(src) as zf:
+                    bad = zf.testzip()
+                    if bad is not None:
+                        raise zipfile.BadZipFile(f"{eco}: damaged entry {bad}")
             os.symlink(os.path.abspath(src), dest)
 
 
 def main(argv: list) -> int:
-    if argv[:1] == ["download"]:
-        return download_all()
+    if argv and argv[0] == "download":
+        try:
+            targets = resolve_ecosystems(argv[1:])
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        return download_all(targets)
     if len(argv) == 2 and argv[0] == "missing":
         try:
             with open(argv[1], encoding="utf-8", errors="replace") as f:
@@ -244,7 +287,7 @@ def main(argv: list) -> int:
         # 結束碼 3＝資料庫損壞（完整資料庫也不能用）；其他錯誤非 0，呼叫端改用完整資料庫
         try:
             slim(argv[1], argv[2])
-        except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        except (zipfile.BadZipFile, zlib.error, EOFError, struct.error) as exc:
             print(f"OSV 離線資料庫損壞：{exc!r}", file=sys.stderr)
             return 3
         return 0

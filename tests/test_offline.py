@@ -11,12 +11,14 @@ import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 PACK_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -515,6 +517,37 @@ class TestA7Download(PackCase):
         with open(os.path.join(PACK_DIR, "scanpack.sh"), encoding="utf-8") as f:
             self.assertIn("upd_tokens=(trivy grype osv)\n", f.read())
 
+    def test_selective_download_and_invalid_ecosystem(self) -> None:
+        proc = self.run_sh("auto", "update", "osv-db", "Ubuntu,pypi")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(FakeBucket.seen, ["/Ubuntu/all.zip", "/PyPI/all.zip"])
+        self.assertEqual(self.read("Ubuntu"), FakeBucket.body)
+        self.assertEqual(self.read("PyPI"), FakeBucket.body)
+        self.assertFalse(os.path.exists(osv_db.db_path(self.cache, "Debian")))
+
+        FakeBucket.seen = []
+        proc2 = self.run_sh("auto", "update", "osv-db", "Go", "ROCKY LINUX")
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        self.assertEqual(FakeBucket.seen, ["/Go/all.zip", "/Rocky%20Linux/all.zip"])
+        self.assertEqual(self.read("Go"), FakeBucket.body)
+        self.assertEqual(self.read("Rocky Linux"), FakeBucket.body)
+
+        FakeBucket.seen = []
+        bad = self.run_sh("auto", "update", "osv-db", "NotAnEco")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(FakeBucket.seen, [])
+        self.assertIn("NotAnEco", bad.stderr)
+        self.assertIn("Ubuntu", bad.stderr)
+        self.assertIn("PyPI", bad.stderr)
+
+        empty_tok = subprocess.run(
+            [sys.executable, os.path.join(self.pack, "osv_db.py"), "download", "Ubuntu,"],
+            env={**self.env, "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": self.cache},
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(empty_tok.returncode, 0)
+        self.assertIn("Ubuntu", empty_tok.stderr)
+
 
 class TestA8Refuse(PackCase):
     def test_update_and_self_update_refused(self) -> None:
@@ -627,6 +660,43 @@ class TestSlim(PackCase):
         self.assertIn("OSV 離線資料庫缺漏或無法讀取", self.load("report.html"))
         self.assert_no_temp()
 
+    def test_non_os_damaged_db_is_failed_and_incomplete(self) -> None:
+        self.setup_dbs()
+        pypi_path = osv_db.db_path(os.path.join(self.pack, "cache", "osv"), "PyPI")
+        with zipfile.ZipFile(pypi_path) as z:
+            info = z.infolist()[0]
+        with open(pypi_path, "r+b") as f:  # 改壞 PyPI 非 OS 資料庫的 CRC
+            f.seek(info.header_offset + 30 + len(info.filename.encode()) + 2)
+            f.write(b"\xff\xff\xff")
+        proc = self.scan("--offline")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("osv-scanner", self.calls())
+        rec = self.load("raw", "host1-engines.json")["osv"]
+        self.assertEqual((rec["status"], rec["reason"]), ("failed", "offline_db_error"))
+        html = self.load("report.html")
+        self.assertIn("OSV 離線資料庫缺漏或無法讀取", html)
+        self.assertIn('"level": "incomplete"', html)
+        self.assertRegex(html, r'"label": "掃描不完整')
+        self.assert_no_temp()
+
+    def test_slim_struct_error_returns_exit_3(self) -> None:
+        self.setup_dbs()
+        sbom_path = os.path.join(self.tmp, "sbom.cdx.json")
+        with open(sbom_path, "w", encoding="utf-8") as f:
+            json.dump({"components": [{"name": "six", "purl": "pkg:pypi/six@1"}]}, f)
+        outdir = os.path.join(self.tmp, "slim-out")
+        old_cache = os.environ.get("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY")
+        os.environ["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"] = os.path.join(self.pack, "cache", "osv")
+        try:
+            with unittest.mock.patch("zipfile.ZipFile", side_effect=struct.error("unpack requires a buffer")):
+                rc = osv_db.main(["slim", sbom_path, outdir])
+            self.assertEqual(rc, 3)
+        finally:
+            if old_cache is None:
+                os.environ.pop("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", None)
+            else:
+                os.environ["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"] = old_cache
+
     def test_other_slim_error_falls_back_to_full_db(self) -> None:
         self.setup_dbs()
         src = os.path.join(self.pack, "osv_db.py")
@@ -680,6 +750,70 @@ class TestSlim(PackCase):
                 self.assert_no_temp()
                 self.assert_no_guard()
                 time.sleep(1)
+
+    def test_gauge_mode_isolated_tmpdir_and_preserves_parent_sumf(self) -> None:
+        self.setup_dbs()
+        parent_sumf = os.path.join(self.tmp, "parent_sumf.txt")
+        with open(parent_sumf, "w", encoding="utf-8") as f:
+            f.write("")
+        # 1) Normal gauge run must preserve parent's sumf in _TEMP_PATHS and clean subshell SCAN_WARN_LOG in TMPDIR
+        iso_tmp = os.path.join(self.tmp, "iso_tmp_ok")
+        os.makedirs(iso_tmp, exist_ok=True)
+        ok_proc = subprocess.run(
+            [
+                "bash", "-c",
+                'source "$1/scanpack.sh"; _TEMP_PATHS+=("$3"); '
+                '( run_scan_job collected "$2" trivy true "$3" ) | cat >/dev/null; '
+                'test -f "$3" || exit 99',
+                "bash", self.pack, self.batch, parent_sumf,
+            ],
+            env={**self.env, "SCANPACK_LIB_ONLY": "1", "TMPDIR": iso_tmp},
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+        self.assertEqual(os.listdir(iso_tmp), [])
+
+        # 2) Interrupt signals (SIGINT, SIGTERM, SIGHUP) in online & offline gauge mode clean SCAN_WARN_LOG in TMPDIR
+        for offline, fake_mode, engine in (("1", "osv-sleep", "osv"), ("0", "sleep", "trivy")):
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(offline=offline, sig=sig):
+                    sub_tmp = os.path.join(self.tmp, f"iso_tmp_{offline}_{sig.value}")
+                    os.makedirs(sub_tmp, exist_ok=True)
+                    marker = self.log + ".sleeping"
+                    if os.path.exists(marker):
+                        os.unlink(marker)
+                    proc = subprocess.Popen(
+                        [
+                            "bash", "-c",
+                            'source "$1/scanpack.sh"; _TEMP_PATHS+=("$3"); '
+                            '( run_scan_job collected "$2" "$4" true "$3" ) | cat',
+                            "bash", self.pack, self.batch, parent_sumf, engine,
+                        ],
+                        env={
+                            **self.env,
+                            "FAKE_MODE": fake_mode,
+                            "SCANPACK_LIB_ONLY": "1",
+                            "UCSS_OFFLINE": offline,
+                            "TMPDIR": sub_tmp,
+                        },
+                        start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    for _ in range(200):
+                        if os.path.exists(marker):
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(os.path.exists(marker))
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=20)
+                    for _ in range(60):
+                        if not os.listdir(sub_tmp) and not guard_pids(self.tmp):
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(os.listdir(sub_tmp), [], f"leftover temp files in TMPDIR for {sig}")
+                    self.assert_no_temp()
+                    self.assert_no_guard()
+                    time.sleep(1)
 
     def test_clean_cache_removes_leftovers(self) -> None:
         left = os.path.join(self.pack, "cache", "osv-slim.abc")

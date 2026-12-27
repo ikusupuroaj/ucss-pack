@@ -43,7 +43,7 @@ import report_gen  # noqa: E402
 CONSOLE_VERSION = "0.3.6"
 TZ_TPE = timezone(timedelta(hours=8))
 VALID_ENGINES = ("trivy", "grype", "osv")
-VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache")
+VALID_CLEAN_TARGETS = ("work", "reports", "reports_keep", "cache", "incomplete")
 VALID_EXCEPTION_STATUSES = ("risk_accepted", "not_affected", "false_positive", "in_triage")
 SAFE_REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 WRITE_JOB_KINDS = frozenset({"self-update", "tools-update", "collect", "scan", "clean"})
@@ -1855,8 +1855,32 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if target not in VALID_CLEAN_TARGETS:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": "無效的清理目標，僅允許 work、reports、reports_keep 或 cache。"},
+                    {"ok": False, "error": "無效的清理目標，僅允許 work、reports、reports_keep、incomplete 或 cache。"},
                 )
+                return
+            if target == "incomplete":
+                with self.ctx.reports_lock:
+                    active = self.ctx.jobs.active_write_job()
+                    if active:
+                        self._send_json(
+                            HTTPStatus.CONFLICT,
+                            {
+                                "ok": False,
+                                "error": f"已有寫入任務正在執行中（{active['kind']}: {active['id']}）",
+                                "job_id": active["id"],
+                                "active_job_id": active["id"],
+                            },
+                        )
+                        return
+                    try:
+                        res = report_gen.clean_incomplete_reports(str(self.ctx.reports_dir))
+                    except OSError as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"ok": False, "error": f"清理中斷掃描殘留失敗：{exc}"},
+                        )
+                        return
+                self._send_json(HTTPStatus.OK, {"ok": True, **res})
                 return
             if target == "reports_keep":
                 raw_keep = body.get("keep", 5)
