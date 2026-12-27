@@ -299,11 +299,61 @@ any_tool_installed() {
   has_tool_trivy || has_tool_grype || has_tool_osv
 }
 
+normalize_engines_csv() {
+  local raw="${1:-}"
+  local cleaned tok
+  cleaned="${raw//\"/ }"
+  cleaned="${cleaned#"${cleaned%%[![:space:]]*}"}"
+  cleaned="${cleaned%"${cleaned##*[![:space:]]}"}"
+  [ -n "$cleaned" ] || return 1
+  # Reject explicit empty comma items such as ",trivy", "trivy,", or "trivy,,grype"
+  if [[ "$cleaned" == ,* ]] || [[ "$cleaned" == *, ]] || [[ "$cleaned" == *,,* ]]; then
+    return 1
+  fi
+  cleaned="${cleaned//,/ }"
+  local -a parts=() out=()
+  read -r -a parts <<< "$cleaned"
+  [ "${#parts[@]}" -gt 0 ] || return 1
+  for tok in "${parts[@]}"; do
+    case "$tok" in
+      trivy|grype|osv)
+        local seen=false existing
+        for existing in "${out[@]:-}"; do
+          if [ "$existing" = "$tok" ]; then
+            seen=true
+            break
+          fi
+        done
+        [ "$seen" = true ] || out+=("$tok")
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done
+  local IFS=','
+  printf '%s' "${out[*]}"
+}
+
+engine_selected() {
+  local raw="${1:-}" target="${2:-}"
+  local cleaned
+  cleaned="${raw//\"/ }"
+  cleaned="${cleaned//,/ }"
+  local tok
+  for tok in $cleaned; do
+    if [ "$tok" = "$target" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 filter_installed_engines() {
   local raw="$1" out=""
-  [[ "$raw" == *"trivy"* ]] && has_tool_trivy && out="${out} trivy"
-  [[ "$raw" == *"grype"* ]] && has_tool_grype && out="${out} grype"
-  [[ "$raw" == *"osv"* ]] && has_tool_osv && out="${out} osv"
+  engine_selected "$raw" "trivy" && has_tool_trivy && out="${out} trivy"
+  engine_selected "$raw" "grype" && has_tool_grype && out="${out} grype"
+  engine_selected "$raw" "osv" && has_tool_osv && out="${out} osv"
   printf '%s' "${out# }"
 }
 
@@ -636,6 +686,17 @@ menu_update_tools() {
     echo "  osv   : OSV-Scanner（${ov}）— Python/Node 相依強項（約 253M）"
     read -r -p "請輸入要安裝的工具（空白分隔，例如 trivy grype osv）: " selected || return 0
     [ -n "$selected" ] || return 0
+    local tok upd_check_ok=true
+    for tok in ${selected//,/ }; do
+      case "$tok" in
+        trivy|grype|osv|osv-db) ;;
+        *) upd_check_ok=false; break ;;
+      esac
+    done
+    if [ "$upd_check_ok" != true ]; then
+      echo "ERROR: 無效的掃描引擎 '${selected}'（僅支援 trivy、grype、osv、osv-db）。" >&2
+      return 2
+    fi
     run_update_selected "$selected"
   fi
 }
@@ -994,7 +1055,7 @@ scan_rootfs_target() {
     cp -f "${src_dir}/host_info.json" "${raw_dir}/${name}-host_info.json" || true
   fi
 
-  if [[ "$engines" != *"trivy"* ]]; then
+  if ! engine_selected "$engines" "trivy"; then
     record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/trivy" ]; then
     record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
@@ -1005,7 +1066,7 @@ scan_rootfs_target() {
   fi
 
   local syft_ok=false
-  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "grype" && ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/syft" ]; then
     record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
@@ -1018,7 +1079,7 @@ scan_rootfs_target() {
     fi
   fi
 
-  if [[ "$engines" != *"grype"* ]]; then
+  if ! engine_selected "$engines" "grype"; then
     record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/grype" ]; then
     record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
@@ -1031,7 +1092,7 @@ scan_rootfs_target() {
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
 
-  if [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
@@ -1050,7 +1111,7 @@ scan_local_target() {
   set_trivy_flags
   collect_local_runtime "${raw_dir}/${name}-runtime.json"
 
-  if [[ "$engines" != *"trivy"* ]]; then
+  if ! engine_selected "$engines" "trivy"; then
     record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/trivy" ]; then
     record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
@@ -1070,7 +1131,7 @@ scan_local_target() {
   fi
 
   local syft_ok=false
-  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "grype" && ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/syft" ]; then
     record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
@@ -1086,7 +1147,7 @@ scan_local_target() {
     fi
   fi
 
-  if [[ "$engines" != *"grype"* ]]; then
+  if ! engine_selected "$engines" "grype"; then
     record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/grype" ]; then
     record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
@@ -1099,7 +1160,7 @@ scan_local_target() {
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
 
-  if [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
@@ -1136,7 +1197,7 @@ json.dump({
 }, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
 
-  if [[ "$engines" != *"trivy"* ]]; then
+  if ! engine_selected "$engines" "trivy"; then
     record_engine_status "$raw_dir" "$name" "trivy" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/trivy" ]; then
     record_engine_status "$raw_dir" "$name" "trivy" "skipped" "" "binary_missing"
@@ -1147,7 +1208,7 @@ PY
   fi
 
   local syft_ok=false
-  if [[ "$engines" != *"grype"* ]] && [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "grype" && ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "syft" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/syft" ]; then
     record_engine_status "$raw_dir" "$name" "syft" "skipped" "" "binary_missing"
@@ -1160,7 +1221,7 @@ PY
     fi
   fi
 
-  if [[ "$engines" != *"grype"* ]]; then
+  if ! engine_selected "$engines" "grype"; then
     record_engine_status "$raw_dir" "$name" "grype" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/grype" ]; then
     record_engine_status "$raw_dir" "$name" "grype" "skipped" "" "binary_missing"
@@ -1173,7 +1234,7 @@ PY
       "${BIN_DIR}/grype" "sbom:${raw_dir}/${name}.cdx.json" -o json --file "${raw_dir}/${name}-grype.json" -q
   fi
 
-  if [[ "$engines" != *"osv"* ]]; then
+  if ! engine_selected "$engines" "osv"; then
     record_engine_status "$raw_dir" "$name" "osv" "not_selected" "" "not_selected"
   elif [ ! -x "${BIN_DIR}/osv-scanner" ]; then
     record_engine_status "$raw_dir" "$name" "osv" "skipped" "" "binary_missing"
@@ -1206,6 +1267,15 @@ run_scan_job() {
       return 1
     fi
   fi
+  # Validate selected engine names strictly before touching filesystem
+  local norm_engines=""
+  if ! norm_engines="$(normalize_engines_csv "$engines")"; then
+    local eng_err="無效的掃描引擎 '${engines}'（僅支援 trivy、grype、osv）。"
+    [ -n "$summary_out" ] && printf '%s\n' "$eng_err" > "$summary_out"
+    printf 'ERROR: %s\n' "$eng_err" >&2
+    return 2
+  fi
+  engines="$norm_engines"
   # Keep the selected list as-is: a selected engine with a missing binary is recorded as skipped.
   if [ -z "$(filter_installed_engines "$engines")" ]; then
     local err_msg="找不到任何已安裝的掃描工具（BIN_DIR=${BIN_DIR}），請先安裝工具後再掃描。"
@@ -1427,10 +1497,13 @@ menu_preview() {
         return 0
       fi
       if [ "$bind_addr" != "127.0.0.1" ] && [ "$bind_addr" != "::1" ] && [ "$bind_addr" != "localhost" ]; then
-        local access_tok
+        local access_tok short_tok_warn=""
         access_tok="$(awk -F= '/^ACCESS_TOKEN=/{print $2; exit}' "$console_log" 2>/dev/null || true)"
         [ -n "$access_tok" ] || access_tok="（請查看啟動日誌）"
-        msg="狀態：Web Console 管理介面運行中（對外綁定 ${bind_addr}）\n⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n區網網址：http://${ip}:${PREVIEW_PORT}/\n存取 Token（服務重新啟動後會更換）：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
+        if grep -q "警告：對外開放時使用短於" "$console_log" 2>/dev/null; then
+          short_tok_warn="\n⚠️ $(grep -m1 '警告：對外開放時使用短於' "$console_log")"
+        fi
+        msg="狀態：Web Console 管理介面運行中（對外綁定 ${bind_addr}）\n⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。${short_tok_warn}\n區網網址：http://${ip}:${PREVIEW_PORT}/\n存取 Token（服務重新啟動後會更換）：${access_tok}\n\n若從本機電腦透過宿主機 SSH 轉發（如 LXD VM 情境），請在本機執行：\n  ssh -L ${PREVIEW_PORT}:${ip}:${PREVIEW_PORT} <USER>@<HOST>\n瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/\n\n若直接從區網連線但無法開啟，請確認防火牆放行：\n  sudo ufw allow ${PREVIEW_PORT}/tcp\n（結束後移除：sudo ufw delete allow ${PREVIEW_PORT}/tcp）"
       else
         msg="狀態：Web Console 管理介面運行中（僅限本機 127.0.0.1）\n埠號：${PREVIEW_PORT}\n\n若從本機電腦透過 SSH 轉發，請執行：\n  ssh -L ${PREVIEW_PORT}:127.0.0.1:${PREVIEW_PORT} <USER>@<HOST>\n\n然後瀏覽器開啟：\n  http://127.0.0.1:${PREVIEW_PORT}/"
       fi
@@ -1456,6 +1529,9 @@ menu_preview() {
       if [ "$bind_addr" != "127.0.0.1" ] && [ "$bind_addr" != "::1" ] && [ "$bind_addr" != "localhost" ]; then
         printf "\n[Web Console 管理介面（%s:%s，按 Ctrl+C 停止）]\n" "$bind_addr" "$PREVIEW_PORT"
         printf "⚠️ 警告：HTTP 未加密，建議改用 SSH 通道連線。\n"
+        if [ -n "${UCSS_WEB_TOKEN:-}" ] && [ "${#UCSS_WEB_TOKEN}" -lt 16 ]; then
+          printf "⚠️ 警告：對外開放時使用短於 16 碼的自訂登入碼（目前 %s 碼）風險較高，建議至少 16 碼或留空自動生成。\n" "${#UCSS_WEB_TOKEN}"
+        fi
         printf "區網網址：http://%s:%s/\n" "$ip" "$PREVIEW_PORT"
         printf "SSH 轉發指令：ssh -L %s:%s:%s <USER>@<HOST>\n瀏覽器開啟：http://127.0.0.1:%s/\n" "$PREVIEW_PORT" "$ip" "$PREVIEW_PORT" "$PREVIEW_PORT"
         printf "防火牆放行提醒：sudo ufw allow %s/tcp\n（結束後移除：sudo ufw delete allow %s/tcp）\n\n" "$PREVIEW_PORT" "$PREVIEW_PORT"
@@ -1912,8 +1988,8 @@ PY
         out_dir="$(printf '%s' "$hdr_line" | awk -F'\t' '{print $3}')"
         if [ "${ok_cnt:-0}" -gt 0 ] 2>/dev/null && [ -n "$out_dir" ]; then
           if any_tool_installed && tui_yesno "採集完成" "${body_txt}\n\n採集目錄：\n  ${out_dir}\n\n是否立即掃描這次採集的結果？\n連網模式：$(mode_label)" "立即掃描" "返回清單"; then
-            # No engine prompt here: same default as `auto scan`, so missing ones are recorded as skipped.
-            local scan_eng="trivy grype osv"
+            # No engine prompt here: same default as `auto scan` & `auto collect --scan`, so missing ones are recorded as skipped.
+            local scan_eng="trivy,grype,osv"
             if [ -n "$TUI" ]; then
               local sumf scan_ok=true
               sumf="$(mktemp)"
@@ -1997,6 +2073,10 @@ menu_scan() {
       "osv"   "$osv_desc"   "$osv_st" \
       3>&1 1>&2 2>&3 || true)"
     [ -n "$engines" ] || return 0
+    if ! engines="$(normalize_engines_csv "$engines")"; then
+      tui_msg "無效的掃描引擎" "僅支援 trivy、grype、osv。"
+      return 2
+    fi
     if [ -z "$(filter_installed_engines "$engines")" ]; then
       tui_msg "未選取可用工具" "您勾選的工具均尚未安裝，請先選擇「1) 安裝／更新掃描工具」完成安裝。"
       return 0
@@ -2042,6 +2122,12 @@ menu_scan() {
     [ -x "${BIN_DIR}/osv-scanner" ] && [ ! -x "${BIN_DIR}/syft" ] && echo "  提示：osv 掃描離線資料夾時需搭配 Syft"
     read -r -p "工具（預設 ${avail_default}）: " engines || return 0
     engines="${engines:-$avail_default}"
+    local norm_text_eng=""
+    if ! norm_text_eng="$(normalize_engines_csv "$engines")"; then
+      echo "ERROR: 無效的掃描引擎 '${engines}'（僅支援 trivy、grype、osv）。" >&2
+      return 2
+    fi
+    engines="$norm_text_eng"
     if [ -z "$(filter_installed_engines "$engines")" ]; then
       echo "錯誤：所選工具均尚未安裝。"
       return 0
@@ -2227,9 +2313,9 @@ main_menu() {
       read -r -p "請選擇 [0-8]: " choice || choice="0"
     fi
     case "$choice" in
-      1) menu_update ;;
-      2) menu_inventory ;;
-      3) menu_scan ;;
+      1) menu_update || true ;;
+      2) menu_inventory || true ;;
+      3) menu_scan || true ;;
       4) menu_reports ;;
       5) menu_preview ;;
       6) menu_exceptions ;;
@@ -2388,8 +2474,9 @@ ucss-pack v${VERSION} — 非互動自動化（auto）子命令說明
   ./scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]
       主機清單管理與 SSH 測試／採集代理入口（完整轉傳給 collector.py）。
 
-  ./scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json]
+  ./scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json] [--scan] [--engines trivy,grype,osv] [--offline]
       執行唯讀 SSH 採集；加入 --allow-partial 時，只要至少 1 台主機成功即回傳 exit 0。
+      加入 --scan 時會接續掃描採集結果，預設引擎為 trivy,grype,osv。
 
   ./scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]
       執行掃描並產生 5 頁籤 HTML 報告。
@@ -2534,43 +2621,106 @@ case "${1:-}" in
       collect)
         allow_partial=false
         want_json=false
+        do_scan=false
+        c_engines="trivy,grype,osv"
         col_args=()
-        for arg in "${@:3}"; do
-          if [ "$arg" = "--allow-partial" ]; then
-            allow_partial=true
-          else
-            [ "$arg" = "--json" ] && want_json=true
-            col_args+=("$arg")
-          fi
+        while [ "$#" -ge 3 ]; do
+          arg="${3}"
+          case "$arg" in
+            --help|-h)
+              echo "用法：./scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json] [--scan] [--engines trivy,grype,osv] [--offline]"
+              exit 0
+              ;;
+            --allow-partial)
+              allow_partial=true
+              shift
+              ;;
+            --json)
+              want_json=true
+              col_args+=("$arg")
+              shift
+              ;;
+            --scan)
+              do_scan=true
+              shift
+              ;;
+            --scan=*)
+              do_scan=true
+              c_engines="${arg#--scan=}"
+              shift
+              ;;
+            --engines)
+              if [ "$#" -lt 4 ]; then
+                echo "ERROR: '--engines' 需要指定引擎清單（例如 trivy,grype,osv）。" >&2
+                exit 2
+              fi
+              c_engines="${4}"
+              shift 2
+              ;;
+            --engines=*)
+              c_engines="${arg#--engines=}"
+              shift
+              ;;
+            --offline)
+              export UCSS_OFFLINE=1
+              shift
+              ;;
+            *)
+              col_args+=("$arg")
+              shift
+              ;;
+          esac
         done
-        if [ "$allow_partial" = true ]; then
+        if ! c_engines="$(normalize_engines_csv "$c_engines")"; then
+          echo "ERROR: 無效的掃描引擎 '${c_engines}'（僅支援 trivy、grype、osv，以逗號分隔）。" >&2
+          exit 2
+        fi
+        if [ "$allow_partial" = true ] || [ "$do_scan" = true ]; then
           col_tmp="$(mktemp)"
           _TEMP_PATHS+=("$col_tmp")
           col_rc=0
           python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}" >"$col_tmp" || col_rc=$?
           cat "$col_tmp"
-          if [ "$col_rc" -ne 0 ]; then
-            partial_ok="$(python3 - "$col_tmp" "$want_json" <<'PY'
+          col_meta="$(python3 - "$col_tmp" "$want_json" <<'PY'
 import json, re, sys
 txt = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 want_json = sys.argv[2] == "true"
+out_dir = ""
+ok_cnt = 0
 if want_json:
     try:
         d = json.loads(txt)
-        print("1" if int(d.get("success_count") or 0) > 0 else "0")
-        sys.exit(0)
+        out_dir = str(d.get("out_dir") or "")
+        ok_cnt = int(d.get("success_count") or 0)
     except Exception:
-        print("0")
-        sys.exit(0)
-m = re.search(r"成功\s+(\d+)\s+台", txt)
-print("1" if m and int(m.group(1)) > 0 else "0")
+        pass
+else:
+    m_dir = re.search(r"^輸出目錄：(.+)$", txt, re.MULTILINE)
+    if m_dir:
+        out_dir = m_dir.group(1).strip()
+    m_cnt = re.search(r"成功\s+(\d+)\s+台", txt)
+    if m_cnt:
+        ok_cnt = int(m_cnt.group(1))
+print(f"{ok_cnt}\t{out_dir}")
 PY
 )"
-            rm -f "$col_tmp"
-            [ "$partial_ok" = "1" ] && exit 0
-            exit "$col_rc"
-          fi
           rm -f "$col_tmp"
+          c_ok_cnt="${col_meta%%$'\t'*}"
+          c_out_dir="${col_meta#*$'\t'}"
+          if [ "$col_rc" -ne 0 ]; then
+            if [ "$allow_partial" = true ] && [ "${c_ok_cnt:-0}" -gt 0 ]; then
+              col_rc=0
+            else
+              exit "$col_rc"
+            fi
+          fi
+          if [ "$do_scan" = true ]; then
+            if [ "${c_ok_cnt:-0}" -le 0 ] || [ -z "$c_out_dir" ]; then
+              echo "ERROR: 採集未產生有效主機資料，無法執行掃描。" >&2
+              exit 1
+            fi
+            run_scan_job "collected" "$c_out_dir" "$c_engines" false ""
+          fi
         else
           python3 "${PACK_DIR}/collector.py" collect "${col_args[@]}"
         fi

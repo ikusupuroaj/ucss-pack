@@ -58,6 +58,9 @@ MAX_JOB_HISTORY = 30
 AUTH_MAX_FAILURES = 5
 AUTH_WINDOW_SECONDS = 60.0
 AUTH_LOCKOUT_SECONDS = 60.0
+REQUEST_TIMEOUT_SECONDS = 30.0
+DOWNLOAD_WRITE_TIMEOUT_SECONDS = 300.0
+STREAM_CHUNK_SIZE = 65536
 
 
 class UnsupportedMediaTypeError(Exception):
@@ -481,9 +484,10 @@ class ConsoleContext:
         self.allowed_hosts = parse_allowed_hosts(allowed_hosts)
         self.sessions = SessionStore(ttl_seconds=session_ttl_seconds)
 
-        if token:
+        clean_token = token.strip() if isinstance(token, str) else ""
+        if clean_token:
             self.auth_required = True
-            self.token = token
+            self.token = clean_token
             self.auto_generated_token = False
         elif not self.loopback:
             self.auth_required = True
@@ -926,7 +930,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         try:
-            self.request.settimeout(30)
+            self.request.settimeout(REQUEST_TIMEOUT_SECONDS)
         except OSError:
             pass
         super().setup()
@@ -1127,6 +1131,47 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD" and status != HTTPStatus.NO_CONTENT:
             self.wfile.write(body)
 
+    def _send_file_stream(self, path: Path, content_type: str) -> None:
+        try:
+            fp = open(path, "rb")
+        except OSError as exc:
+            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        with fp:
+            try:
+                file_size = os.fstat(fp.fileno()).st_size
+            except OSError as exc:
+                self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+                return
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+
+            try:
+                try:
+                    self.request.settimeout(DOWNLOAD_WRITE_TIMEOUT_SECONDS)
+                except OSError:
+                    pass
+                while True:
+                    chunk = fp.read(STREAM_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            finally:
+                try:
+                    self.request.settimeout(REQUEST_TIMEOUT_SECONDS)
+                except OSError:
+                    pass
+
     def _send_json(
         self,
         status: int,
@@ -1161,6 +1206,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def _require_auth_api(self) -> bool:
         if not self.ctx.auth_required:
             return True
+        sid = self._extract_session_cookie()
+        if sid and self.ctx.sessions.validate_session(sid):
+            return True
         ip = self._client_ip()
         retry_after = self.ctx.auth_limiter.check_locked(ip)
         if retry_after > 0:
@@ -1168,10 +1216,6 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return False
         bearer = self._extract_bearer_token()
         if bearer and self.ctx.verify_token(bearer):
-            self.ctx.auth_limiter.reset(ip)
-            return True
-        sid = self._extract_session_cookie()
-        if sid and self.ctx.sessions.validate_session(sid):
             self.ctx.auth_limiter.reset(ip)
             return True
         if bearer:
@@ -1206,7 +1250,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if not idx.is_file():
                 self._send_bytes(HTTPStatus.NOT_FOUND, b"Missing web/index.html", "text/plain; charset=utf-8")
                 return
-            self._send_bytes(HTTPStatus.OK, idx.read_bytes(), "text/html; charset=utf-8")
+            self._send_file_stream(idx, "text/html; charset=utf-8")
             return
 
         if path in ("/guide", "/guide.html"):
@@ -1222,7 +1266,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 ).encode("utf-8")
                 self._send_bytes(HTTPStatus.NOT_FOUND, msg, "text/html; charset=utf-8")
                 return
-            self._send_bytes(HTTPStatus.OK, guide.read_bytes(), "text/html; charset=utf-8")
+            self._send_file_stream(guide, "text/html; charset=utf-8")
             return
 
         if path.startswith("/assets/"):
@@ -1246,27 +1290,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/reports/"):
             if self.ctx.auth_required:
-                ip = self._client_ip()
-                retry_after = self.ctx.auth_limiter.check_locked(ip)
-                if retry_after > 0:
-                    self._send_rate_limited(retry_after, text_plain=True)
-                    return
-                bearer = self._extract_bearer_token()
                 sid = self._extract_session_cookie()
-                authed = (
-                    (bool(bearer) and self.ctx.verify_token(bearer))
-                    or (bool(sid) and self.ctx.sessions.validate_session(sid))
-                )
-                if not authed:
-                    if bearer:
-                        self.ctx.auth_limiter.record_failure(ip)
-                    self._send_bytes(
-                        HTTPStatus.UNAUTHORIZED,
-                        "需要 Token 驗證：請先於主控制台登入。".encode("utf-8"),
-                        "text/plain; charset=utf-8",
-                    )
-                    return
-                self.ctx.auth_limiter.reset(ip)
+                if not (sid and self.ctx.sessions.validate_session(sid)):
+                    ip = self._client_ip()
+                    retry_after = self.ctx.auth_limiter.check_locked(ip)
+                    if retry_after > 0:
+                        self._send_rate_limited(retry_after, text_plain=True)
+                        return
+                    bearer = self._extract_bearer_token()
+                    if not (bearer and self.ctx.verify_token(bearer)):
+                        if bearer:
+                            self.ctx.auth_limiter.record_failure(ip)
+                        self._send_bytes(
+                            HTTPStatus.UNAUTHORIZED,
+                            "需要 Token 驗證：請先於主控制台登入。".encode("utf-8"),
+                            "text/plain; charset=utf-8",
+                        )
+                        return
+                    self.ctx.auth_limiter.reset(ip)
             self._serve_report_file(path[len("/reports/"):])
             return
 
@@ -1487,12 +1528,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8")
             return
         ctype = _extra_content_type(target)
-        try:
-            data = target.read_bytes()
-        except OSError as exc:
-            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
-            return
-        self._send_bytes(HTTPStatus.OK, data, ctype)
+        self._send_file_stream(target, ctype)
 
     def _serve_report_file(self, raw_rel: str) -> None:
         rel = unquote(raw_rel)
@@ -1520,12 +1556,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         ctype = _extra_content_type(target)
-        try:
-            data = target.read_bytes()
-        except OSError as exc:
-            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
-            return
-        self._send_bytes(HTTPStatus.OK, data, ctype)
+        self._send_file_stream(target, ctype)
 
     def _handle_api_get(self, path: str, query: dict[str, list[str]]) -> None:
         if path == "/api/status":
@@ -1640,14 +1671,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/tools/update":
-            raw = body.get("engines")
-            if isinstance(raw, str):
-                raw = raw.split(",")
-            engines = self._parse_engines(raw)
-            if isinstance(raw, list) and "osv-db" in [str(x).strip().lower() for x in raw]:
-                engines.append("osv-db")
+            try:
+                engines = self._parse_engines(body.get("engines"), allow_osv_db=True)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
             if not engines:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少勾選一套掃描引擎（trivy / grype / osv）。"})
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少勾選一套掃描引擎（trivy / grype / osv / osv-db）。"})
                 return
             csv = ",".join(engines)
             self._start_write_subprocess_job(
@@ -1717,7 +1747,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                         return
             auto_scan = bool(body.get("auto_scan", False))
-            engines = self._parse_engines(body.get("engines"))
+            try:
+                engines = self._parse_engines(body.get("engines"))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
             if auto_scan and not engines:
                 engines = ["trivy", "grype", "osv"]
 
@@ -1915,9 +1949,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "無效的掃描模式，僅允許 collected、image 或 local。"})
             return
 
-        engines = self._parse_engines(body.get("engines"))
+        try:
+            engines = self._parse_engines(body.get("engines"))
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
         if not engines:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少選取一套已安裝的掃描引擎。"})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "請至少選取一套掃描引擎（trivy / grype / osv）。"})
             return
 
         offline = bool(body.get("offline", False))
@@ -1991,18 +2029,38 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _parse_engines(raw) -> list[str]:
+    def _parse_engines(raw, allow_osv_db: bool = False) -> list[str]:
+        allowed = VALID_ENGINES + (("osv-db",) if allow_osv_db else ())
+        allowed_label = "、".join(allowed)
         if raw is None:
             return []
         if isinstance(raw, str):
-            items = [x.strip().lower() for x in raw.split(",") if x.strip()]
+            stripped = raw.strip()
+            if not stripped:
+                return []
+            parts = stripped.split(",")
+            items = []
+            for p in parts:
+                tok = p.strip().lower()
+                if not tok:
+                    raise ValueError(f"engines 格式錯誤（不可含空白項目），僅支援 {allowed_label}。")
+                items.append(tok)
         elif isinstance(raw, list):
-            items = [str(x).strip().lower() for x in raw if str(x).strip()]
+            items = []
+            for x in raw:
+                if not isinstance(x, str):
+                    raise ValueError(f"無效的掃描引擎項目：{x!r}（僅支援 {allowed_label}）。")
+                tok = x.strip().lower()
+                if not tok:
+                    raise ValueError(f"engines 陣列不可包含空字串（僅支援 {allowed_label}）。")
+                items.append(tok)
         else:
-            return []
+            raise ValueError(f"engines 參數格式錯誤，必須為字串或字串陣列（僅支援 {allowed_label}）。")
         out = []
         for e in items:
-            if e in VALID_ENGINES and e not in out:
+            if e not in allowed:
+                raise ValueError(f"無效的掃描引擎 '{e}'（僅支援 {allowed_label}）。")
+            if e not in out:
                 out.append(e)
         return out
 
@@ -2054,6 +2112,11 @@ def build_startup_banner(ctx: ConsoleContext) -> list[str]:
     ]
     if not ctx.loopback:
         lines.append("警告：目前綁定非迴環位址，HTTP 未加密，建議改用 SSH 通道（ssh -L）連線。")
+        if ctx.auth_required and not ctx.auto_generated_token and len(ctx.token.strip()) < NON_LOOPBACK_TOKEN_LENGTH:
+            lines.append(
+                f"警告：對外開放時使用短於 {NON_LOOPBACK_TOKEN_LENGTH} 碼的自訂登入碼"
+                f"（目前 {len(ctx.token.strip())} 碼）風險較高，建議至少 {NON_LOOPBACK_TOKEN_LENGTH} 碼或留空自動生成。"
+            )
     if ctx.auth_required:
         lines.append("存取驗證：已啟用 Token 驗證")
         lines.append(f"ACCESS_TOKEN={ctx.token}")
@@ -2085,11 +2148,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"錯誤：找不到指定的 --root 目錄：{root_dir}", file=sys.stderr)
         return 2
 
+    raw_token = args.token if args.token is not None else (os.environ.get("UCSS_WEB_TOKEN") or None)
     ctx = ConsoleContext(
         root_dir=root_dir,
         bind=args.bind,
         port=args.port,
-        token=args.token,
+        token=raw_token,
         allowed_hosts=args.allowed_host,
     )
     try:

@@ -2196,7 +2196,10 @@
     async function collectSelectedHosts() {
       const aliases = getSelectedHostAliases();
       const autoScan = document.getElementById('collectAutoScanChk').checked;
-      const engines = [...document.querySelectorAll('input[name="collectEng"]:checked')].map(c => c.value);
+      let engines = [...document.querySelectorAll('input[name="collectEng"]:checked')].map(c => c.value);
+      if (autoScan && !engines.length) {
+        engines = ['trivy', 'grype', 'osv'];
+      }
       try {
         const res = await api('/api/hosts/collect', {
           method: 'POST',
@@ -2244,7 +2247,7 @@
         grype: !!(tools.grype && tools.grype.installed),
         osv: !!(tools.osv && tools.osv.installed),
       };
-      document.querySelectorAll('input[name="scanEng"], input[name="collectEng"]').forEach(chk => {
+      document.querySelectorAll('input[name="scanEng"]').forEach(chk => {
         const ok = map[chk.value];
         chk.disabled = !ok;
         chk.checked = ok;

@@ -2868,6 +2868,44 @@ def summary_has_engines(doc: dict) -> bool:
     return any(isinstance(v, dict) and isinstance(v.get("engines"), list) for v in km.values())
 
 
+def summary_has_canonical_index(doc: dict) -> bool:
+    """Return True if summary.json indicates a valid Canonical Ubuntu status index was applied."""
+    if not isinstance(doc, dict):
+        return False
+    db_meta = doc.get("db_metadata")
+    ub = None
+    if isinstance(db_meta, dict):
+        ub = db_meta.get("ubuntu") or (db_meta.get("engines") or {}).get("ubuntu")
+    if ub is None and isinstance(doc.get("ubuntu_db"), dict):
+        ub = doc.get("ubuntu_db")
+    elif ub is None and isinstance(doc.get("ubuntu_db"), bool):
+        return bool(doc.get("ubuntu_db"))
+    if not isinstance(ub, dict):
+        return False
+    status = str(ub.get("status") or ub.get("freshness") or "").strip().lower()
+    if status in ("missing", "corrupted", "error", "unavailable", "none"):
+        return False
+    if "present" in ub and not ub.get("present"):
+        return False
+    if status in ("ok", "stale"):
+        return True
+    return bool(ub.get("present"))
+
+
+def build_canonical_diff_notice(prev_has_canonical: bool, cur_has_canonical: bool) -> str:
+    """Return warning message when exactly one of two compared reports has a valid Canonical index."""
+    if bool(prev_has_canonical) == bool(cur_has_canonical):
+        return ""
+    if cur_has_canonical:
+        side_desc = "本次報告已套用 Canonical 官方漏洞索引，但前次基準報告未套用（或索引損壞）"
+    else:
+        side_desc = "前次基準報告已套用 Canonical 官方漏洞索引，但本次報告未套用（或索引損壞）"
+    return (
+        f"注意：{side_desc}。由於僅一方套用 Canonical 官方索引，"
+        "增減數字可能源於資料來源與修補判定基準差異，而非主機環境突然惡化或改善。"
+    )
+
+
 def _norm_cp_from_key(full_key: str) -> tuple:
     parts = full_key.split("|")
     if len(parts) >= 4:
@@ -3027,11 +3065,14 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     prev_source may be either a single previous summary.json path OR the reports root directory.
     """
     cur_has_exc = isinstance(cur_summary.get("excepted_keys"), list)
+    cur_has_canonical = summary_has_canonical_index(cur_summary)
     empty_res = {
         "matched": [],
         "unmatched_current": [],
         "unmatched_base": [],
         "has_exception_diff": cur_has_exc,
+        "canonical_index_mismatch": False,
+        "canonical_index_mismatch_message": "",
         "schema_mismatch": False,
         "schema_mismatch_message": "",
     }
@@ -3065,6 +3106,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             "unmatched_current": [],
             "unmatched_base": [],
             "has_exception_diff": False,
+            "canonical_index_mismatch": False,
+            "canonical_index_mismatch_message": "",
             "schema_mismatch": True,
             "schema_mismatch_message": SCHEMA_MISMATCH_MSG,
         }
@@ -3180,6 +3223,9 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
                 p_eng_exc = _build_cp_map(prev_excepted, matched_prev_name, prev_exc_meta, eng) if has_exc_diff else {}
                 by_engine[eng] = _compute_cp_diff_block(c_eng_map, p_eng_map, c_eng_exc, p_eng_exc, has_exc_diff)
 
+        prev_has_canonical = summary_has_canonical_index(matched_doc)
+        host_canonical_mismatch = (cur_has_canonical != prev_has_canonical)
+        host_canonical_msg = build_canonical_diff_notice(prev_has_canonical, cur_has_canonical)
         entry = {
             "target": tname,
             "target_uid": uid,
@@ -3189,6 +3235,10 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             "cur_image_id": cur_img,
             "schema_mismatch": False,
             "schema_mismatch_message": "",
+            "cur_has_canonical": cur_has_canonical,
+            "prev_has_canonical": prev_has_canonical,
+            "canonical_index_mismatch": host_canonical_mismatch,
+            "canonical_index_mismatch_message": host_canonical_msg,
             "has_engine_diff": has_engine_diff,
             "by_engine": by_engine,
             "pkg_diff_available": bool(cpkgs and ppkgs),
@@ -3256,11 +3306,26 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         u["same_name_in_current"] = u["target"] in cur_unmatched_names
 
     v2_results = [h for h in results if not h.get("schema_mismatch")]
+    canonical_mismatch = False
+    canonical_mismatch_msg = ""
+    if v2_results:
+        for h in v2_results:
+            if h.get("canonical_index_mismatch"):
+                canonical_mismatch = True
+                canonical_mismatch_msg = h.get("canonical_index_mismatch_message") or ""
+                break
+    elif not all_matched_v1 and latest_prev.get("schema_version") == SCHEMA_VERSION:
+        lp_has_canonical = summary_has_canonical_index(latest_prev)
+        if cur_has_canonical != lp_has_canonical:
+            canonical_mismatch = True
+            canonical_mismatch_msg = build_canonical_diff_notice(lp_has_canonical, cur_has_canonical)
     return {
         "matched": results,
         "unmatched_current": unmatched_current,
         "unmatched_base": unmatched_base,
         "has_exception_diff": all(h["has_exception_diff"] for h in v2_results) if v2_results else cur_has_exc,
+        "canonical_index_mismatch": canonical_mismatch,
+        "canonical_index_mismatch_message": canonical_mismatch_msg,
         "schema_mismatch": all_matched_v1,
         "schema_mismatch_message": SCHEMA_MISMATCH_MSG if all_matched_v1 else "",
     }
@@ -4003,23 +4068,88 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "unmatched_base": diff_res["unmatched_base"],
     }
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
+
+    def _row_status(r):
+        return r.get("fix_status") or ("available" if r.get("fixed") else "unknown")
+
+    def _is_active(r):
+        return _row_status(r) != "not_affected"
+
+    def _is_kev_confirmed(r):
+        return bool(r.get("kev")) and (r.get("kev_checked") is not False)
+
+    def _is_fixed(r):
+        return bool(r.get("fixed"))
+
     fix_status_totals = {
-        st: sum(1 for r in rows if (r.get("fix_status") or "unknown") == st)
+        st: sum(1 for r in rows if _row_status(r) == st)
         for st in FIX_STATUS_EMBED_ORDER
     }
     fix_status_embedded = {
-        st: sum(1 for r in embedded_rows if (r.get("fix_status") or "unknown") == st)
+        st: sum(1 for r in embedded_rows if _row_status(r) == st)
         for st in FIX_STATUS_EMBED_ORDER
     }
+
+    by_target_stats = {}
+    all_target_names = list(dict.fromkeys([t["name"] for t in targets] + [r["target"] for r in rows]))
+    for tname in all_target_names:
+        t_all = [r for r in rows if r.get("target") == tname]
+        t_emb = [r for r in embedded_rows if r.get("target") == tname]
+        by_target_stats[tname] = {
+            "total": len(t_all),
+            "embedded": len(t_emb),
+            "active_total": sum(1 for r in t_all if _is_active(r)),
+            "active_embedded": sum(1 for r in t_emb if _is_active(r)),
+            "by_status": {
+                st: {
+                    "total": sum(1 for r in t_all if _row_status(r) == st),
+                    "embedded": sum(1 for r in t_emb if _row_status(r) == st),
+                }
+                for st in FIX_STATUS_EMBED_ORDER
+            },
+        }
+
+    by_sev_stats = {}
+    for sev_name in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "NEGLIGIBLE", "UNKNOWN"):
+        s_all = [r for r in rows if r.get("severity") == sev_name]
+        s_emb = [r for r in embedded_rows if r.get("severity") == sev_name]
+        if s_all or s_emb:
+            by_sev_stats[sev_name] = {
+                "total": len(s_all),
+                "embedded": len(s_emb),
+                "active_total": sum(1 for r in s_all if _is_active(r)),
+                "active_embedded": sum(1 for r in s_emb if _is_active(r)),
+            }
+
     embed_stats = {
         "total": len(rows),
         "embedded": len(embedded_rows),
-        "active_total": sum(1 for r in rows if (r.get("fix_status") or "unknown") != "not_affected"),
-        "active_embedded": sum(1 for r in embedded_rows if (r.get("fix_status") or "unknown") != "not_affected"),
+        "active_total": sum(1 for r in rows if _is_active(r)),
+        "active_embedded": sum(1 for r in embedded_rows if _is_active(r)),
         "by_status": {
             st: {"total": fix_status_totals[st], "embedded": fix_status_embedded[st]}
             for st in FIX_STATUS_EMBED_ORDER
         },
+        "kev": {
+            "total": sum(1 for r in rows if _is_kev_confirmed(r)),
+            "embedded": sum(1 for r in embedded_rows if _is_kev_confirmed(r)),
+            "active_total": sum(1 for r in rows if _is_kev_confirmed(r) and _is_active(r)),
+            "active_embedded": sum(1 for r in embedded_rows if _is_kev_confirmed(r) and _is_active(r)),
+        },
+        "fixed": {
+            "total": sum(1 for r in rows if _is_fixed(r)),
+            "embedded": sum(1 for r in embedded_rows if _is_fixed(r)),
+            "active_total": sum(1 for r in rows if _is_fixed(r) and _is_active(r)),
+            "active_embedded": sum(1 for r in embedded_rows if _is_fixed(r) and _is_active(r)),
+        },
+        "non_excepted": {
+            "total": sum(1 for r in rows if not r.get("excepted")),
+            "embedded": sum(1 for r in embedded_rows if not r.get("excepted")),
+            "active_total": sum(1 for r in rows if (not r.get("excepted")) and _is_active(r)),
+            "active_embedded": sum(1 for r in embedded_rows if (not r.get("excepted")) and _is_active(r)),
+        },
+        "by_target": by_target_stats,
+        "by_severity": by_sev_stats,
     }
 
     payload = json.dumps({
@@ -4046,6 +4176,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "blindspots": blindspots,
         "host_diffs": host_diffs,
         "diff_unmatched": diff_unmatched,
+        "diff_canonical_mismatch": bool(diff_res.get("canonical_index_mismatch")),
+        "diff_canonical_mismatch_message": diff_res.get("canonical_index_mismatch_message") or "",
         "diff_schema_mismatch": bool(diff_res.get("schema_mismatch")),
         "diff_schema_mismatch_message": diff_res.get("schema_mismatch_message") or "",
         "rows": embedded_rows,
@@ -4858,9 +4990,33 @@ function renderTable() {
   const slice = filtered.slice(start, start + PAGE_SIZE);
   const embedStats = DATA.embed_stats || {};
   const byStatusStats = embedStats.by_status || DATA.fix_status_counts || {};
+  const byTargetStats = embedStats.by_target || {};
+  const bySevStats = embedStats.by_severity || {};
+  const hasCompleteStat = (obj, activeOnly) => {
+    if (!obj) return false;
+    const emb = activeOnly && obj.active_embedded !== undefined ? obj.active_embedded : obj.embedded;
+    const tot = activeOnly && obj.active_total !== undefined ? obj.active_total : obj.total;
+    return emb !== undefined && tot !== undefined && emb >= tot;
+  };
+
   let catTotal = DATA.rows_total || DATA.rows.length;
   let catEmbedded = DATA.rows.length;
-  if (ffs === 'all') {
+  if (t && byTargetStats[t]) {
+    const bt = byTargetStats[t];
+    if (ffs === 'all') {
+      catTotal = bt.total;
+      catEmbedded = bt.embedded;
+    } else if (ffs === 'active') {
+      catTotal = bt.active_total;
+      catEmbedded = bt.active_embedded;
+    } else if (bt.by_status && bt.by_status[ffs]) {
+      catTotal = bt.by_status[ffs].total;
+      catEmbedded = bt.by_status[ffs].embedded;
+    } else if (byStatusStats[ffs]) {
+      catTotal = byStatusStats[ffs].total;
+      catEmbedded = byStatusStats[ffs].embedded;
+    }
+  } else if (ffs === 'all') {
     catTotal = embedStats.total !== undefined ? embedStats.total : (DATA.rows_total || DATA.rows.length);
     catEmbedded = embedStats.embedded !== undefined ? embedStats.embedded : DATA.rows.length;
   } else if (ffs === 'active') {
@@ -4870,7 +5026,30 @@ function renderTable() {
     catTotal = byStatusStats[ffs].total;
     catEmbedded = byStatusStats[ffs].embedded;
   }
-  const isTruncated = catEmbedded < catTotal;
+
+  const activeOnly = (ffs === 'active');
+  const subsetComplete = (
+    (DATA.rows.length >= (DATA.rows_total || DATA.rows.length))
+    || (catEmbedded >= catTotal)
+    || (fkev === 'yes' && hasCompleteStat(embedStats.kev, activeOnly))
+    || (fx && hasCompleteStat(embedStats.fixed, activeOnly))
+    || (ffs !== 'all' && ffs !== 'active' && byStatusStats[ffs] && hasCompleteStat(byStatusStats[ffs], false))
+    || (t && byTargetStats[t] && (
+      hasCompleteStat(byTargetStats[t], false)
+      || (activeOnly && hasCompleteStat(byTargetStats[t], true))
+      || (ffs !== 'all' && ffs !== 'active' && byTargetStats[t].by_status && hasCompleteStat(byTargetStats[t].by_status[ffs], false))
+    ))
+    || (s && bySevStats[s] && (
+      hasCompleteStat(bySevStats[s], false)
+      || (activeOnly && hasCompleteStat(bySevStats[s], true))
+    ))
+    || (!ex && embedStats.non_excepted && (
+      hasCompleteStat(embedStats.non_excepted, false)
+      || (activeOnly && hasCompleteStat(embedStats.non_excepted, true))
+    ))
+  );
+
+  const isTruncated = !subsetComplete && (catEmbedded < catTotal);
   const truncMsg = isTruncated ? `顯示 ${catEmbedded}／共 ${catTotal} 筆，完整內容請看 CSV` : '';
   const truncEl = document.getElementById('embedTruncNotice');
   if (truncEl) {
@@ -4882,9 +5061,12 @@ function renderTable() {
       truncEl.textContent = '';
     }
   }
+  const allRowsEmbedded = DATA.rows.length >= (DATA.rows_total || DATA.rows.length);
   document.getElementById('rowCount').textContent = isTruncated
     ? `符合 ${filtered.length} 筆（${truncMsg}）`
-    : `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`;
+    : (allRowsEmbedded
+      ? `符合 ${filtered.length} 筆（內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`
+      : `符合 ${filtered.length} 筆（目前篩選已完整顯示；總表內嵌 ${DATA.rows.length}／全部 ${DATA.rows_total} 筆，完整內容見 findings.csv）`);
   document.getElementById('pageInfo').textContent = `第 ${page}／${totalPages} 頁`;
   document.getElementById('prevPage').disabled = page <= 1;
   document.getElementById('nextPage').disabled = page >= totalPages;
@@ -5036,6 +5218,33 @@ function summaryHasEngines(doc) {
   return vals.some(m => m && Array.isArray(m.engines));
 }
 
+function summaryHasCanonicalIndex(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  const dbMeta = doc.db_metadata;
+  let ub = null;
+  if (dbMeta && typeof dbMeta === 'object') {
+    ub = dbMeta.ubuntu || (dbMeta.engines && dbMeta.engines.ubuntu);
+  }
+  if (!ub && doc.ubuntu_db !== undefined) {
+    if (typeof doc.ubuntu_db === 'boolean') return doc.ubuntu_db;
+    if (typeof doc.ubuntu_db === 'object') ub = doc.ubuntu_db;
+  }
+  if (!ub || typeof ub !== 'object') return false;
+  const status = String(ub.status || ub.freshness || '').trim().toLowerCase();
+  if (['missing', 'corrupted', 'error', 'unavailable', 'none'].includes(status)) return false;
+  if (ub.present === false) return false;
+  if (status === 'ok' || status === 'stale') return true;
+  return Boolean(ub.present);
+}
+
+function buildCanonicalDiffNotice(prevHas, curHas) {
+  if (Boolean(prevHas) === Boolean(curHas)) return '';
+  const sideDesc = curHas
+    ? '本次報告已套用 Canonical 官方漏洞索引，但前次基準報告未套用（或索引損壞）'
+    : '前次基準報告已套用 Canonical 官方漏洞索引，但本次報告未套用（或索引損壞）';
+  return `注意：${sideDesc}。由於僅一方套用 Canonical 官方索引，增減數字可能源於資料來源與修補判定基準差異，而非主機環境突然惡化或改善。`;
+}
+
 const JS_SEV_ORDER = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, NEGLIGIBLE: 0, UNKNOWN: 0 };
 
 function renderUnmatchedCard(unmatchedCur, unmatchedBase) {
@@ -5084,9 +5293,20 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
   const unmatchedBase = isArr ? [] : ((diffData && diffData.unmatched_base) || []);
   const missingExcDiff = (!isArr && diffData && diffData.has_exception_diff === false)
     || diffs.some(hd => hd && !hd.schema_mismatch && hd.has_exception_diff === false);
+  const canonicalMismatch = (!isArr && diffData && diffData.canonical_index_mismatch)
+    || diffs.some(hd => hd && !hd.schema_mismatch && hd.canonical_index_mismatch);
+  let canonicalMsg = (!isArr && diffData && diffData.canonical_index_mismatch_message) || '';
+  if (!canonicalMsg && canonicalMismatch) {
+    const hdWithMsg = diffs.find(hd => hd && !hd.schema_mismatch && hd.canonical_index_mismatch_message);
+    canonicalMsg = (hdWithMsg && hdWithMsg.canonical_index_mismatch_message)
+      || '注意：本次與前次報告僅一方套用 Canonical 官方索引，增減數字可能源於資料來源差異而非環境突然惡化或改善。';
+  }
   const notice = (engineFallback
     ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
     : '')
+    + (canonicalMismatch
+      ? `<div class="note-box" style="margin-bottom:12px;border-left-color:#B07A00;background:#FFF6E5;font-weight:600;">⚠ ${esc(canonicalMsg)}</div>`
+      : '')
     + (missingExcDiff
       ? '<div class="note-box" style="margin-bottom:12px;">基準或本次報告缺少例外明細資料，無法區分例外新增或失效造成的變動。</div>'
       : '');
@@ -5259,12 +5479,18 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
   const curHasExc = Boolean(curSummary && Array.isArray(curSummary.excepted_keys));
   const prevHasExc = Boolean(prevDoc && Array.isArray(prevDoc.excepted_keys));
   const hasExcDiff = curHasExc && prevHasExc;
+  const curHasCan = summaryHasCanonicalIndex(curSummary);
+  const prevHasCan = summaryHasCanonicalIndex(prevDoc);
+  const canMismatch = Boolean(curSummary && prevDoc && typeof prevDoc === 'object' && curHasCan !== prevHasCan);
+  const canMsg = canMismatch ? buildCanonicalDiffNotice(prevHasCan, curHasCan) : '';
   const emptyRes = {
     matched: [],
     unmatched_current: [],
     unmatched_base: [],
     engine_fallback: false,
     has_exception_diff: hasExcDiff,
+    canonical_index_mismatch: canMismatch,
+    canonical_index_mismatch_message: canMsg,
     schema_mismatch: false,
     schema_mismatch_message: '',
   };
@@ -5276,6 +5502,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       unmatched_base: [],
       engine_fallback: false,
       has_exception_diff: false,
+      canonical_index_mismatch: false,
+      canonical_index_mismatch_message: '',
       schema_mismatch: true,
       schema_mismatch_message: '計算方式已更新，請以新版重新掃描作為基準',
     };
@@ -5505,6 +5733,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     unmatched_base: unmatchedBase,
     engine_fallback: engineFallback,
     has_exception_diff: hasExcDiff,
+    canonical_index_mismatch: canMismatch,
+    canonical_index_mismatch_message: canMsg,
     schema_mismatch: false,
     schema_mismatch_message: '',
   };
@@ -5527,6 +5757,8 @@ function getDefaultDiffsForEngine(eng) {
   const baseRes = {
     unmatched_current: unm.unmatched_current || [],
     unmatched_base: unm.unmatched_base || [],
+    canonical_index_mismatch: Boolean(DATA.diff_canonical_mismatch),
+    canonical_index_mismatch_message: DATA.diff_canonical_mismatch_message || '',
     schema_mismatch: Boolean(DATA.diff_schema_mismatch),
     schema_mismatch_message: DATA.diff_schema_mismatch_message || '',
   };
@@ -5821,6 +6053,13 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
     exc_notice = "" if has_exc_diff else (
         "<div class='note-box'>基準或本次報告缺少例外明細資料，無法區分例外新增或失效造成的變動。</div>"
     )
+    b_has_canonical = summary_has_canonical_index(b)
+    n_has_canonical = summary_has_canonical_index(n)
+    canonical_diff_msg = build_canonical_diff_notice(b_has_canonical, n_has_canonical)
+    canonical_notice = (
+        f"<div class='note-box'><strong>⚠ {html.escape(canonical_diff_msg)}</strong></div>"
+        if canonical_diff_msg else ""
+    )
     extra_kpis = ""
     if reentered:
         extra_kpis += f"<div class='kpi'><div class='val' style='color:#B07A00'>+{len(reentered)}</div><div>例外失效，重新列入</div></div>"
@@ -5860,7 +6099,7 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 .note-box{{background:#FFF6E5;border-left:4px solid #B07A00;padding:9px 12px;font-size:13px;margin-bottom:14px;border-radius:4px}}</style></head>
 <body><header><h1 style="margin:0;font-size:19px">兩次掃描差異比較</h1>
 <div style="font-size:12px;opacity:.85">基準：{html.escape(str(b.get('report_dir')))} → 最新：{html.escape(str(n.get('report_dir')))}｜{now_tpe()}</div></header>
-<main>{exc_notice}<div class="card"><div class="kpis">
+<main>{canonical_notice}{exc_notice}<div class="card"><div class="kpis">
 <div class="kpi"><div class="val" style="color:#0E8420">-{len(resolved)}</div><div>已解決</div></div>
 <div class="kpi"><div class="val" style="color:#C7162B">+{len(added)}</div><div>新增</div></div>
 <div class="kpi"><div class="val" style="color:#5E2750">{len(persisted)}</div><div>持續存在</div></div>
@@ -5870,6 +6109,8 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 <table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead>
 <tbody>{body_rows}</tbody></table></div>{reentered_section}{newly_exc_section}</main></body></html>"""
     _atomic_write(html_path, lambda f: f.write(diff_html_doc))
+    if canonical_diff_msg:
+        print(f"DIFF_CANONICAL_NOTICE: {canonical_diff_msg}")
     print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} reentered={len(reentered)} newly_excepted={len(newly_excepted)} html={html_path} csv={csv_path}")
 
 
