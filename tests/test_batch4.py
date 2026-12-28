@@ -352,7 +352,7 @@ class TestBatch4HostLampsAndKev(unittest.TestCase):
                         "Severity", "EngineCount", "Engines", "EPSS", "Risk",
                         "SourcePath", "Title", "Excepted", "ExceptionReason",
                         "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
-                        "SourcePackage", "FixStatus", "FixSource", "KEV", "KernelState", "AffectedPackages",
+                        "SourcePackage", "FixStatus", "FixSource", "KEV", "KernelState", "AffectedPackages", "SeveritySource",
                     ],
                 )
                 by_target = {r["Target"]: r for r in reader}
@@ -594,13 +594,13 @@ class TestBatch4P11NearestVersionAndRecommendations(unittest.TestCase):
                 idx = json.load(f)
             self.assertEqual(idx[0]["kev_total"], 3)
             self.assertEqual(idx[0]["fix_pro"], 2)
-            self.assertEqual(idx[0]["schema_version"], 2)
+            self.assertEqual(idx[0]["schema_version"], report_gen.SCHEMA_VERSION)
 
             ctx = web_console.ConsoleContext(root_dir=Path(tmp), bind="127.0.0.1", port=18473, token="")
             listed = ctx.list_reports()
             self.assertEqual(listed[0]["kev_total"], 3)
             self.assertEqual(listed[0]["fix_pro"], 2)
-            self.assertEqual(listed[0]["schema_version"], 2)
+            self.assertEqual(listed[0]["schema_version"], report_gen.SCHEMA_VERSION)
 
             # Verify HTML KPI order (first 4 cards), #fKev filter, and credibility label
             probe = """

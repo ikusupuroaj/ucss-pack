@@ -932,8 +932,8 @@ console.log(JSON.stringify({{ diff: res, html: diffBox.innerHTML }}));
                 cur_html = f.read()
 
             # summary.json checks
-            self.assertEqual(base_summary["schema_version"], 2)
-            self.assertEqual(cur_summary["schema_version"], 2)
+            self.assertEqual(base_summary["schema_version"], report_gen.SCHEMA_VERSION)
+            self.assertEqual(cur_summary["schema_version"], report_gen.SCHEMA_VERSION)
             self.assertEqual(base_summary["excepted_keys"], [
                 "host-diff|CVE-2026-1001|deb|pkg-exp",
                 "host-diff|CVE-2026-1002|deb|pkg-bad-date",

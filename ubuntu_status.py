@@ -170,6 +170,22 @@ def _extract_cves(doc: dict) -> list:
     return cves
 
 
+_UBUNTU_PRIORITY_MAP = {
+    "critical": "CRITICAL",
+    "high": "HIGH",
+    "medium": "MEDIUM",
+    "low": "LOW",
+    "negligible": "LOW",
+}
+_PRIORITY_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+
+
+def normalize_ubuntu_priority(raw: str) -> str:
+    """Normalize Canonical ubuntu_priority to CRITICAL/HIGH/MEDIUM/LOW, or '' if empty/untriaged."""
+    key = str(raw or "").strip().lower()
+    return _UBUNTU_PRIORITY_MAP.get(key, "")
+
+
 def _extract_ubuntu_priority(doc: dict) -> str:
     for item in doc.get("severity") or []:
         if not isinstance(item, dict):
@@ -509,6 +525,62 @@ class UbuntuStatusDB:
                     "modified": r["modified"],
                 })
             return out
+        except sqlite3.DatabaseError as exc:
+            self.corrupted = True
+            self.available = False
+            self.error = str(exc)
+            raise
+
+    def _pick_valid_priority(self, rows) -> str:
+        best = ""
+        best_rank = 0
+        for r in rows:
+            prio = normalize_ubuntu_priority(r["ubuntu_priority"])
+            rank = _PRIORITY_RANK.get(prio, 0)
+            if rank > best_rank:
+                best = prio
+                best_rank = rank
+        return best
+
+    def lookup_ubuntu_priority(self, release: str, source: str, cve: str) -> str:
+        """Lookup Canonical ubuntu_priority with 3-tier fallback. Pure offline read-only.
+        1) (release, source_package, cve)
+        2) same release + cve
+        3) any Ubuntu release + cve
+        Returns CRITICAL/HIGH/MEDIUM/LOW, or '' if missing/empty/untriaged (never 'UNKNOWN').
+        """
+        if not self.is_available():
+            return ""
+        cid = (cve or "").strip().upper()
+        if cid.startswith("UBUNTU-CVE-"):
+            cid = cid[len("UBUNTU-"):]
+        if not cid:
+            return ""
+        src = (source or "").strip().lower()
+        ecos = self.release_to_ecosystems(release)
+        try:
+            if ecos and src:
+                placeholders = ",".join("?" for _ in ecos)
+                sql1 = (
+                    f"SELECT DISTINCT ubuntu_priority FROM osv_records "
+                    f"WHERE cve = ? AND ecosystem IN ({placeholders}) AND source = ?;"
+                )
+                prio = self._pick_valid_priority(self._conn.execute(sql1, (cid, *ecos, src)))
+                if prio:
+                    return prio
+
+            if ecos:
+                placeholders = ",".join("?" for _ in ecos)
+                sql2 = (
+                    f"SELECT DISTINCT ubuntu_priority FROM osv_records "
+                    f"WHERE cve = ? AND ecosystem IN ({placeholders});"
+                )
+                prio = self._pick_valid_priority(self._conn.execute(sql2, (cid, *ecos)))
+                if prio:
+                    return prio
+
+            sql3 = "SELECT DISTINCT ubuntu_priority FROM osv_records WHERE cve = ?;"
+            return self._pick_valid_priority(self._conn.execute(sql3, (cid,)))
         except sqlite3.DatabaseError as exc:
             self.corrupted = True
             self.available = False

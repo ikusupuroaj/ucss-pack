@@ -33,7 +33,7 @@ import pro_probe  # noqa: E402
 import ubuntu_status  # noqa: E402
 
 REPORT_VERSION = "v0.3.8"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA_MISMATCH_MSG = "計算方式已更新，請以新版重新掃描作為基準"
 TZ_TPE = timezone(timedelta(hours=8))
 SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NEGLIGIBLE": 0, "UNKNOWN": 0}
@@ -1537,6 +1537,81 @@ def _is_temp_sbom_path(path: str) -> bool:
     return ("/raw/" in low or low.startswith("raw/")) and low.endswith(".cdx.json")
 
 
+_ENGINE_SEVERITY_ORDER = ("grype", "trivy", "osv")
+
+
+def _merge_engine_severities(base: dict, incoming: dict) -> dict:
+    """Merge per-engine severity ratings without cross-engine max()."""
+    out = dict(base) if isinstance(base, dict) else {}
+    if not isinstance(incoming, dict):
+        return out
+    for ek, raw_v in incoming.items():
+        if not ek:
+            continue
+        if ek == "osv_ubuntu":
+            ev = ubuntu_status.normalize_ubuntu_priority(raw_v)
+            if not ev:
+                continue
+            prev_ev = ubuntu_status.normalize_ubuntu_priority(out.get(ek) or "")
+            if not prev_ev or SEV_ORDER.get(ev, 0) > SEV_ORDER.get(prev_ev, 0):
+                out[ek] = ev
+        else:
+            ev = norm_sev(raw_v or "")
+            prev_ev = norm_sev(out.get(ek) or "") if ek in out else ""
+            if not prev_ev or prev_ev == "UNKNOWN":
+                out[ek] = ev
+            elif ev != "UNKNOWN" and SEV_ORDER.get(ev, 0) > SEV_ORDER.get(prev_ev, 0):
+                out[ek] = ev
+    return out
+
+
+def _pick_engine_severity(eng_sevs: dict) -> tuple:
+    """Pick severity using fixed engine precedence: Grype > Trivy > OSV."""
+    if isinstance(eng_sevs, dict):
+        for eng in _ENGINE_SEVERITY_ORDER:
+            sv = norm_sev(eng_sevs.get(eng) or "")
+            if sv != "UNKNOWN":
+                return (sv, eng)
+    return ("UNKNOWN", "unknown")
+
+
+def resolve_unified_severity(rec: dict, ubuntu_info=None, ubuntu_db=None) -> tuple:
+    """Resolve unified (severity, severity_source) for a finding record.
+    - Ubuntu deb packages (is_ubuntu and eco_group == 'deb'):
+      1. Local Canonical SQLite ubuntu_priority -> (sev, 'canonical')
+      2. engine_severities['osv_ubuntu'] -> (sev, 'canonical')
+      3. Engine precedence Grype > Trivy > OSV -> (sev, engine)
+      4. ('UNKNOWN', 'unknown')
+    - Non-Ubuntu packages (RPM, APK, PyPI, npm, etc.):
+      1. Engine precedence Grype > Trivy > OSV -> (sev, engine)
+      2. ('UNKNOWN', 'unknown')
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    uinfo = ubuntu_info if isinstance(ubuntu_info, dict) else {}
+    is_ubuntu = bool(uinfo.get("is_ubuntu"))
+    ubuntu_release = str(uinfo.get("release") or "").strip()
+    eco_group = str(rec.get("eco_group") or "unknown").strip().lower()
+    eng_sevs = rec.get("engine_severities") if isinstance(rec.get("engine_severities"), dict) else {}
+
+    if is_ubuntu and eco_group == "deb":
+        if ubuntu_db is not None and not getattr(ubuntu_db, "corrupted", False) and ubuntu_db.is_available():
+            src_pkg = str(rec.get("source_package") or "").strip().lower()
+            cid = str(rec.get("id") or "").strip()
+            try:
+                raw_prio = ubuntu_db.lookup_ubuntu_priority(ubuntu_release, src_pkg, cid)
+            except sqlite3.DatabaseError:
+                raw_prio = ""
+            prio = ubuntu_status.normalize_ubuntu_priority(raw_prio)
+            if prio:
+                return (prio, "canonical")
+
+        osv_u = ubuntu_status.normalize_ubuntu_priority(eng_sevs.get("osv_ubuntu") or "")
+        if osv_u:
+            return (osv_u, "canonical")
+
+    return _pick_engine_severity(eng_sevs)
+
+
 def _merge_finding_record(findings: dict, key: tuple, src: dict):
     """Merge a normalized finding record dict into findings."""
     rec = findings.get(key)
@@ -1561,8 +1636,17 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
     if fv and (is_meta or is_valid_fixed(fv, ver, use_dpkg=use_dpkg)) and fv not in src_cands:
         src_cands.append(fv)
 
+    src_eng_sevs = _merge_engine_severities({}, src.get("engine_severities"))
+    if not src_eng_sevs and len(src.get("engines") or ()) == 1:
+        only_eng = next(iter(src["engines"]))
+        if only_eng:
+            src_eng_sevs[only_eng] = norm_sev(sev)
+
     if rec is None:
         init_fv, _ = select_nearest_fixed(src_cands, ver, use_dpkg=use_dpkg, is_meta=is_meta)
+        init_sev, _ = _pick_engine_severity(src_eng_sevs)
+        if init_sev == "UNKNOWN" and norm_sev(sev) != "UNKNOWN" and not src_eng_sevs:
+            init_sev = norm_sev(sev)
         rec = {
             "target": src["target"],
             "id": src["id"],
@@ -1579,7 +1663,8 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "fixed_version": init_fv if is_fixed else "",
             "fixed": is_fixed,
             "kev": bool(src.get("kev")),
-            "severity": sev,
+            "severity": init_sev,
+            "engine_severities": src_eng_sevs,
             "epss": epss,
             "risk": risk,
             "ecos": set(),
@@ -1599,8 +1684,10 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             rec["package"] = pkg_clean
         if not rec["title"] and title:
             rec["title"] = title
-        if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(rec["severity"], 0):
-            rec["severity"] = sev
+        rec["engine_severities"] = _merge_engine_severities(rec.get("engine_severities"), src_eng_sevs)
+        picked_sev, _ = _pick_engine_severity(rec["engine_severities"])
+        if picked_sev != "UNKNOWN":
+            rec["severity"] = picked_sev
         rec["epss"] = max(rec["epss"], epss)
         rec["risk"] = max(rec["risk"], risk)
         if not src.get("source_inferred", True) and rec.get("source_inferred", True):
@@ -1680,6 +1767,7 @@ def _merge_finding(
     fixed_candidates: list = None,
     kev: bool = False,
     source_ctx: dict = None,
+    extra_engine_severities: dict = None,
 ):
     """Merge a scanner finding into staged findings keyed by (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)."""
     eco_group = normalize_ecosystem(eco, purl=purl)
@@ -1740,6 +1828,13 @@ def _merge_finding(
             "fixed_version": fv,
             "fixed_candidates": list(cands),
         }
+    eng_sevs = {}
+    if engine:
+        eng_sevs[engine] = norm_sev(sev)
+    if isinstance(extra_engine_severities, dict):
+        for ek, ev in extra_engine_severities.items():
+            if ek and ev:
+                eng_sevs[ek] = ev
     src = {
         "target": target,
         "id": cid,
@@ -1757,6 +1852,7 @@ def _merge_finding(
         "fixed": bool(is_fixed),
         "kev": bool(kev),
         "severity": sev,
+        "engine_severities": eng_sevs,
         "epss": epss,
         "risk": risk,
         "ecos": {eco} if eco else set(),
@@ -1992,10 +2088,18 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                 fixed_candidates = []
                 seen_ov = set()
                 title = ""
+                osv_ubuntu_sev = ""
                 for gid in gids:
                     v = vulns_by_id.get(gid) or {}
                     if not title and v.get("summary"):
                         title = str(v.get("summary")).strip()[:260]
+                    for sev_item in v.get("severity") or []:
+                        if not isinstance(sev_item, dict):
+                            continue
+                        if str(sev_item.get("type") or "").strip().lower() == "ubuntu":
+                            cand_u = ubuntu_status.normalize_ubuntu_priority(sev_item.get("score") or "")
+                            if cand_u and SEV_ORDER.get(cand_u, 0) > SEV_ORDER.get(osv_ubuntu_sev, 0):
+                                osv_ubuntu_sev = cand_u
                     for aff in v.get("affected") or []:
                         aff_pkg = aff.get("package") or {}
                         aff_eco = str(aff_pkg.get("ecosystem") or "").strip()
@@ -2032,6 +2136,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                     fix_state=("fixed" if fixed_ver else "unknown"),
                     fixed_candidates=fixed_candidates,
                     source_ctx=source_ctx,
+                    extra_engine_severities={"osv_ubuntu": osv_ubuntu_sev} if osv_ubuntu_sev else None,
                 )
     raw_totals[(target, "osv")] = total_groups
     engine_counts["osv"] += total_groups
@@ -2116,7 +2221,7 @@ def _aggregate_by_source(raw_records: list) -> list:
         all_ecos = set()
         all_paths = []
         engine_fix_details = {}
-        best_sev = "UNKNOWN"
+        merged_engine_sevs = {}
         max_epss = 0.0
         max_risk = 0.0
         title = ""
@@ -2127,6 +2232,13 @@ def _aggregate_by_source(raw_records: list) -> list:
         for it in items:
             all_engines.update(it.get("engines") or ())
             all_ecos.update(it.get("ecos") or ())
+            it_eng_sevs = it.get("engine_severities")
+            if isinstance(it_eng_sevs, dict) and it_eng_sevs:
+                merged_engine_sevs = _merge_engine_severities(merged_engine_sevs, it_eng_sevs)
+            elif len(it.get("engines") or ()) == 1 and it.get("severity"):
+                only_eng = next(iter(it["engines"]))
+                if only_eng:
+                    merged_engine_sevs = _merge_engine_severities(merged_engine_sevs, {only_eng: it["severity"]})
             for eng_k, det_v in (it.get("engine_fix_details") or {}).items():
                 prev_det = engine_fix_details.get(eng_k)
                 if prev_det is None:
@@ -2149,15 +2261,16 @@ def _aggregate_by_source(raw_records: list) -> list:
             for sp in it.get("source_paths") or ():
                 if sp and sp not in all_paths:
                     all_paths.append(sp)
-            sev = it.get("severity") or "UNKNOWN"
-            if SEV_ORDER.get(sev, 0) > SEV_ORDER.get(best_sev, 0):
-                best_sev = sev
             max_epss = max(max_epss, float(it.get("epss") or 0.0))
             max_risk = max(max_risk, float(it.get("risk") or 0.0))
             if not title and it.get("title"):
                 title = it["title"]
             if not it.get("is_meta") and not it.get("source_inferred", True) and it.get("source_version"):
                 src_ver = it["source_version"]
+
+        best_sev, _ = _pick_engine_severity(merged_engine_sevs)
+        if best_sev == "UNKNOWN" and not merged_engine_sevs:
+            best_sev = norm_sev(rep.get("severity") or "")
 
         # Aggregate fixed candidates & KEV across items (prefer non-meta items if available)
         rep_ver = rep.get("version") or ""
@@ -2209,6 +2322,7 @@ def _aggregate_by_source(raw_records: list) -> list:
             "cross_major": bool(cross_major),
             "kev": kev_flag,
             "severity": best_sev,
+            "engine_severities": merged_engine_sevs,
             "epss": max_epss,
             "risk": max_risk,
             "ecos": all_ecos,
@@ -3585,6 +3699,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     ubuntu_db_corrupted = bool(getattr(udb, "corrupted", False))
     ubuntu_db_error = str(getattr(udb, "error", "") or "") if ubuntu_db_corrupted else ""
     try:
+        raw_rec_by_row = {}
+
         def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
             nonlocal ubuntu_db_corrupted, ubuntu_db_error
             uinfo = ubuntu_targets.get(rec["target"]) or {"is_ubuntu": False, "release": ""}
@@ -3598,6 +3714,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 ubuntu_db_corrupted = True
                 if not ubuntu_db_error:
                     ubuntu_db_error = str(fix_res.get("db_error") or getattr(udb, "error", "") or "sqlite3.DatabaseError")
+            sev, sev_source = resolve_unified_severity(rec, uinfo, udb)
+            if getattr(udb, "corrupted", False):
+                ubuntu_db_corrupted = True
+                if not ubuntu_db_error:
+                    ubuntu_db_error = str(getattr(udb, "error", "") or "sqlite3.DatabaseError")
             fix_status = fix_res["fix_status"]
             fix_source = fix_res["fix_source"]
             eff_fixed = bool(fix_res["fixed"]) and fix_status in ("available", "pro")
@@ -3631,7 +3752,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 }
                 exc = {}
             eng_list = sorted(rec["engines"])
-            return {
+            item = {
                 "target": rec["target"],
                 "id": rec["id"],
                 "eco_group": rec.get("eco_group") or "unknown",
@@ -3657,7 +3778,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "fix_note": fix_note,
                 "ubuntu_priority": fix_res.get("ubuntu_priority") or "",
                 "engine_fix_summary": fix_res.get("engine_fix_summary") or "",
-                "severity": rec["severity"],
+                "severity": sev,
+                "severity_source": sev_source,
                 "epss": round(rec["epss"], 4),
                 "risk": round(rec["risk"], 2),
                 "ecos": sorted(rec["ecos"]),
@@ -3679,6 +3801,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "exception_ticket": str(exc.get("ticket") or "").strip(),
                 "exception_status": str(exc.get("status") or "").strip(),
             }
+            raw_rec_by_row[id(item)] = rec
+            return item
 
         # Step 4: Evaluate fix status & exceptions
         rows = []
@@ -3702,6 +3826,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                     item["cross_major"] = False
                     item["cross_major_note"] = ""
                     item["ubuntu_priority"] = ""
+                    orig_rec = raw_rec_by_row.get(id(item))
+                    if orig_rec is not None:
+                        item["severity"], item["severity_source"] = resolve_unified_severity(orig_rec, uinfo, None)
                     if was_not_affected:
                         exc_eval = evaluate_exception(
                             exc_list,
@@ -3736,6 +3863,9 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                     item["cross_major"] = False
                     item["cross_major_note"] = ""
                     item["ubuntu_priority"] = ""
+                    orig_rec = raw_rec_by_row.get(id(item))
+                    if orig_rec is not None:
+                        item["severity"], item["severity_source"] = resolve_unified_severity(orig_rec, uinfo, None)
 
         ubuntu_db_available = bool(udb.is_available()) and (not ubuntu_db_corrupted)
         exc_hit_count = sum(1 for item in rows if item["excepted"])
@@ -3759,6 +3889,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "SourcePath", "Title", "Excepted", "ExceptionReason",
             "ExceptionStatus", "ExceptionApprover", "ExceptionTicket",
             "SourcePackage", "FixStatus", "FixSource", "KEV", "KernelState", "AffectedPackages",
+            "SeveritySource",
         ])
         for r in rows + other_kernel_rows:
             kev_cell = "未確認" if not r.get("kev_checked") else ("yes" if r.get("kev") else "no")
@@ -3771,6 +3902,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 csv_safe(r["exception_status"]), csv_safe(r["exception_approver"]), csv_safe(r["exception_ticket"]),
                 csv_safe(r["source_package"]), csv_safe(r["fix_status"]), csv_safe(r["fix_source"]),
                 kev_cell, csv_safe(r["kernel_state"]), csv_safe(r["affected_packages_str"]),
+                csv_safe(r.get("severity_source") or "unknown"),
             ])
 
     _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
@@ -4014,6 +4146,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "pkg_key": pkg_key,
                 "affected_packages": list(r.get("affected_packages") or [r["package"]]),
                 "severity": r["severity"],
+                "severity_source": r.get("severity_source") or "unknown",
                 "fixed": r["fixed"],
                 "fixed_version": r["fixed_version"],
                 "fixed_candidates": list(r.get("fixed_candidates") or []),
@@ -4032,6 +4165,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         else:
             if SEV_ORDER.get(r["severity"], 0) > SEV_ORDER.get(existing["severity"], 0):
                 existing["severity"] = r["severity"]
+                existing["severity_source"] = r.get("severity_source") or existing.get("severity_source") or "unknown"
             if r.get("kev"):
                 existing["kev"] = True
             existing_cands = list(existing.get("fixed_candidates") or [])
@@ -4388,6 +4522,7 @@ footer a { color:var(--aub2); }
       <div class="kpis" id="kpiBox"></div>
       <div id="proSummary" style="margin-bottom:12px;"></div>
       <div id="overviewAlerts"></div>
+      <div class="explain-box" style="margin:10px 0 12px;">Ubuntu 套件採用 Canonical 評級，可能與 NVD 分數不同。</div>
       <div class="charts" id="chartsBox"></div>
     </div>
     <div class="card">
@@ -4482,6 +4617,7 @@ footer a { color:var(--aub2); }
     </div>
     <div class="card">
       <h2>漏洞明細（點任一列可看說明）</h2>
+      <div class="explain-box" style="margin:0 0 12px;">Ubuntu 套件採用 Canonical 評級，可能與 NVD 分數不同。</div>
       <div class="pill-bar" id="engFilterBar" role="group" aria-label="依掃描工具篩選">
         <span class="small">掃描工具：</span>
         <button type="button" class="pill-btn active" data-eng="all">全部</button>
@@ -5010,6 +5146,13 @@ function fmtKevCell(r) {
   if (r.kev) return '<span class="pill crit">已知遭利用</span>';
   return '<span class="small">否</span>';
 }
+const SEV_SOURCE_TEXT = {
+  canonical: 'Canonical',
+  grype: 'Grype',
+  trivy: 'Trivy',
+  osv: 'OSV',
+  unknown: '未確認',
+};
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
 let page = 1; const PAGE_SIZE = 50; let filtered = []; let engFilterMode = 'all';
@@ -5153,20 +5296,21 @@ function renderTable() {
     const srcLabel = r.source_package ? `${esc(r.eco_group || 'unknown')} / ${esc(r.source_package)}${r.source_inferred ? '（推測）' : ''}` : '-';
     const multiPkgHint = pkgsList.length > 1 ? ` <span class="pill eng">共 ${pkgsList.length} 套件</span>` : '';
     const kevTxt = r.kev_checked === false ? '未確認（未執行 Grype）' : (r.kev ? '是（已知遭利用）' : '否');
+    const sevSrcTxt = SEV_SOURCE_TEXT[r.severity_source] || r.severity_source || '';
     return `
     <tr class="data-row" data-idx="${start + i}">
       <td class="wrap-any">${esc(r.target)}</td>
       <td class="mono wrap-any"><div>${esc(r.id)}</div>${excTags ? `<div class="tag-list">${excTags}</div>` : ''}</td>
       <td class="mono wrap-any">${esc(r.package)}${multiPkgHint}<br><span class="small">${esc(r.version)}</span></td>
       <td class="mono wrap-any">${fmtFixCell(r)}</td>
-      <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span></td>
+      <td><span class="sev ${esc(r.severity)}">${esc(r.severity)}</span>${sevSrcTxt ? `<div class="small" style="margin-top:3px;">${esc(sevSrcTxt)}</div>` : ''}</td>
       <td>${fmtKevCell(r)}</td>
       <td><span class="pill eng">可信度 ${r.engine_count}/3</span><div class="small wrap-any" style="margin-top:3px;">${esc(r.engines.join(', '))}</div></td>
       <td class="small wrap-any">${r.epss ? (r.epss*100).toFixed(2)+'%' : '-'} / ${r.risk ? r.risk.toFixed(2) : '-'}</td>
     </tr>
     <tr class="detail-row" id="det-${start+i}" style="display:none;"><td colspan="8">
       <strong>說明：</strong>${esc(r.title || '無摘要說明。')}
-      <div style="margin-top:4px;"><strong>已知遭利用：</strong>${esc(kevTxt)}｜<strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.cross_major ? `｜<span class="small" style="color:var(--warn);">${esc(r.cross_major_note || '跨主版本，請先測試相容性')}</span>` : ''}${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
+      <div style="margin-top:4px;"><strong>嚴重度來源：</strong>${esc(sevSrcTxt || '未確認')}｜<strong>已知遭利用：</strong>${esc(kevTxt)}｜<strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.cross_major ? `｜<span class="small" style="color:var(--warn);">${esc(r.cross_major_note || '跨主版本，請先測試相容性')}</span>` : ''}${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
@@ -5551,7 +5695,7 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     schema_mismatch_message: '',
   };
   if (!curSummary || !prevDoc || typeof prevDoc !== 'object') return emptyRes;
-  if (curSummary.schema_version !== 2 || prevDoc.schema_version !== 2) {
+  if (curSummary.schema_version !== __SCHEMA_VERSION__ || prevDoc.schema_version !== __SCHEMA_VERSION__) {
     return {
       matched: [],
       unmatched_current: [],
@@ -5991,7 +6135,7 @@ diffReset.addEventListener('click', () => {
 </script>
 </body>
 </html>"""
-    html_doc = html_template.replace("__REPORT_VERSION__", REPORT_VERSION).replace("__PAYLOAD__", payload)
+    html_doc = html_template.replace("__REPORT_VERSION__", REPORT_VERSION).replace("__SCHEMA_VERSION__", str(SCHEMA_VERSION)).replace("__PAYLOAD__", payload)
     html_path = os.path.join(report_dir, "report.html")
     _atomic_write(html_path, lambda f: f.write(html_doc))
     print(f"REPORT_OK: {html_path}")

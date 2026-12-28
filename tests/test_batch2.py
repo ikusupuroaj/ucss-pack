@@ -323,7 +323,7 @@ class TestBatch2EcosystemAndSourceResolution(unittest.TestCase):
             with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
                 data = _extract_embedded_data(f.read())
 
-            self.assertEqual(summary["schema_version"], 2)
+            self.assertEqual(summary["schema_version"], report_gen.SCHEMA_VERSION)
             # 1 linux-kvm CVE + 1 django CVE + 1 ruamel-yaml CVE = 3 active findings
             self.assertEqual(summary["kpis"]["active_findings"], 3)
             self.assertEqual(
@@ -462,18 +462,18 @@ console.log(JSON.stringify({{ diff: res, status: diffStatus.textContent, html: d
             with open(idx_path, encoding="utf-8") as f:
                 idx_entries = json.load(f)
             by_dir = {e["dir"]: e for e in idx_entries}
-            self.assertEqual(by_dir["20261224-001125"]["schema_version"], 2)
+            self.assertEqual(by_dir["20261224-001125"]["schema_version"], report_gen.SCHEMA_VERSION)
             self.assertEqual(by_dir["20261220-001000"]["schema_version"], 1)
 
             ctx = web_console.ConsoleContext(root_dir=Path(tmp), bind="127.0.0.1", port=8080, token=None)
             listed = {r["dir"]: r for r in ctx.list_reports()}
-            self.assertEqual(listed["20261224-001125"]["schema_version"], 2)
+            self.assertEqual(listed["20261224-001125"]["schema_version"], report_gen.SCHEMA_VERSION)
             self.assertEqual(listed["20261220-001000"]["schema_version"], 1)
 
             # Fallback scan without index.json also preserves schema_version
             os.remove(idx_path)
             listed_fallback = {r["dir"]: r for r in ctx.list_reports()}
-            self.assertEqual(listed_fallback["20261224-001125"]["schema_version"], 2)
+            self.assertEqual(listed_fallback["20261224-001125"]["schema_version"], report_gen.SCHEMA_VERSION)
             self.assertEqual(listed_fallback["20261220-001000"]["schema_version"], 1)
 
     def test_acceptance_14_kernel_separation_and_reboot_required(self):
@@ -943,10 +943,10 @@ class TestBatch2FixesAndEdgeCases(unittest.TestCase):
                     },
                 }, f, ensure_ascii=False)
 
-            # host-b latest baseline is schema_version 2
+            # host-b latest baseline is current schema_version
             with open(os.path.join(v2_dir, "summary.json"), "w", encoding="utf-8") as f:
                 json.dump({
-                    "schema_version": 2,
+                    "schema_version": report_gen.SCHEMA_VERSION,
                     "generated_at": "2026-12-22 00:10:00 CST (+0800)",
                     "report_dir": "20261222-001000",
                     "targets": ["host-b"],
