@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# ucss-pack v0.3.8
+# ucss-pack v0.3.9
 # Blue-background TUI (whiptail/dialog) kept visible during install/update/scan via --gauge.
 # Dynamic paths relative to $PACK_DIR — works anywhere and as non-root user.
 set -euo pipefail
 
-VERSION="0.3.8"
+VERSION="0.3.9"
 SKIP_WELCOME=0
 _TEMP_PATHS=()
 cleanup_temps() {

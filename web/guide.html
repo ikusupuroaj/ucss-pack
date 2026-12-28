@@ -1086,6 +1086,20 @@
           <p class="muted-note">Canonical 官方資料只涵蓋 Ubuntu。其他系統的修補狀態，以掃描工具的結果為準。</p>
         </div>
       </details>
+      <details class="ref-box">
+        <summary>嚴重度等級怎麼來的？（嚴重度來源 <code>SeveritySource</code>）</summary>
+        <div class="ref-body">
+          <p class="muted-note"><strong>Ubuntu 系統套件</strong>優先採用 <strong>Canonical 官方評級</strong>（可能與 NVD CVSS 分數不同）；若官方尚未評級，再依序採用掃描工具結果。</p>
+          <p class="muted-note"><strong>非 Ubuntu 套件</strong>（例如 Rocky、Alpine 或 Python／Node 相依套件）採固定順序 <code>Grype &gt; Trivy &gt; OSV</code>。</p>
+          <p class="muted-note">報告明細與下載的 CSV 最後一欄（<code>SeveritySource</code>）都會標示每一筆的等級來源。</p>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>什麼是「已撤銷 CVE」？為什麼不計入待處理？</summary>
+        <div class="ref-body">
+          <p class="muted-note">OSV 資料庫標記已撤銷（<code>withdrawn</code> 或 <code>Rejected reason</code>）的漏洞不計入待處理數量，也不影響主機燈號；總覽會另外列出筆數，如需查證可在明細的修補狀態下拉選單切換「已撤銷 CVE（不計入待處理）」查看。</p>
+        </div>
+      </details>
     </section>
 
     <!-- 步驟 11 -->
@@ -1128,6 +1142,7 @@
         <summary>修完之後，怎麼確認有變少？</summary>
         <div class="ref-body">
           <p class="muted-note">重新採集並掃描，再到「與上次比較」頁籤選擇要比較的報告。漏洞資料庫更新也會讓數字變動，不一定是主機變差。</p>
+          <p class="muted-note"><strong>新舊報告比較限制</strong>：本版調整了嚴重度評級方式（<code>schema_version=3</code>），與舊版格式產出的報告不可直接比較（畫面會顯示提醒）；預設會優先選用相同掃描模式（線上對線上、離線對離線）的報告作為基準，若手動挑選跨線上／離線報告比較也會顯示提醒。</p>
       <figure class="shot-figure">
         <button class="shot-trigger" type="button" data-zoom-src="/assets/step-report-diff.png" data-zoom-alt="與上次比較頁籤，逐台列出新增與已解決的漏洞">
           <img src="/assets/step-report-diff.png" alt="與上次比較頁籤，逐台列出新增與已解決的漏洞">

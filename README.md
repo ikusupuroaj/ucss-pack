@@ -1,4 +1,4 @@
-# ucss-pack v0.3.8 (Ubuntu Multi-Scanner Pack)
+# ucss-pack v0.3.9 (Ubuntu Multi-Scanner Pack)
 
 A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
 
@@ -56,7 +56,7 @@ chmod +x scanpack.sh collector.py report_gen.py web_console.py
 ./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
 ./scanpack.sh --skip-welcome   # Jump straight to the main menu
 ./scanpack.sh --help           # Show CLI help without entering TUI
-./scanpack.sh --version        # Print ucss-pack v0.3.8
+./scanpack.sh --version        # Print ucss-pack v0.3.9
 ```
 
 Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
@@ -134,6 +134,12 @@ python3 ubuntu_status.py info        # show index status and data date
 
 Canonical data covers Ubuntu only. For non-Ubuntu hosts (and non-deb packages) the scanner engines' results are used.
 
+### 嚴重度來源、已撤銷 CVE 與新舊報告比較限制
+
+- **嚴重度來源（`SeveritySource`）**：Ubuntu 套件（`deb`）優先採用 Canonical 官方評級（可能與 NVD CVSS 分數不同），若 Canonical 為 `untriaged` 或無紀錄則依序退回掃描引擎；非 Ubuntu 套件（RPM、APK、PyPI、npm 等）採固定順序 `Grype > Trivy > OSV`。報告明細與 `findings.csv` 最後一欄（`SeveritySource`）皆標示等級來源。
+- **已撤銷 CVE**：OSV 標記已撤銷（`withdrawn` 或 `Rejected reason`／`** REJECT **`）且無其他有效群組或引擎回報之項目，不計入待處理數量與主機燈號，另外於 KPI 列出筆數並可於明細篩選「已撤銷 CVE（不計入待處理）」查看（`findings.csv` 中 `FixStatus` 為 `rejected`）。
+- **新舊報告比較限制**：評級方式變更（`schema_version=3`）後，與舊版報告（`schema_version < 3`）不可直接比較，系統會顯示提醒並停止比較；預設比較基準優先選擇同掃描模式（線上對線上、離線對離線）的報告，若跨線上／離線比較會顯示提醒。
+
 > **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**. v0.3.5 also needs Trivy 0.63 or newer, so update the tools before scanning.
 
 ### 客戶是否已啟用 Ubuntu Pro
@@ -167,7 +173,7 @@ python3 collector.py collect
 Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
 
 - `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
-- `scanpack.sh --version` — Print `ucss-pack v0.3.8` and exit 0
+- `scanpack.sh --version` — Print `ucss-pack v0.3.9` and exit 0
 - `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
 - `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
 - `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
