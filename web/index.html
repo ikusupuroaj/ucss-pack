@@ -2403,9 +2403,9 @@
         const csvUrl = `/reports/${encodedDir}/findings.csv`;
         const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '—';
         const kevSummary = formatKevSummaryText(r);
-        const modeBadge = r.scan_mode === 'offline'
-          ? '<span class="p-badge p-badge--warning">Offline</span>'
-          : '<span class="p-badge p-badge--info">Online</span>';
+        const modeBadge = String(r.scan_mode || '').trim().toLowerCase() === 'offline'
+          ? '<span class="p-badge p-badge--warning">[離線] Offline</span>'
+          : '<span class="p-badge p-badge--info">[線上] Online</span>';
         const dirArg = JSON.stringify(dir).replace(/"/g, '&quot;');
         const genAt = String(r.generated_at || '');
         const genCompact = genAt.replace(/\s*CST\s*\(\+0800\)$/, '');
@@ -2452,11 +2452,12 @@
         const dir = r.dir;
         const url = `/reports/${encodeURIComponent(dir)}/report.html`;
         const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '報告';
+        const modeTag = String(r.scan_mode || '').trim().toLowerCase() === 'offline' ? '[離線]' : '[線上]';
         const activeCls = state.activeReportDir === dir ? ' active' : '';
         return `<div class="sidebar-report-row${activeCls}" onclick="openReportInViewer(${JSON.stringify(dir).replace(/"/g, '&quot;')})">
           <div class="sidebar-report-main">
             <div class="sidebar-report-ts">${esc(dir)}</div>
-            <div class="sidebar-report-meta">${esc(hostsStr)} · 高風險 ${r.high_fixable ?? 0}</div>
+            <div class="sidebar-report-meta">${modeTag} · ${esc(hostsStr)} · 高風險 ${r.high_fixable ?? 0}</div>
           </div>
           <a class="icon-link-btn" href="${url}" target="_blank" rel="noopener" title="在新視窗開啟（可並排比較）" onclick="event.stopPropagation()">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>

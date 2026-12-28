@@ -84,6 +84,13 @@ def get_scan_mode() -> str:
     return "offline" if val in ("1", "true", "yes", "offline") else "online"
 
 
+def normalize_scan_mode(val) -> str:
+    """Normalize a scan_mode string or summary dict to 'online', 'offline', or ''."""
+    raw = val.get("scan_mode") if isinstance(val, dict) else val
+    s = str(raw or "").strip().lower()
+    return s if s in ("online", "offline") else ""
+
+
 def _scanner_db_date(engine: str) -> str:
     """Trivy/Grype 漏洞資料庫日期（YYYY-MM-DD）；只看資料庫檔本身，掃描快取不算。取不到回空字串。"""
     var, name = {"trivy": ("TRIVY_CACHE_DIR", "trivy.db"), "grype": ("GRYPE_DB_CACHE_DIR", "vulnerability.db")}[engine]
@@ -3291,6 +3298,19 @@ def build_canonical_diff_notice(prev_has_canonical: bool, cur_has_canonical: boo
     )
 
 
+def build_scan_mode_diff_notice(cur_summary, base_summary) -> str:
+    """Return warning message when both compared reports have explicit, differing scan modes."""
+    cur_mode = normalize_scan_mode(cur_summary)
+    base_mode = normalize_scan_mode(base_summary)
+    if not cur_mode or not base_mode or cur_mode == base_mode:
+        return ""
+    mode_label = {"online": "線上掃描", "offline": "離線掃描"}
+    return (
+        f"注意：本次為{mode_label[cur_mode]}、基準為{mode_label[base_mode]}，"
+        "兩者使用的漏洞資料來源與快照時間不同，差異筆數可能包含模式差異而非環境實際變化。"
+    )
+
+
 def _norm_cp_from_key(full_key: str) -> tuple:
     parts = full_key.split("|")
     if len(parts) >= 4:
@@ -3458,6 +3478,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         "has_exception_diff": cur_has_exc,
         "canonical_index_mismatch": False,
         "canonical_index_mismatch_message": "",
+        "mode_mismatch": False,
+        "mode_mismatch_message": "",
         "schema_mismatch": False,
         "schema_mismatch_message": "",
     }
@@ -3484,7 +3506,18 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
     if not prev_docs:
         return empty_res
 
-    prev_docs.sort(key=lambda d: (d.get("generated_at") or "", d.get("report_dir") or ""), reverse=True)
+    cur_mode = normalize_scan_mode(cur_summary)
+    if is_dir_source and cur_mode:
+        prev_docs.sort(
+            key=lambda d: (
+                1 if normalize_scan_mode(d) == cur_mode else 0,
+                d.get("generated_at") or "",
+                d.get("report_dir") or "",
+            ),
+            reverse=True,
+        )
+    else:
+        prev_docs.sort(key=lambda d: (d.get("generated_at") or "", d.get("report_dir") or ""), reverse=True)
     if not is_dir_source and prev_docs[0].get("schema_version") != SCHEMA_VERSION:
         return {
             "matched": [],
@@ -3493,6 +3526,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             "has_exception_diff": False,
             "canonical_index_mismatch": False,
             "canonical_index_mismatch_message": "",
+            "mode_mismatch": False,
+            "mode_mismatch_message": "",
             "schema_mismatch": True,
             "schema_mismatch_message": SCHEMA_MISMATCH_MSG,
         }
@@ -3611,6 +3646,9 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         prev_has_canonical = summary_has_canonical_index(matched_doc)
         host_canonical_mismatch = (cur_has_canonical != prev_has_canonical)
         host_canonical_msg = build_canonical_diff_notice(prev_has_canonical, cur_has_canonical)
+        prev_scan_mode = normalize_scan_mode(matched_doc)
+        host_mode_msg = build_scan_mode_diff_notice(cur_summary, matched_doc)
+        host_mode_mismatch = bool(host_mode_msg)
         entry = {
             "target": tname,
             "target_uid": uid,
@@ -3624,6 +3662,10 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
             "prev_has_canonical": prev_has_canonical,
             "canonical_index_mismatch": host_canonical_mismatch,
             "canonical_index_mismatch_message": host_canonical_msg,
+            "cur_scan_mode": cur_mode,
+            "prev_scan_mode": prev_scan_mode,
+            "mode_mismatch": host_mode_mismatch,
+            "mode_mismatch_message": host_mode_msg,
             "has_engine_diff": has_engine_diff,
             "by_engine": by_engine,
             "pkg_diff_available": bool(cpkgs and ppkgs),
@@ -3704,6 +3746,19 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         if cur_has_canonical != lp_has_canonical:
             canonical_mismatch = True
             canonical_mismatch_msg = build_canonical_diff_notice(lp_has_canonical, cur_has_canonical)
+    mode_mismatch = False
+    mode_mismatch_msg = ""
+    if v2_results:
+        for h in v2_results:
+            if h.get("mode_mismatch"):
+                mode_mismatch = True
+                mode_mismatch_msg = h.get("mode_mismatch_message") or ""
+                break
+    elif not all_matched_v1 and latest_prev.get("schema_version") == SCHEMA_VERSION:
+        msg = build_scan_mode_diff_notice(cur_summary, latest_prev)
+        if msg:
+            mode_mismatch = True
+            mode_mismatch_msg = msg
     return {
         "matched": results,
         "unmatched_current": unmatched_current,
@@ -3711,6 +3766,8 @@ def build_per_host_diff(cur_summary: dict, prev_source: str) -> dict:
         "has_exception_diff": all(h["has_exception_diff"] for h in v2_results) if v2_results else cur_has_exc,
         "canonical_index_mismatch": canonical_mismatch,
         "canonical_index_mismatch_message": canonical_mismatch_msg,
+        "mode_mismatch": mode_mismatch,
+        "mode_mismatch_message": mode_mismatch_msg,
         "schema_mismatch": all_matched_v1,
         "schema_mismatch_message": SCHEMA_MISMATCH_MSG if all_matched_v1 else "",
     }
@@ -3731,7 +3788,7 @@ def update_reports_index(reports_root: str):
         entry = {
             "dir": dname,
             "generated_at": doc.get("generated_at") or "",
-            "scan_mode": doc.get("scan_mode") or "online",
+            "scan_mode": normalize_scan_mode(doc.get("scan_mode")) or "online",
             "schema_version": doc.get("schema_version") or 1,
             "db_metadata": compact_db_metadata(doc.get("db_metadata") or {}),
             "hosts": doc.get("targets") or [],
@@ -4668,6 +4725,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "diff_unmatched": diff_unmatched,
         "diff_canonical_mismatch": bool(diff_res.get("canonical_index_mismatch")),
         "diff_canonical_mismatch_message": diff_res.get("canonical_index_mismatch_message") or "",
+        "diff_mode_mismatch": bool(diff_res.get("mode_mismatch")),
+        "diff_mode_mismatch_message": diff_res.get("mode_mismatch_message") or "",
         "diff_schema_mismatch": bool(diff_res.get("schema_mismatch")),
         "diff_schema_mismatch_message": diff_res.get("schema_mismatch_message") or "",
         "rows": embedded_rows,
@@ -5762,6 +5821,20 @@ function buildCanonicalDiffNotice(prevHas, curHas) {
   return `注意：${sideDesc}。由於僅一方套用 Canonical 官方索引，增減數字可能源於資料來源與修補判定基準差異，而非主機環境突然惡化或改善。`;
 }
 
+function normalizeScanMode(val) {
+  const raw = (val && typeof val === 'object') ? val.scan_mode : val;
+  const s = String(raw || '').trim().toLowerCase();
+  return (s === 'online' || s === 'offline') ? s : '';
+}
+
+function buildScanModeDiffNotice(curSummary, baseSummary) {
+  const curMode = normalizeScanMode(curSummary);
+  const baseMode = normalizeScanMode(baseSummary);
+  if (!curMode || !baseMode || curMode === baseMode) return '';
+  const modeLabel = { online: '線上掃描', offline: '離線掃描' };
+  return `注意：本次為${modeLabel[curMode]}、基準為${modeLabel[baseMode]}，兩者使用的漏洞資料來源與快照時間不同，差異筆數可能包含模式差異而非環境實際變化。`;
+}
+
 const JS_SEV_ORDER = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, NEGLIGIBLE: 0, UNKNOWN: 0 };
 
 function renderUnmatchedCard(unmatchedCur, unmatchedBase) {
@@ -5818,9 +5891,20 @@ function renderDiffList(diffData, emptyMsg, engineFallback) {
     canonicalMsg = (hdWithMsg && hdWithMsg.canonical_index_mismatch_message)
       || '注意：本次與前次報告僅一方套用 Canonical 官方索引，增減數字可能源於資料來源差異而非環境突然惡化或改善。';
   }
+  const modeMismatch = (!isArr && diffData && diffData.mode_mismatch)
+    || diffs.some(hd => hd && !hd.schema_mismatch && hd.mode_mismatch);
+  let modeMsg = (!isArr && diffData && diffData.mode_mismatch_message) || '';
+  if (!modeMsg && modeMismatch) {
+    const hdWithModeMsg = diffs.find(hd => hd && !hd.schema_mismatch && hd.mode_mismatch_message);
+    modeMsg = (hdWithModeMsg && hdWithModeMsg.mode_mismatch_message)
+      || '注意：本次與基準報告的掃描模式（線上／離線）不同，兩者使用的漏洞資料來源與快照時間不同，差異筆數可能包含模式差異而非環境實際變化。';
+  }
   const notice = (engineFallback
     ? '<div class="note-box" style="margin-bottom:12px;">所比較的舊版 summary.json 未包含各工具別標記，無法依單一工具篩選，已自動顯示全部工具結果。</div>'
     : '')
+    + (modeMismatch
+      ? `<div class="note-box" style="margin-bottom:12px;border-left-color:#B07A00;background:#FFF6E5;font-weight:600;">⚠ ${esc(modeMsg)}</div>`
+      : '')
     + (canonicalMismatch
       ? `<div class="note-box" style="margin-bottom:12px;border-left-color:#B07A00;background:#FFF6E5;font-weight:600;">⚠ ${esc(canonicalMsg)}</div>`
       : '')
@@ -6000,6 +6084,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
   const prevHasCan = summaryHasCanonicalIndex(prevDoc);
   const canMismatch = Boolean(curSummary && prevDoc && typeof prevDoc === 'object' && curHasCan !== prevHasCan);
   const canMsg = canMismatch ? buildCanonicalDiffNotice(prevHasCan, curHasCan) : '';
+  const modeMsg = buildScanModeDiffNotice(curSummary, prevDoc);
+  const modeMismatch = Boolean(modeMsg);
   const emptyRes = {
     matched: [],
     unmatched_current: [],
@@ -6008,6 +6094,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     has_exception_diff: hasExcDiff,
     canonical_index_mismatch: canMismatch,
     canonical_index_mismatch_message: canMsg,
+    mode_mismatch: modeMismatch,
+    mode_mismatch_message: modeMsg,
     schema_mismatch: false,
     schema_mismatch_message: '',
   };
@@ -6021,6 +6109,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
       has_exception_diff: false,
       canonical_index_mismatch: false,
       canonical_index_mismatch_message: '',
+      mode_mismatch: false,
+      mode_mismatch_message: '',
       schema_mismatch: true,
       schema_mismatch_message: '計算方式已更新，請以新版重新掃描作為基準',
     };
@@ -6252,6 +6342,8 @@ function computeHostDiffs(curSummary, prevDoc, engineFilter = '') {
     has_exception_diff: hasExcDiff,
     canonical_index_mismatch: canMismatch,
     canonical_index_mismatch_message: canMsg,
+    mode_mismatch: modeMismatch,
+    mode_mismatch_message: modeMsg,
     schema_mismatch: false,
     schema_mismatch_message: '',
   };
@@ -6276,6 +6368,8 @@ function getDefaultDiffsForEngine(eng) {
     unmatched_base: unm.unmatched_base || [],
     canonical_index_mismatch: Boolean(DATA.diff_canonical_mismatch),
     canonical_index_mismatch_message: DATA.diff_canonical_mismatch_message || '',
+    mode_mismatch: Boolean(DATA.diff_mode_mismatch),
+    mode_mismatch_message: DATA.diff_mode_mismatch_message || '',
     schema_mismatch: Boolean(DATA.diff_schema_mismatch),
     schema_mismatch_message: DATA.diff_schema_mismatch_message || '',
   };
@@ -6341,7 +6435,9 @@ if (window.location.protocol !== 'file:') {
         const opt = document.createElement('option');
         opt.value = it.dir;
         const hcnt = Array.isArray(it.hosts) ? it.hosts.length : 0;
-        opt.textContent = `${it.dir}（${it.generated_at || '-'}｜${hcnt} 台｜待修 ${it.active_count ?? '-'}）`;
+        const modeVal = normalizeScanMode(it);
+        const modeTag = modeVal === 'offline' ? '[離線] ' : (modeVal === 'online' ? '[線上] ' : '');
+        opt.textContent = `${modeTag}${it.dir}（${it.generated_at || '-'}｜${hcnt} 台｜待修 ${it.active_count ?? '-'}）`;
         diffSelect.appendChild(opt);
       });
     })
@@ -6577,6 +6673,11 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
         f"<div class='note-box'><strong>⚠ {html.escape(canonical_diff_msg)}</strong></div>"
         if canonical_diff_msg else ""
     )
+    mode_diff_msg = build_scan_mode_diff_notice(n, b)
+    mode_notice = (
+        f"<div class='note-box'><strong>⚠ {html.escape(mode_diff_msg)}</strong></div>"
+        if mode_diff_msg else ""
+    )
     extra_kpis = ""
     if reentered:
         extra_kpis += f"<div class='kpi'><div class='val' style='color:#B07A00'>+{len(reentered)}</div><div>例外失效，重新列入</div></div>"
@@ -6616,7 +6717,7 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 .note-box{{background:#FFF6E5;border-left:4px solid #B07A00;padding:9px 12px;font-size:13px;margin-bottom:14px;border-radius:4px}}</style></head>
 <body><header><h1 style="margin:0;font-size:19px">兩次掃描差異比較</h1>
 <div style="font-size:12px;opacity:.85">基準：{html.escape(str(b.get('report_dir')))} → 最新：{html.escape(str(n.get('report_dir')))}｜{now_tpe()}</div></header>
-<main>{canonical_notice}{exc_notice}<div class="card"><div class="kpis">
+<main>{mode_notice}{canonical_notice}{exc_notice}<div class="card"><div class="kpis">
 <div class="kpi"><div class="val" style="color:#0E8420">-{len(resolved)}</div><div>已解決</div></div>
 <div class="kpi"><div class="val" style="color:#C7162B">+{len(added)}</div><div>新增</div></div>
 <div class="kpi"><div class="val" style="color:#5E2750">{len(persisted)}</div><div>持續存在</div></div>
@@ -6626,6 +6727,8 @@ header{{background:#2C001E;color:#fff;padding:18px 24px}} main{{max-width:1100px
 <table><thead><tr><th>狀態</th><th>主機</th><th>CVE／編號</th><th>套件</th><th>嚴重度</th></tr></thead>
 <tbody>{body_rows}</tbody></table></div>{reentered_section}{newly_exc_section}</main></body></html>"""
     _atomic_write(html_path, lambda f: f.write(diff_html_doc))
+    if mode_diff_msg:
+        print(f"DIFF_MODE_NOTICE: {mode_diff_msg}")
     if canonical_diff_msg:
         print(f"DIFF_CANONICAL_NOTICE: {canonical_diff_msg}")
     print(f"DIFF_OK: added={len(added)} resolved={len(resolved)} persisted={len(persisted)} reentered={len(reentered)} newly_excepted={len(newly_excepted)} html={html_path} csv={csv_path}")

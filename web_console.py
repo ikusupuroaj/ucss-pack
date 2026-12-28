@@ -829,7 +829,7 @@ class ConsoleContext:
                     entry = {
                         "dir": dname,
                         "generated_at": doc.get("generated_at") or "",
-                        "scan_mode": doc.get("scan_mode") or "online",
+                        "scan_mode": report_gen.normalize_scan_mode(doc.get("scan_mode")) or "online",
                         "schema_version": doc.get("schema_version") or 1,
                         "db_metadata": report_gen.compact_db_metadata(doc.get("db_metadata") or {}),
                         "hosts": doc.get("targets") or [],
@@ -873,6 +873,7 @@ class ConsoleContext:
                     or "fix_none" not in copy_item
                     or "fix_unknown" not in copy_item
                     or "schema_version" not in copy_item
+                    or "scan_mode" not in copy_item
                 )
                 needs_kev_sync = (
                     copy_item.get("kev_total") in (0, None)
@@ -908,6 +909,8 @@ class ConsoleContext:
                             copy_item["active_count"] = kpis.get("active_findings", copy_item.get("active_count", 0))
                             copy_item["target_count"] = kpis.get("target_count", len(copy_item.get("hosts") or []))
                             copy_item["schema_version"] = doc.get("schema_version") or 1
+                            copy_item["scan_mode"] = report_gen.normalize_scan_mode(doc.get("scan_mode")) or "online"
+                copy_item["scan_mode"] = report_gen.normalize_scan_mode(copy_item.get("scan_mode")) or "online"
                 copy_item.setdefault("report_url", f"{dname}/report.html")
                 copy_item["has_report_html"] = rep_html.is_file()
                 enriched.append(copy_item)
