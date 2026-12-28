@@ -528,6 +528,50 @@
     }
     .copy-btn:hover { border-color: var(--canonical-orange); color: var(--canonical-orange); }
 
+    .cmd-box {
+      background: var(--canonical-bg-white);
+      border: 1px solid var(--canonical-border);
+      border-radius: 3px;
+      margin-bottom: 0.85rem;
+      overflow: hidden;
+    }
+    .cmd-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.9rem;
+    }
+    .cmd-head .copy-btn { flex-shrink: 0; }
+    .cmd-where {
+      font-style: normal;
+      font-size: 0.76rem;
+      color: var(--canonical-text-muted);
+      margin-left: 0.55rem;
+      white-space: nowrap;
+    }
+    .cmd-box pre {
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .cmd-code { background: var(--canonical-aubergine-dark); color: #FFFFFF; padding: 0.7rem 0.85rem; }
+    mark { background: #FFD9C7; color: #7A2A0B; padding: 0 0.22rem; border-radius: 2px; }
+    .cmd-out { padding: 0.5rem 0.85rem 0.6rem; background: var(--canonical-bg-paper); }
+    .cmd-out span { font-size: 0.76rem; color: var(--canonical-text-muted); }
+    .cmd-out pre { color: var(--canonical-text); font-size: 0.8rem; }
+    .ref-table code { overflow-wrap: anywhere; }
+    .nav-group {
+      padding: 0.75rem 0.85rem 0.3rem;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--canonical-text-muted);
+    }
+    body.sidebar-collapsed .nav-group { display: none; }
+
     /* Footer */
     .guide-footer {
       position: fixed;
@@ -727,7 +771,7 @@
         <div class="progress-track">
           <div id="progressFill" class="progress-fill"></div>
         </div>
-        <span id="progressText" class="progress-text">步驟 1 / 12</span>
+        <span id="progressText" class="progress-text">步驟 1 / 19</span>
       </div>
 
       <div class="topbar-actions">
@@ -746,18 +790,172 @@
       <div class="guide-content">
 
     <!-- 步驟 1 -->
-    <section class="step-page" data-step="1">
+    <section class="step-page" data-step="1" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 1 / 12</div>
-        <h2>登入：輸入 16 碼登入碼</h2>
+        <div class="step-eyebrow">網頁操作・步驟 1 / 19</div>
+        <h2>開始之前：先認識 3 種電腦</h2>
       </div>
       <div class="p-card">
-        <p class="lead-line">在掃描機本機開啟不用登入；從別台電腦連進來，照這 3 步：</p>
+        <p class="lead-line">這個工具像主機的「健康檢查」：抄回主機裝了哪些軟體，比對已知漏洞，再告訴你先修哪個。</p>
+      </div>
+      <div class="grid-3">
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">1</span>你的電腦</strong>
+          <p>你現在用的 Windows 或 Mac，用來看網頁和報告。</p>
+        </div>
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">2</span>掃描機</strong>
+          <p>裝了 <code>ucss-pack</code> 的 Linux 電腦，漏洞比對都在這裡跑。</p>
+        </div>
+        <div class="mini-card mini-card--accent">
+          <strong><span class="step-badge">3</span>被掃描主機</strong>
+          <p>要檢查的伺服器。不用安裝軟體，工具只讀取資料。</p>
+        </div>
+      </div>
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-workflow.svg" data-zoom-alt="ucss-pack 5 大階段流程圖">
+          <img src="/assets/guide-workflow.svg" alt="ucss-pack 5 大階段流程圖">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>你想要</th><th>看哪裡</th></tr></thead><tbody>
+            <tr><td>用滑鼠點網頁完成檢查（建議新手）</td><td>步驟 2～12</td></tr>
+            <tr><td>用打字的指令完成，或設定每週自動檢查</td><td>先做步驟 2，再看步驟 13～19</td></tr>
+          </tbody></table>
+      </div>
+      <details class="ref-box">
+        <summary>常見名詞，一句話看懂</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>名詞</th><th>意思</th></tr></thead><tbody>
+            <tr><td>終端機</td><td>用打字操作電腦的視窗</td></tr>
+            <tr><td>SSH</td><td>從你的電腦安全連到另一台電腦的方法</td></tr>
+            <tr><td>SSH 金鑰</td><td>代替密碼的一對檔案：私鑰自己留著，公鑰交給對方主機</td></tr>
+            <tr><td>IP</td><td>電腦在網路上的門牌，例如 <code>192.0.2.10</code></td></tr>
+            <tr><td>採集</td><td>把主機的軟體清單抄回掃描機</td></tr>
+            <tr><td>CVE</td><td>漏洞的統一編號，例如 <code>CVE-2025-6965</code></td></tr>
+          </tbody></table>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 2 -->
+    <section class="step-page" data-step="2" data-group="網頁操作">
+      <div class="step-header">
+        <div class="step-eyebrow">網頁操作・步驟 2 / 19</div>
+        <h2>第一次使用：安裝，並準備金鑰</h2>
+      </div>
+      <div class="notice-bar">
+        <strong>這步只做一次。</strong>IT 已經幫你裝好、也準備好金鑰的話，直接看步驟 3。
+      </div>
+      <div class="p-card">
+        <p class="lead-line">打開你電腦的終端機（Windows 找 <strong>PowerShell</strong>，Mac 找<strong>終端機</strong>），照順序一行一行貼上，按 Enter，等它做完再貼下一行。</p>
+      </div>
+      <div class="p-card">
+        <ul class="key-list">
+          <li><mark>橘底的字</mark>要換成你自己的資料，不知道就問 IT。</li>
+          <li>第一次連線會問 <code>Are you sure you want to continue connecting</code>，確認 IP 沒錯後輸入 <code>yes</code>。</li>
+          <li>輸入密碼時畫面不會出現任何字，這是正常的，打完按 Enter。</li>
+        </ul>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 連到掃描機</strong><em class="cmd-where">在你的電腦執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh <mark>帳號</mark>@<mark>掃描機IP</mark></pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 安裝需要的小工具（會要求輸入密碼）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">sudo apt update &amp;&amp; sudo apt install -y git curl python3 openssh-client whiptail</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>3. 下載 ucss-pack</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">cd ~ &amp;&amp; git clone https://github.com/ikusupuroaj/ucss-pack.git &amp;&amp; cd ucss-pack</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>4. 安裝掃描工具與漏洞資料庫（要下載好幾 GB，請耐心等）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>=== 更新彙整 ===
+成功項目（8）：…
+失敗項目（0）：無</pre></div>
+      </div>
+      <div class="p-card">
+        <ul class="key-list">
+          <li>「失敗項目」要是 0；不是 0 通常是網路中斷，重跑同一行即可。</li>
+        </ul>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>5. 產生金鑰，之後用它代替密碼登入主機</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh-keygen -t ed25519</pre>
+      </div>
+      <div class="p-card">
+        <ul class="key-list">
+          <li>連續按 Enter 使用預設值，密碼（passphrase）也留空；設了密碼，工具會無法自動登入。</li>
+          <li>如果問 <code>Overwrite (y/n)?</code>，代表已經有金鑰，<strong>請輸入 <code>n</code></strong>，直接做第 6 項。</li>
+        </ul>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>6. 把公鑰交給要檢查的主機（每台做一次，會問那台主機的密碼）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh-copy-id <mark>主機帳號</mark>@<mark>主機IP</mark></pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>7. 離開掃描機</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">exit</pre>
+      </div>
+      <details class="ref-box">
+        <summary>掃描機要什麼條件？</summary>
+        <div class="ref-body">
+          <p class="muted-note">Ubuntu 或其他 Linux（上面的指令以 Ubuntu 為例），Intel／AMD 處理器，約 8 GB 可用空間，而且能上網。連到掃描機後可以用這行確認：</p>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>查看處理器與可用空間</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">uname -m &amp;&amp; df -h ~</pre>
+      </div>
+          <p class="muted-note">第一行要是 <code>x86_64</code>；<code>Avail</code> 那欄要有 8G 以上。<code>aarch64</code>（ARM）目前不支援。</p>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>公司不能用密碼登入主機？</summary>
+        <div class="ref-body">
+          <p class="muted-note">第 6 項會失敗。請改成執行下面這行，把顯示的那一行文字交給 IT，請他加到主機的授權名單。</p>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>顯示公鑰</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">cat ~/.ssh/id_ed25519.pub</pre>
+      </div>
+          <p class="muted-note"><strong>結尾沒有 <code>.pub</code> 的檔案是私鑰，不能給任何人。</strong></p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 3 -->
+    <section class="step-page" data-step="3" data-group="網頁操作">
+      <div class="step-header">
+        <div class="step-eyebrow">網頁操作・步驟 3 / 19</div>
+        <h2>開啟網頁：每次都從這裡開始</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">打開你電腦的終端機，依序貼上兩行指令。</p>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 連到掃描機</strong><em class="cmd-where">在你的電腦執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh -L 18473:127.0.0.1:18473 <mark>帳號</mark>@<mark>掃描機IP</mark></pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 啟動網頁服務（在同一個視窗）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">cd ~/ucss-pack &amp;&amp; ./scanpack.sh web</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>ucss-pack Web Console v0.3.9 已啟動：http://127.0.0.1:18473/
+存取驗證：本機 Loopback 免登入</pre></div>
+      </div>
+      <div class="p-card">
+        <p class="lead-line"><strong>3. 打開瀏覽器</strong>，輸入 <code>http://127.0.0.1:18473/</code>。終端機視窗要一直開著；用完按 <kbd>Ctrl</kbd>+<kbd>C</kbd> 停止服務。</p>
+      </div>
+      <details class="ref-box">
+        <summary>網頁要求輸入登入碼？</summary>
+        <div class="ref-body">
+      <div class="p-card">
+        <p class="lead-line">照上面方式開啟的<strong>不用登入</strong>。IT 用其他方式啟動時才會跳出登入框，照這 3 步：</p>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">1</span>找到 16 碼登入碼</strong>
-          <p>啟動網頁服務時，畫面上的「存取 Token」就是登入碼。</p>
+          <p>看啟動畫面 <code>ACCESS_TOKEN=</code> 後面那串；用藍白選單啟動時，寫的是「存取 Token」。</p>
         </div>
         <div class="mini-card mini-card--accent">
           <strong><span class="step-badge">2</span>貼進登入框</strong>
@@ -773,8 +971,10 @@
           <img src="/assets/step-token.png" alt="啟動網頁服務後的畫面，橘框處是 16 碼登入碼">
           <span class="shot-zoom-badge">點圖可放大</span>
         </button>
-        <figcaption class="muted-note">示意圖：文字與 v0.3.5 相同，IP 與登入碼為範例。每次重新啟動都會換新的登入碼。</figcaption>
+        <figcaption class="muted-note">這是用藍白選單啟動時的畫面，IP 與登入碼為範例。沒有另外指定登入碼時，每次重新啟動都會換新的。</figcaption>
       </figure>
+        </div>
+      </details>
       <details class="ref-box">
         <summary>登入不了怎麼辦？</summary>
         <div class="ref-body">
@@ -782,42 +982,28 @@
             <tr><td>登入碼錯誤</td><td>服務重新啟動過，舊的登入碼已失效；請看最新的啟動畫面。</td></tr>
             <tr><td>嘗試次數過多</td><td>連續輸錯 5 次會鎖定約 1 分鐘，稍等再試。</td></tr>
             <tr><td>網頁顯示 403</td><td>使用了未允許的網址。請改用 IP 或 <code>127.0.0.1</code> 開啟；要用自訂網域，請 IT 啟動時加上 <code>--allowed-host</code>。</td></tr>
-            <tr><td>需要固定登入碼</td><td>啟動前可用環境變數 <code>UCSS_WEB_TOKEN</code> 指定（如 <code>UCSS_WEB_TOKEN="自訂16碼以上" ./scanpack.sh web --bind 0.0.0.0</code>）。若對外開放（非本機位址）卻使用短於 16 碼的自訂登入碼，啟動畫面會顯示安全警告，建議至少 16 碼或留空自動生成。</td></tr>
+            <tr><td>需要固定登入碼</td><td>啟動前可用環境變數 <code>UCSS_WEB_TOKEN</code> 指定，只能用英數字、<code>-</code>、<code>_</code>（如 <code>UCSS_WEB_TOKEN="your-own-code-1234" ./scanpack.sh web --bind 0.0.0.0</code>）。若對外開放（非本機位址）卻使用短於 16 碼的自訂登入碼，啟動畫面會顯示安全警告，建議至少 16 碼或留空自動生成。</td></tr>
             </tbody></table>
-          <p class="muted-note">網頁本身沒有加密，建議用啟動畫面上的 <code>ssh -L</code> 指令建立 SSH 通道再開啟。</p>
+          <p class="muted-note">網頁本身沒有加密，建議用這一步最上面的 <code>ssh -L</code> 方式開啟。</p>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>打不開網頁怎麼辦？</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>狀況</th><th>處理方式</th></tr></thead><tbody>
+            <tr><td>顯示「無法連上這個網站」</td><td>確認終端機視窗還開著，而且有看到「已啟動」。</td></tr>
+            <tr><td><code>No such file or directory</code></td><td>還沒安裝，請先做步驟 2；或資料夾不在預設位置，請問 IT <code>ucss-pack</code> 裝在哪裡。</td></tr>
+            <tr><td>啟動時說埠號被占用</td><td>通常是上一次的服務還開著，先關掉它。或改用 <code>./scanpack.sh web --port 18474</code>，第 1 行的兩個 <code>18473</code> 和網址也要一起改。</td></tr>
+            <tr><td>掃描機是虛擬機，要經由另一台主機連線</td><td>掃描機用 <code>./scanpack.sh web --bind 0.0.0.0</code> 啟動；你的電腦改用 <code>ssh -L 18473:掃描機IP:18473 帳號@中繼主機IP</code> 連線。瀏覽器一樣開 <code>http://127.0.0.1:18473/</code>，並輸入登入碼。</td></tr>
+          </tbody></table>
         </div>
       </details>
     </section>
 
-    <!-- 步驟 2 -->
-    <section class="step-page" data-step="2">
+    <!-- 步驟 4 -->
+    <section class="step-page" data-step="4" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 2 / 12</div>
-        <h2>先看懂完整流程</h2>
-      </div>
-      <div class="p-card">
-        <p class="lead-line">把 <code>ucss-pack</code> 當成主機的「健康檢查櫃台」：抄回套件清單，比對已知漏洞，再告訴你先修哪個。</p>
-      </div>
-      <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-workflow.svg" data-zoom-alt="ucss-pack 5 大階段流程圖">
-          <img src="/assets/guide-workflow.svg" alt="ucss-pack 5 大階段流程圖">
-          <span class="shot-zoom-badge">點圖可放大</span>
-        </button>
-      </figure>
-      <div class="p-card">
-        <p class="lead-line" style="margin-bottom:0.5rem;"><strong>看完這份教學，你可以：</strong></p>
-        <ul class="key-list">
-          <li>自己登記主機、採集資料並產出報告。</li>
-          <li>分辨哪些漏洞一般更新就能修、哪些需要 Ubuntu Pro。</li>
-          <li>知道報告上的「未確認」和「掃描不完整」該怎麼處理。</li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- 步驟 3 -->
-    <section class="step-page" data-step="3">
-      <div class="step-header">
-        <div class="step-eyebrow">步驟 3 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 4 / 19</div>
         <h2>環境總覽看什麼？</h2>
       </div>
       <div class="p-card">
@@ -836,15 +1022,15 @@
       </figure>
     </section>
 
-    <!-- 步驟 4 -->
-    <section class="step-page" data-step="4">
+    <!-- 步驟 5 -->
+    <section class="step-page" data-step="5" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 4 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 5 / 19</div>
         <h2>安裝與更新工具</h2>
       </div>
       <div class="p-card">
         <ul class="key-list">
-          <li><strong>全部勾選，按橘色按鈕</strong>：會下載三套工具、漏洞資料庫，以及 Canonical 官方修補資料。</li>
+          <li><strong>保持預設勾選，按「安裝／更新所選引擎與資料庫」</strong>：會下載三套工具、漏洞資料庫，以及 Canonical 官方修補資料。「OSV 離線資料庫」要離線掃描才需要勾。</li>
           <li><strong>每次掃描前先更新</strong>：漏洞資料每天都在變，資料太舊會漏報。</li>
           <li><strong>從舊版升級後一定要更新一次</strong>：少了 Canonical 官方資料，Ubuntu 系統套件會顯示「未確認」。</li>
         </ul>
@@ -858,7 +1044,7 @@
       <details class="ref-box">
         <summary>三套工具差在哪？需要多少空間？</summary>
         <div class="ref-body">
-          <table class="ref-table"><thead><tr><th>項目</th><th>用途</th><th>資料庫約佔空間</th></tr></thead><tbody>
+          <table class="ref-table"><thead><tr><th>項目</th><th>用途</th><th>資料庫大小</th></tr></thead><tbody>
             <tr><td><strong>Trivy</strong></td><td>系統套件與容器映像</td><td>約 1.9 GB</td></tr>
             <tr><td><strong>Syft + Grype</strong></td><td>整理套件清單並比對漏洞，也提供「已知遭利用」資訊</td><td>約 4.1 GB</td></tr>
             <tr><td><strong>OSV-Scanner</strong></td><td>Python、Node.js 等程式相依套件</td><td>約 253 MB</td></tr>
@@ -868,35 +1054,14 @@
       </details>
     </section>
 
-    <!-- 步驟 5 -->
-    <section class="step-page" data-step="5">
-      <div class="step-header">
-        <div class="step-eyebrow">步驟 5 / 12</div>
-        <h2>為什麼安全？只讀不改</h2>
-      </div>
-      <div class="p-card">
-        <div class="pill-row">
-          <span class="safe-pill">✓ 對方主機不用安裝軟體</span>
-          <span class="safe-pill">✓ 不儲存登入密碼</span>
-          <span class="safe-pill">✓ 只讀清單，不改系統</span>
-        </div>
-      </div>
-      <figure class="shot-figure">
-        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-readonly-flow.svg" data-zoom-alt="唯讀採集安全性原理圖">
-          <img src="/assets/guide-readonly-flow.svg" alt="唯讀採集安全性原理圖">
-          <span class="shot-zoom-badge">點圖可放大</span>
-        </button>
-      </figure>
-    </section>
-
     <!-- 步驟 6 -->
-    <section class="step-page" data-step="6">
+    <section class="step-page" data-step="6" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 6 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 6 / 19</div>
         <h2>登記要檢查的主機</h2>
       </div>
       <div class="p-card">
-        <p class="lead-line">到「被掃描機器」按右上角「＋ 新增主機」，填好後先按「先測試連線」，成功再儲存。</p>
+        <p class="lead-line">到「被掃描機器」按右上角「＋ 新增主機」，填好後先按「先測試連線」，成功再儲存。<strong>連線失敗時，先確認步驟 2 的金鑰已經交給這台主機。</strong></p>
       </div>
       <div class="p-card">
           <table class="ref-table"><thead><tr><th>欄位</th><th>範例</th><th>說明</th></tr></thead><tbody>
@@ -924,19 +1089,27 @@
             </div>
             <div class="ask-lines">1. 主機 IP 或域名是多少？SSH Port 是預設 22 還是別的數字？
 2. 登入這台主機要用哪個 SSH 使用者名稱（例如 ubuntu 或唯讀帳號）？
-3. 請把掃描機的公鑰加進授權名單；若改用公司發的私鑰（如 .pem），請給我它在掃描機上的完整路徑。
+3. 請把掃描機的公鑰（我會附上）加進授權名單；若改用公司發的私鑰（如 .pem），請給我它在掃描機上的完整路徑。
 4. 這台能直連嗎，還是要先經過跳板機（ProxyJump：帳號@IP）？</div>
           </div>
+          <p class="muted-note"><strong>公鑰</strong>在掃描機上用 <code>cat ~/.ssh/id_ed25519.pub</code> 顯示，把那一行貼給 IT。</p>
           <p class="muted-note"><strong>額外路徑（<code>app_paths</code>）</strong>：只檢查系統套件就留空；想一起檢查 Python／Node.js 專案，再填清單檔路徑，例如 <code>/opt/app/requirements.txt</code>，多筆用逗號隔開。</p>
         </div>
       </details>
     </section>
 
     <!-- 步驟 7 -->
-    <section class="step-page" data-step="7">
+    <section class="step-page" data-step="7" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 7 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 7 / 19</div>
         <h2>測試連線，再採集清單</h2>
+      </div>
+      <div class="p-card">
+        <div class="pill-row">
+          <span class="safe-pill">✓ 對方主機不用安裝軟體</span>
+          <span class="safe-pill">✓ 不儲存登入密碼</span>
+          <span class="safe-pill">✓ 只讀清單，不改系統</span>
+        </div>
       </div>
       <div class="grid-3">
         <div class="mini-card mini-card--accent">
@@ -962,18 +1135,29 @@
         <summary>出現失敗訊息怎麼辦？</summary>
         <div class="ref-body">
           <table class="ref-table"><thead><tr><th>訊息</th><th>意思與處理</th></tr></thead><tbody>
-            <tr><td><code>Connection timed out</code></td><td>連不到主機。檢查 IP、是否開機、防火牆，或是否需要跳板機。</td></tr>
-            <tr><td><code>Permission denied (publickey)</code></td><td>金鑰不被接受。檢查登入帳號、私鑰路徑，以及公鑰是否已加到對方主機。</td></tr>
-            <tr><td><code>Connection refused</code></td><td>主機有開，但 Port 不對。確認 SSH 是不是用 22。</td></tr>
+            <tr><td>SSH 連線逾時</td><td>連不到主機。檢查 IP、是否開機、防火牆，或是否需要跳板機。</td></tr>
+            <tr><td>SSH 權限拒絕</td><td>金鑰不被接受。檢查登入帳號，並重做步驟 2 的第 6 項，把公鑰交給這台主機。</td></tr>
+            <tr><td>無法連線至目標主機：…<code>Connection refused</code></td><td>主機有開，但 Port 不對。確認 SSH 是不是用 22。</td></tr>
             </tbody></table>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>為什麼說採集很安全？</summary>
+        <div class="ref-body">
+      <figure class="shot-figure">
+        <button class="shot-trigger" type="button" data-zoom-src="/assets/guide-readonly-flow.svg" data-zoom-alt="唯讀採集安全性原理圖">
+          <img src="/assets/guide-readonly-flow.svg" alt="唯讀採集安全性原理圖">
+          <span class="shot-zoom-badge">點圖可放大</span>
+        </button>
+      </figure>
         </div>
       </details>
     </section>
 
     <!-- 步驟 8 -->
-    <section class="step-page" data-step="8">
+    <section class="step-page" data-step="8" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 8 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 8 / 19</div>
         <h2>啟動弱點掃描</h2>
       </div>
       <div class="notice-bar">
@@ -1004,23 +1188,16 @@
               <tr><td>資料庫超過 7 天沒更新時提醒</td><td>報告上方顯示資料庫日期</td></tr>
             </tbody>
           </table>
-          <p class="muted-note">若只需部分生態系的 OSV 離線資料庫，可在指令指定類別省時間與空間，例如：<code>./scanpack.sh auto update osv-db Ubuntu,PyPI</code>（支援 <code>Ubuntu</code>、<code>Debian</code>、<code>Rocky Linux</code>、<code>Red Hat</code>、<code>AlmaLinux</code>、<code>Alpine</code>、<code>PyPI</code>、<code>npm</code>、<code>Go</code>、<code>Maven</code> 等）。</p>
+          <p class="muted-note">想用指令下載或掃描，請看步驟 17。</p>
           <p class="muted-note">「採集後自動掃描」會連網。要離線時請取消勾選，再到「啟動掃描」勾選「離線模式」。它不是防火牆；規定嚴格的環境，請同時由網路設備阻斷對外連線。</p><!--/OFFLINE-->
-        </div>
-      </details>
-      <details class="ref-box">
-        <summary>命令列自動化：採集後直接掃描與離線選項</summary>
-        <div class="ref-body">
-          <p class="muted-note">可用 <code>auto collect</code> 一次完成 SSH 採集並接續掃描，支援 <code>--scan</code>、<code>--engines</code>（預設 <code>trivy,grype,osv</code>）與 <code>--offline</code>：</p>
-          <p class="muted-note"><code>./scanpack.sh auto collect --allow-partial --scan --engines trivy,grype,osv --offline</code></p>
         </div>
       </details>
     </section>
 
     <!-- 步驟 9 -->
-    <section class="step-page" data-step="9">
+    <section class="step-page" data-step="9" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 9 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 9 / 19</div>
         <h2>看懂報告：先看 3 個數字</h2>
       </div>
       <div class="grid-3">
@@ -1059,15 +1236,15 @@
     </section>
 
     <!-- 步驟 10 -->
-    <section class="step-page" data-step="10">
+    <section class="step-page" data-step="10" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 10 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 10 / 19</div>
         <h2>5 種修補狀態，各代表要做什麼</h2>
       </div>
       <div class="p-card">
           <table class="ref-table"><thead><tr><th>狀態</th><th>意思</th><th>你要做什麼</th></tr></thead><tbody>
             <tr><td><strong>一般更新可修</strong></td><td>官方已有免費更新</td><td>安排更新套件</td></tr>
-            <tr><td><strong>需 Ubuntu Pro</strong></td><td>修補在 Ubuntu Pro 的延伸維護裡</td><td>先看主機清單的「Ubuntu Pro」欄：未啟用就先啟用，已啟用就直接更新</td></tr>
+            <tr><td><strong>需 Ubuntu Pro</strong></td><td>修補在 Ubuntu Pro 的延伸維護裡</td><td>先看主機清單的「Ubuntu Pro」欄：未啟用就請管理那台主機的 IT 啟用，已啟用就直接更新</td></tr>
             <tr><td><strong>目前沒有修補</strong></td><td>官方還沒有修補版本</td><td>評估隔離或限制存取，並持續追蹤</td></tr>
             <tr><td><strong>未確認</strong></td><td>查不到官方資料，<strong>不代表安全</strong></td><td>先更新工具與資料庫；仍未確認就人工查證</td></tr>
             <tr><td><strong>官方判定已修補</strong></td><td>工具有回報，但官方確認已修好</td><td>不用處理，也不計入待處理數量</td></tr>
@@ -1103,9 +1280,9 @@
     </section>
 
     <!-- 步驟 11 -->
-    <section class="step-page" data-step="11">
+    <section class="step-page" data-step="11" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 11 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 11 / 19</div>
         <h2>主機燈號、前後比較與匯出</h2>
       </div>
       <div class="p-card">
@@ -1155,7 +1332,7 @@
         <summary>怎麼把報告交給別人？</summary>
         <div class="ref-body">
           <table class="ref-table"><thead><tr><th>用途</th><th>做法</th></tr></thead><tbody>
-            <tr><td>給主管看</td><td>在報告頁按 <code>Ctrl+S</code>（Mac <code>Cmd+S</code>），存成單一網頁檔</td></tr>
+            <tr><td>給主管看</td><td>在「歷史報告」按「另開 ↗」，再按 <code>Ctrl+S</code>（Mac <code>Cmd+S</code>）存成網頁檔。CSV 要另外下載</td></tr>
             <tr><td>給工程師處理</td><td>按「下載完整清單（CSV）」，用 Excel 篩選；網頁明細最多放約 3,000 筆，完整內容以 CSV 為準</td></tr>
             <tr><td>比較兩份報告</td><td>在「歷史報告」按「另開 ↗」，左右並排</td></tr>
             </tbody></table>
@@ -1171,10 +1348,13 @@
     </section>
 
     <!-- 步驟 12 -->
-    <section class="step-page" data-step="12">
+    <section class="step-page" data-step="12" data-group="網頁操作">
       <div class="step-header">
-        <div class="step-eyebrow">步驟 12 / 12</div>
+        <div class="step-eyebrow">網頁操作・步驟 12 / 19</div>
         <h2>例外清單、安全清理與 Q&amp;A</h2>
+      </div>
+      <div class="notice-bar">
+        <strong>只用網頁操作的話，看完這步就學完了。</strong>後面是指令操作，需要時再看。
       </div>
       <div class="grid-2">
         <div class="mini-card mini-card--accent">
@@ -1183,7 +1363,7 @@
         </div>
         <div class="mini-card mini-card--accent">
           <strong>安全清理</strong>
-          <p>可清暫存檔、舊報告、資料庫，或只清<strong>中斷掃描殘留</strong>（<code>./scanpack.sh auto clean incomplete</code>，僅清未完成的 <code>reports/*/raw</code>，會避開完整報告與進行中任務）。不會刪除主機清單、例外紀錄與採集資料。清空資料庫後，要重新更新才能掃描。</p>
+          <p>可清暫存檔、舊報告、資料庫，或只清<strong>中斷掃描殘留</strong>（不會動到完整報告和進行中的掃描）。不會刪除主機清單、例外紀錄與採集資料。清空資料庫後，要重新更新才能掃描。</p>
         </div>
       </div>
       <figure class="shot-figure">
@@ -1208,6 +1388,290 @@
         <summary>Q3：這份報告可以取代滲透測試嗎？</summary>
         <div class="ref-body">
           <p class="muted-note">不行。它比對的是套件版本，不會檢查弱密碼、設定錯誤或網站漏洞。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 13 -->
+    <section class="step-page" data-step="13" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 13 / 19</div>
+        <h2>指令入門：會這 5 件事就夠了</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">指令就是「打一行字，按 Enter，等它做完」。後面的指令大多能按「複製」再貼上，不用背。<strong>還沒安裝的話，先做步驟 2。</strong></p>
+      </div>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>要做的事</th><th>怎麼做</th></tr></thead><tbody>
+            <tr><td>打開終端機</td><td>Windows：按開始，輸入 <code>PowerShell</code><br>Mac：按 <kbd>Cmd</kbd>+<kbd>空白鍵</kbd>，輸入「終端機」<br>Ubuntu 桌面：按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd></td></tr>
+            <tr><td>貼上指令</td><td>Windows：在視窗按滑鼠右鍵<br>Mac：<kbd>Cmd</kbd>+<kbd>V</kbd><br>Ubuntu：<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd></td></tr>
+            <tr><td>知道做完了沒</td><td>游標前重新出現 <code>$</code> 就是做完了，可以打下一行</td></tr>
+            <tr><td>中途停止</td><td>按 <kbd>Ctrl</kbd>+<kbd>C</kbd></td></tr>
+            <tr><td>離開掃描機</td><td>輸入 <code>exit</code>，按 Enter</td></tr>
+          </tbody></table>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>連到掃描機</strong><em class="cmd-where">在你的電腦執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh <mark>帳號</mark>@<mark>掃描機IP</mark></pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>進入工具資料夾（每次連線後都要先做）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">cd ~/ucss-pack</pre>
+      </div>
+      <div class="notice-bar">
+        <strong>不想打指令？</strong>進入資料夾後輸入 <code>./scanpack.sh</code>，會出現藍白選單，用方向鍵選、按 Enter 確認。
+      </div>
+    </section>
+
+    <!-- 步驟 14 -->
+    <section class="step-page" data-step="14" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 14 / 19</div>
+        <h2>每次檢查前：先更新</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">漏洞資料每天都在變，資料太舊會漏報。先連到掃描機，再跑這兩行：</p>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 更新 ucss-pack 本身</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">cd ~/ucss-pack &amp;&amp; ./scanpack.sh auto self-update</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>已是最新版本（…）　或　ucss-pack 已更新至最新版（…）</pre></div>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 更新掃描工具與漏洞資料庫</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>=== 更新彙整 ===
+成功項目（8）：…
+失敗項目（0）：無</pre></div>
+      </div>
+      <div class="notice-bar">
+        <strong>最後的「失敗項目」要是 0。</strong>不是 0 通常是網路中斷，重跑同一行即可。沒有修好前，報告可能會不完整。
+      </div>
+      <details class="ref-box">
+        <summary>只更新其中一套工具</summary>
+        <div class="ref-body">
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>例如只更新 Trivy 和 Grype</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update trivy,grype</pre>
+      </div>
+          <p class="muted-note">可用名稱：<code>trivy</code>、<code>grype</code>、<code>osv</code>，用逗號隔開。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 15 -->
+    <section class="step-page" data-step="15" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 15 / 19</div>
+        <h2>登記要檢查的主機</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">先確認步驟 2 的第 6 項已經做過，金鑰交給了這台主機。<strong>只想檢查掃描機自己的話，可以跳到下一步。</strong></p>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 登記主機（每台做一次）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto hosts add --alias <mark>web-prod-01</mark> --host <mark>主機IP</mark> --user <mark>主機帳號</mark></pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>已新增主機：web-prod-01 (host-…)</pre></div>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 測試連線，每台都要是 PASS</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto hosts test</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>[PASS] web-prod-01: debian | kernel=… | 320ms</pre></div>
+      </div>
+      <details class="ref-box">
+        <summary>其他主機管理指令</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>要做的事</th><th>指令</th></tr></thead><tbody>
+            <tr><td>查看清單</td><td><code>./scanpack.sh auto hosts list</code></td></tr>
+            <tr><td>修改 IP</td><td><code>./scanpack.sh auto hosts update web-prod-01 --host 192.0.2.20</code></td></tr>
+            <tr><td>刪除主機</td><td><code>./scanpack.sh auto hosts delete web-prod-01</code></td></tr>
+            <tr><td>要經過跳板機（中間轉接的主機）</td><td>登記時加上 <code>--proxy-jump 帳號@跳板機IP</code></td></tr>
+            <tr><td>一起檢查 Python／Node.js 專案</td><td>登記時加上 <code>--app-paths /opt/app/requirements.txt</code></td></tr>
+          </tbody></table>
+          <p class="muted-note"><code>--alias</code> 是報告上顯示的名字，用英數字、<code>.</code>、<code>_</code>、<code>-</code>。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 16 -->
+    <section class="step-page" data-step="16" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 16 / 19</div>
+        <h2>開始檢查，並打開報告</h2>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>檢查所有登記的主機（採集＋掃描，一行完成）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto collect --allow-partial --scan</pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>[OK] web-prod-01: os=debian files=… 
+完成：成功 4 台，失敗 0 台
+…
+SUMMARY_OK: active=19686 high_fixable=147 …
+REPORT_DIR=…/reports/20261228-101500</pre></div>
+      </div>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>畫面上的字</th><th>意思</th></tr></thead><tbody>
+            <tr><td><code>active</code></td><td>待處理漏洞總數，上萬筆是正常的</td></tr>
+            <tr><td><code>high_fixable</code></td><td>高危而且可以修的數量，<strong>先看這個</strong></td></tr>
+            <tr><td><code>REPORT_DIR</code></td><td>報告放在哪個資料夾，最後那串數字是報告編號</td></tr>
+            <tr><td><code>[WARN]</code></td><td>有工具沒跑成功，報告會標「掃描不完整」</td></tr>
+          </tbody></table>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>把報告抓回你的電腦（開一個新的終端機視窗）</strong><em class="cmd-where">在你的電腦執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">scp "<mark>帳號</mark>@<mark>掃描機IP</mark>:ucss-pack/reports/<mark>報告編號</mark>/*.*" .</pre>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">會要求輸入掃描機的密碼。檔案存在終端機目前的資料夾，通常是你的個人資料夾；<code>report.html</code> 點兩下就能看，<code>findings.csv</code> 是完整清單。再抓另一份會覆蓋同名檔案，請先移走。也可以照步驟 3 開網頁，到「歷史報告」查看。看懂報告的方法在步驟 9～11。</p>
+      </div>
+      <details class="ref-box">
+        <summary>其他掃描方式</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>要做的事</th><th>指令</th></tr></thead><tbody>
+            <tr><td>只檢查掃描機自己</td><td><code>./scanpack.sh auto scan local</code></td></tr>
+            <tr><td>只檢查其中幾台</td><td><code>./scanpack.sh auto collect --hosts web-prod-01,db-prod-01 --scan</code></td></tr>
+            <tr><td>用上次抄回的資料重新掃描（主機關機也可以）</td><td><code>./scanpack.sh auto scan collected --latest</code></td></tr>
+            <tr><td>檢查容器打包檔</td><td><code>./scanpack.sh auto scan image images/檔名.tar</code></td></tr>
+          </tbody></table>
+          <p class="muted-note"><code>--allow-partial</code> 的意思是：有主機連不上時，其他主機照樣檢查。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 17 -->
+    <section class="step-page" data-step="17" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 17 / 19</div>
+        <h2>不能連外網時：離線掃描</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">先在能上網的地方把資料準備好，之後掃描就不需要網路。</p>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 能上網時：更新工具與漏洞資料庫</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 能上網時：下載 OSV 離線資料庫（約 1.4 GB）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update osv-db</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>3. 斷網後：採集並用離線模式掃描</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto collect --allow-partial --scan --offline</pre>
+      </div>
+      <div class="p-card">
+        <ul class="key-list">
+          <li>掃描機連得到內網主機就能採集，不需要外網。</li>
+          <li>報告上方會寫出離線模式和資料庫日期；超過 7 天沒更新會提醒。</li>
+          <li>離線模式會攔截經由代理的連線，但不是防火牆。規定嚴格的環境，請同時由網路設備阻斷對外連線。</li>
+          <li>同一批主機請固定用線上或離線其中一種，比較前後變化才準。</li>
+        </ul>
+      </div>
+      <details class="ref-box">
+        <summary>只想下載用得到的類別</summary>
+        <div class="ref-body">
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>例如只下載 Ubuntu 和 Python</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto update osv-db Ubuntu,PyPI</pre>
+      </div>
+          <p class="muted-note">可用類別：<code>Ubuntu</code>、<code>Debian</code>、<code>Rocky Linux</code>、<code>Red Hat</code>、<code>AlmaLinux</code>、<code>Alpine</code>、<code>PyPI</code>、<code>npm</code>、<code>Go</code>、<code>Maven</code>、<code>crates.io</code>、<code>RubyGems</code>、<code>Packagist</code>、<code>NuGet</code>。少下載需要的類別，該主機會顯示「掃描不完整」。</p>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>掃描機要搬進封閉環境</summary>
+        <div class="ref-body">
+          <p class="muted-note">把整個 <code>ucss-pack</code> 資料夾（包含 <code>bin/</code> 和 <code>cache/</code>）複製過去即可。離線時不能執行更新指令。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 18 -->
+    <section class="step-page" data-step="18" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 18 / 19</div>
+        <h2>每週自動檢查、前後比較與清理</h2>
+      </div>
+      <div class="p-card">
+        <p class="lead-line">讓掃描機每週一凌晨 3 點自動更新並檢查，早上直接看報告。</p>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 打開排程設定（第一次會問用哪個編輯器，選 nano）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">crontab -e</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 貼到檔案最後一行，按 Ctrl+O、Enter 存檔，再按 Ctrl+X 離開</strong><em class="cmd-where">在排程檔案裡執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">0 3 * * 1 cd ~/ucss-pack &amp;&amp; { ./scanpack.sh auto update; ./scanpack.sh auto collect --allow-partial --scan; } &gt;&gt; ~/ucss-cron.log 2&gt;&amp;1</pre>
+      </div>
+      <div class="p-card">
+        <ul class="key-list">
+          <li>執行紀錄在 <code>~/ucss-cron.log</code>，用 <code>tail -20 ~/ucss-cron.log</code> 看最後 20 行。</li>
+          <li>排程依掃描機的時區執行，用 <code>date</code> 可確認現在時間。</li>
+          <li>不想再自動執行：再次 <code>crontab -e</code>，刪掉那一行。</li>
+        </ul>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>比較兩份報告</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">./scanpack.sh auto diff reports/<mark>舊報告編號</mark> reports/<mark>新報告編號</mark></pre>
+        <div class="cmd-out"><span>成功會看到</span><pre>DIFF_OK: added=0 resolved=52 persisted=19686 …</pre></div>
+      </div>
+      <div class="p-card">
+        <p class="lead-line"><code>added</code> 是新增、<code>resolved</code> 是已解決、<code>persisted</code> 是還在。忘記編號時，用 <code>ls reports</code> 查看。</p>
+      </div>
+      <details class="ref-box">
+        <summary>清理空間</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>要清什麼</th><th>指令</th><th>注意</th></tr></thead><tbody>
+            <tr><td>中斷掃描留下的檔案</td><td><code>./scanpack.sh auto clean incomplete</code></td><td>完整報告不受影響</td></tr>
+            <tr><td>暫存檔</td><td><code>./scanpack.sh auto clean work</code></td><td>掃描進行中不要執行</td></tr>
+            <tr><td><strong>全部</strong>報告</td><td><code>./scanpack.sh auto clean reports</code></td><td><strong>不會再詢問，刪了無法復原</strong></td></tr>
+            <tr><td>漏洞資料庫</td><td><code>./scanpack.sh auto clean cache</code></td><td>要重新執行 <code>auto update</code> 才能掃描</td></tr>
+          </tbody></table>
+          <p class="muted-note">主機清單、例外紀錄和採集資料都不會被清掉。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 步驟 19 -->
+    <section class="step-page" data-step="19" data-group="指令操作">
+      <div class="step-header">
+        <div class="step-eyebrow">指令操作・步驟 19 / 19</div>
+        <h2>指令速查表與錯誤排除</h2>
+      </div>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>要做的事</th><th>指令</th></tr></thead><tbody>
+            <tr><td>進入工具資料夾</td><td><code>cd ~/ucss-pack</code></td></tr>
+            <tr><td>開藍白選單</td><td><code>./scanpack.sh</code></td></tr>
+            <tr><td>開網頁</td><td><code>./scanpack.sh web</code></td></tr>
+            <tr><td>更新程式</td><td><code>./scanpack.sh auto self-update</code></td></tr>
+            <tr><td>更新漏洞資料</td><td><code>./scanpack.sh auto update</code></td></tr>
+            <tr><td>測試主機連線</td><td><code>./scanpack.sh auto hosts test</code></td></tr>
+            <tr><td>採集並掃描</td><td><code>./scanpack.sh auto collect --allow-partial --scan</code></td></tr>
+            <tr><td>查看版本與狀態</td><td><code>./scanpack.sh auto status</code></td></tr>
+            <tr><td>查看所有指令</td><td><code>./scanpack.sh auto --help</code></td></tr>
+          </tbody></table>
+      </div>
+      <p class="muted-note" style="margin-bottom:0.85rem;">看到錯誤訊息時，先對照這張表：</p>
+      <div class="p-card">
+          <table class="ref-table"><thead><tr><th>訊息</th><th>意思與處理</th></tr></thead><tbody>
+            <tr><td><code>No such file or directory</code></td><td>不在工具資料夾裡，先輸入 <code>cd ~/ucss-pack</code></td></tr>
+            <tr><td><code>command not found</code></td><td>少裝小工具，重做步驟 2 的第 2 項；也檢查指令有沒有貼完整</td></tr>
+            <tr><td>SSH 權限拒絕</td><td>金鑰沒交給對方，或帳號打錯，重做步驟 2 的第 6 項</td></tr>
+            <tr><td>SSH 連線逾時</td><td>檢查 IP、是否開機、防火牆，或是否要經過跳板機</td></tr>
+            <tr><td>遠端主機指紋驗證失敗</td><td>主機可能重裝過。先向 IT 確認，再處理舊紀錄，不要直接略過</td></tr>
+            <tr><td>被系統強制結束，最可能是記憶體不足</td><td>關掉其他程式後重跑；仍然發生就請 IT 增加掃描機記憶體</td></tr>
+            <tr><td>偵測到本地工作區有未提交變更</td><td>有人改過程式檔案。先不要刪檔，請 IT 協助</td></tr>
+            <tr><td>掃描不完整</td><td>不可當成正常。照 <code>[WARN]</code> 寫的原因處理後重新掃描</td></tr>
+          </tbody></table>
+      </div>
+      <details class="ref-box">
+        <summary>網頁服務的進階選項</summary>
+        <div class="ref-body">
+          <table class="ref-table"><thead><tr><th>選項</th><th>用途</th></tr></thead><tbody>
+            <tr><td><code>--port 18474</code></td><td>換一個埠號</td></tr>
+            <tr><td><code>--bind 0.0.0.0</code></td><td>讓其他電腦直接連線，會產生 16 碼登入碼；連線沒有加密，優先使用步驟 3 的方式</td></tr>
+            <tr><td><code>--allowed-host 名稱</code></td><td>允許用自訂網域開啟</td></tr>
+            <tr><td><code>UCSS_WEB_TOKEN</code></td><td>固定登入碼，至少 16 碼，只能用英數字、<code>-</code>、<code>_</code>。寫在指令<strong>前面</strong>：<code>UCSS_WEB_TOKEN="your-own-code-1234" ./scanpack.sh web --bind 0.0.0.0</code></td></tr>
+          </tbody></table>
+          <p class="muted-note"><code>--</code> 開頭的選項接在 <code>./scanpack.sh web</code> 後面。</p>
         </div>
       </details>
     </section>
@@ -1325,6 +1789,11 @@
           const safeText = escapeHtml(fullTitle);
           const safeTooltip = escapeHtml(stepNum + '. ' + fullTitle);
           const safeAria = escapeHtml('步驟 ' + stepNum + '：' + fullTitle);
+
+          const group = page.dataset.group || '';
+          if (group && (idx === 0 || pages[idx - 1].dataset.group !== group)) {
+            itemsHtml.push('<div class="nav-group">' + escapeHtml(group) + '</div>');
+          }
 
           itemsHtml.push(
             '<button type="button" class="step-nav-item" data-goto="' + stepNum + '" title="' + safeTooltip + '" aria-label="' + safeAria + '">' +
@@ -1492,18 +1961,41 @@
         }
       });
 
-      window.copyAskBlock = function (btn) {
-        const wrap = btn.closest('.ask-wrap');
-        const txtEl = wrap ? wrap.querySelector('.ask-lines') : null;
-        const text = txtEl ? txtEl.textContent.trim() : '';
+      function copyText(text, btn) {
+        function done(ok) {
+          const orig = btn.dataset.label || (btn.dataset.label = btn.textContent);
+          btn.textContent = ok ? '已複製' : '請手動選取';
+          setTimeout(function () { btn.textContent = orig; }, 1400);
+        }
+        // navigator.clipboard is unavailable on plain HTTP (non-localhost), so fall back.
+        function fallback() {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          let ok = false;
+          try { ok = document.execCommand('copy'); } catch (_) {}
+          ta.remove();
+          done(ok);
+        }
         if (!text) return;
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(function () {
-            const orig = btn.textContent;
-            btn.textContent = '已複製';
-            setTimeout(function () { btn.textContent = orig; }, 1400);
-          }).catch(function () {});
+          navigator.clipboard.writeText(text).then(function () { done(true); }).catch(fallback);
+        } else {
+          fallback();
         }
+      }
+
+      window.copyAskBlock = function (btn) {
+        const el = btn.closest('.ask-wrap').querySelector('.ask-lines');
+        copyText(el.textContent.trim(), btn);
+      };
+
+      window.copyCmd = function (btn) {
+        const el = btn.closest('.cmd-box').querySelector('.cmd-code');
+        copyText(el.textContent.trim(), btn);
       };
 
       function resolveInitialStep() {

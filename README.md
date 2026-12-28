@@ -1,205 +1,189 @@
-# ucss-pack v0.3.9 (Ubuntu Multi-Scanner Pack)
+# ucss-pack
 
-A lightweight, **zero-Docker, zero-system-pollution, blue-TUI interactive** wrapper (`whiptail`/`dialog` kept on-screen via `--gauge`, plain-text fallback) and **zero-dependency Web Console** (`python3` stdlib) that lets you **choose** which of **Trivy**, **Syft + Grype**, and **OSV-Scanner** to install and run, collect OS/lockfile evidence from **remote hosts over read-only SSH** or **local/offline directories**, normalize findings, and produce a **single-file 5-tab HTML report** with **SVG donut charts, collapsible host cards, per-host diff (CVEs + package changes), and exception tracking**.
+幫你檢查 Linux 主機有哪些已知漏洞，並告訴你**先修哪個、怎麼修**。不用懂 Linux 也能操作。
 
-> **Zero hardcoding**: The tool never hardcodes specific CVE IDs or kernel module names. Works as any non-root user and from any clone directory.
+![檢查報告畫面](web/assets/step-report-overview.png)
 
-## References
+- **只讀不改**：不會在被檢查的主機安裝軟體，也不會修改設定。
+- **一次用三套工具比對**：Trivy、Syft + Grype、OSV-Scanner。
+- **看得懂的結果**：分成「一般更新可修」「需 Ubuntu Pro」「目前沒有修補」「未確認」「官方判定已修補」，並依優先順序排好。
+- **支援的主機**：Ubuntu、Debian、Rocky 等 RHEL 系列、Alpine，以及容器打包檔（`.tar`）。
 
-- Canonical Announcement: [Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program)
-- **Trivy**: [trivy.dev](https://trivy.dev/) / [GitHub](https://github.com/aquasecurity/trivy) — fast OS, container & lockfile scanning (`~1.9G` DB)
-- **Syft + Grype**: [Syft](https://github.com/anchore/syft) / [Grype](https://github.com/anchore/grype) — standard SBOM, EPSS/Risk ranking & OpenVEX (`~4.1G` DB)
-- **OSV-Scanner**: [Docs](https://google.github.io/osv-scanner/) / [GitHub](https://github.com/google/osv-scanner) — Python/Node lockfiles & guided remediation (`~253M` PyPI/npm DB)
+> 本工具為社群整合腳本，**非 Canonical 官方認證或背書產品**。目前版本：v0.3.9。
 
----
+## 先認識 3 種電腦
 
-## Features (Day 0 ～ Day 2)
+| 名稱 | 是什麼 |
+|---|---|
+| **你的電腦** | 你現在用的 Windows 或 Mac，用來看網頁和報告 |
+| **掃描機** | 安裝 ucss-pack 的 Linux 電腦，檢查工作都在這裡跑 |
+| **被掃描主機** | 要檢查的伺服器，不用安裝任何東西 |
 
-- **Day 0 — Incremental Setup & Self-Update**
-  - Auto-downloads official release binaries (`trivy`, `syft`, `grype`, `osv-scanner`) into `./bin/` with SHA256 checksum verification.
-  - Checks upstream `releases/latest` and skips re-downloading when already up to date.
-  - Centralizes vulnerability DB caches under `./cache/`.
-  - **Self-Update**: Checks and pulls `ucss-pack` updates via `git pull --ff-only` (TUI menu `1 -> 2`, Web Console, or `./scanpack.sh auto self-update`).
-- **Day 1 — Inventory, Read-Only SSH Collection & Unified Scanning**
-  - Single interactive entrypoint: **`./scanpack.sh`** (no flags required), plus **`./scanpack.sh web`** for the Web Console.
-  - **Host Inventory & Read-Only SSH Collector (`collector.py`)**: Manage targets in `inventory/hosts.json` (SSH Key only; supports `ssh_config_host` and `proxy_jump`), test SSH connectivity, and collect `/var/lib/dpkg/status`, RPM DB, APK DB, `/etc/os-release`, runtime kernel metadata, and app lockfiles with zero remote writes.
-  - Supports **local host**, **collected offline directories** (Ubuntu/Debian/Rocky/Alpine + Python/Node lockfiles), and **Podman/Docker image archives (`.tar`)**.
-  - Normalizes `UBUNTU-CVE-*` and `DEBIAN-CVE-*` prefixes to `CVE-*` for cross-tool consensus (`3/3`, `2/3`, `1/3`).
-  - Generates a standalone, zero-build **5-tab `report.html`** + `findings.csv` + `summary.json` + `tool_versions.json` + `raw/`:
-    1. Executive KPIs, traffic-light status cards & per-engine breakdown (`Trivy` / `Grype` / `OSV-Scanner`)
-    2. Prioritized action plan (ordered by known-exploited/KEV → EPSS tier → severity → fixable; engine consensus does not affect order; shows 12 items, more if KEV items exceed 12; non-KEV items are listed in round-robin order across hosts) & per-host collapsible cards with per-engine counts
-    3. Installed scanner engine versions (also shown in TUI), cross-tool consensus bar & blind-spot warnings
-    4. Generic `lsmod` module search & engine-filterable findings table (`全部` | `Trivy` | `Grype` | `OSV` | `三工具共識`)
-- **Day 2 — Zero-Dependency Web Console, Diff & Safe Cleanup**
-  - **Zero-Dependency Web Console (`web_console.py` + `web/index.html`)**: Pure Python stdlib HTTP + JSON server for managing tools, hosts, SSH collection, scans, reports, exceptions, and cleanup. Binds `127.0.0.1:18473` by default (loopback no-token); a non-loopback bind such as `0.0.0.0` requires an access code (see **Remote access** below).
-  - **Slim HTML & Lazy-Loaded Diff**: `report.html` stays lightweight by omitting the full `summary.json` blob and lazy-loading `./summary.json` + baseline `../<dir>/summary.json` on demand in the **與上次比較** tab (with per-engine diff filtering and offline file picker), alongside the non-interactive `auto diff` CLI (`diff.html`, `diff.csv`).
-  - **Exceptions**: Record accepted/reviewed items in `exceptions/ignore.json` with reason and expiry date (transparently counted and toggleable in the HTML report).
-  - **Safe Cleanup**: Interactive per-category cleanup (`work/`, `reports/`, `cache/`, and `incomplete` for interrupted scan leftovers `reports/*/raw` without touching complete reports or active scans) with size preview and `y/N` confirmation (`collected/` and `images/` are preserved).
-  - **Automation Ready**: Includes non-interactive `auto status | self-update | update | hosts | collect | scan | diff | clean` CLI hooks for Cron / Systemd Timer, plus `--help`, `--version`, and `--skip-welcome`.
+另外會看到幾個名詞：**終端機**是用打字操作電腦的視窗；**SSH** 是從你的電腦安全連到另一台電腦的方法；**SSH 金鑰**是代替密碼的一對檔案，私鑰自己留著，公鑰交給對方主機；**跳板機**是中間轉接的主機，公司有規定時才會用到。
 
----
+## 開始之前
 
-## Requirements
+請準備好這些資料，不知道的可以問 IT：
 
-- Linux (`amd64`), Bash, `curl`, `tar`, `sha256sum`, `git`, `openssh-client`, `python3` (standard library only — zero pip dependencies)
-- Node.js to run the full test suite (`python3 -m unittest discover -s tests`); Python 3.9+ to scan a single `.tar` file (uses `str.removesuffix`)
-- Recommended disk space: `~8 GiB` free for local DB caches (Trivy `~1.9G`, Grype `~4.1G`, OSV lockfile DBs `~253M`, Canonical Ubuntu status index `~630 MB`)
-- Internet access for initial binary download, DB updates, `self-update`, and OSV-Scanner API queries in online mode
-- Extra `~1.4 GB` for the OSV offline databases (only if you run OSV in offline mode)
+- 掃描機的 **IP、帳號、密碼**
+- 掃描機是 Ubuntu 或其他 Linux，處理器是 **Intel／AMD（x86_64）**，可用空間約 **8 GB**，而且能上網
+- 要檢查的主機的 **IP 和登入帳號**
 
----
+打開你電腦的終端機：Windows 按開始後輸入 `PowerShell`；Mac 按 `Cmd`+`空白鍵` 後輸入「終端機」。
 
-## Quick Start
+> 指令裡的中文（例如 `帳號`、`掃描機IP`）要換成你自己的資料。輸入密碼時畫面不會出現任何字，這是正常的，打完按 Enter。
+
+## 第一次安裝（只做一次）
+
+**1. 從你的電腦連到掃描機。** 如果問 `Are you sure you want to continue connecting`，確認 IP 沒錯後輸入 `yes`。
 
 ```bash
-chmod +x scanpack.sh collector.py report_gen.py web_console.py
-./scanpack.sh                  # Interactive TUI (welcome screen shown once per version)
-./scanpack.sh --skip-welcome   # Jump straight to the main menu
-./scanpack.sh --help           # Show CLI help without entering TUI
-./scanpack.sh --version        # Print ucss-pack v0.3.9
+ssh 帳號@掃描機IP
 ```
 
-Follow the startup welcome screen (tracked in `work/.welcome_ack` per version) and the blue TUI menu:
-1. Install / update selected tools & self-update `ucss-pack` (`git pull --ff-only`)
-2. Host inventory & SSH read-only collection (`inventory/hosts.json` + `collector.py`, including add / edit / menu-select delete / test / collect)
-3. Start a scan (guards against missing tools and single-host dirs; defaults to `collected/` for folders and `images/` for `.tar` archives)
-4. List recent reports (`report.html` / `diff.html`)
-5. Launch Web Console / report preview (customizable port, default `127.0.0.1:18473`; `0.0.0.0` auto-generates a 16-character access code; fallback HTTP preview binds `127.0.0.1` only)
-6. Manage exceptions (`exceptions/ignore.json`)
-7. Safe cleanup (`work/` / `reports/` / `cache/` / `incomplete` interrupted scan leftovers, defaults to No confirmation, keeping `collected/` and `images/` untouched)
-8. View tool info & disclaimer
-0. Exit
-
-### Launching the Web Console Directly
+**2. 安裝需要的小工具**（以 Ubuntu 為例，會要求輸入密碼）。
 
 ```bash
-# Default: bind 127.0.0.1:18473 (loopback, no token required)
-./scanpack.sh web
-
-# Forward from your workstation via SSH tunnel:
-ssh -L 18473:127.0.0.1:18473 <USER>@<HOST>
-# Then open http://127.0.0.1:18473/
-
-# LAN / remote access (see below; prefer the SSH tunnel above)
-./scanpack.sh web --bind 0.0.0.0 --port 18473
-
-# Set a fixed access token via UCSS_WEB_TOKEN (recommended over --token CLI flag to avoid ps exposure)
-UCSS_WEB_TOKEN="replace-with-16-plus-chars-token" ./scanpack.sh web --bind 0.0.0.0 --port 18473
-
-# Also accept a DNS name (or NAT address) in the browser's Host header
-./scanpack.sh web --bind 0.0.0.0 --allowed-host scanner.example.test
+sudo apt update && sudo apt install -y git curl python3 openssh-client whiptail
 ```
 
-#### Remote access
-
-- **Access code**: a non-loopback bind without `--token` or `UCSS_WEB_TOKEN` generates a new 16-character code at each start, printed as `ACCESS_TOKEN=...`. It stays valid while that server runs.
-- **`UCSS_WEB_TOKEN`**: set this environment variable (or `--token`) to supply a fixed access code instead of auto-generating one. If a custom token shorter than 16 characters is used on a non-loopback bind (e.g. `0.0.0.0`), the startup banner and TUI emit a security warning recommending at least 16 characters or leaving it unset to auto-generate.
-- **HTTP is not encrypted**: prefer the default `127.0.0.1` bind with an SSH tunnel (`ssh -L`).
-- **`--allowed-host HOST`**: requests are rejected (403) unless the `Host` header is `localhost`, `127.0.0.1`, `::1`, the server IP the connection arrived on, or a value given here. Use it for DNS names or NAT addresses; repeat the option or separate values with commas (no port).
-
----
-
-## 離線模式
-
-啟用方式（效果相同）：`--offline`、網頁「啟動掃描」勾選「離線模式」、文字選單掃描時選「離線」、環境變數 `UCSS_OFFLINE=1`。`UCSS_OFFLINE` 填了看不懂的值時會直接停止，不會改用線上掃描。網頁與文字選單的「採集後掃描」預設是線上。
-
-- 各工具都設為離線（Trivy、Syft、Grype、OSV-Scanner 各自的離線設定）。
-- 掃描期間另外啟動只聽 `127.0.0.1` 的攔截程式（`offline_guard.py`），拒絕並記錄經由代理設定的 HTTP／HTTPS 連線（只記主機、埠、時間），結果寫在 `raw/offline_guard.json` 並顯示在報告上方。攔截程式啟動失敗時掃描會中止。
-- 這不是網路層的封鎖：不理會代理設定的連線攔不到。需要更嚴格的保證時，請另以防火牆或實體隔離處理。
-- OSV-Scanner 需要先在可連網時下載離線資料庫：`./scanpack.sh auto update osv-db`（約 1.4 GB，逐一核對 MD5）。若只需特定生態系，可指定類別縮小下載範圍，例如 `./scanpack.sh auto update osv-db Ubuntu,PyPI`（或以空白分隔 `Ubuntu PyPI`，支援 `Ubuntu`、`Debian`、`Rocky Linux`、`Red Hat`、`AlmaLinux`、`Alpine`、`PyPI`、`npm`、`Go`、`Maven`、`crates.io`、`RubyGems`、`Packagist`、`NuGet`）。缺資料庫時 OSV 會略過，該主機顯示「掃描不完整」。掃描前會先依主機套件清單做一份暫時的精簡資料庫（比對結果不變、記憶體用量大幅減少），掃完即刪。
-- 離線模式下 `auto update` 與 `self-update`（含 `--check`）會拒絕執行。SSH 採集屬內部連線，不受影響。
-- 要離線掃描含 Java（JAR）的內容時，先在可連網時下載 Trivy 的 Java 資料庫，否則 Trivy 可能失敗並顯示「掃描不完整」：`TRIVY_CACHE_DIR="$PWD/cache/trivy" ./bin/trivy image --download-java-db-only`。
-
-## Canonical Ubuntu Data & Fix Status
-
-`ucss-pack` uses Canonical's official OSV data to decide the fix status of Ubuntu system (deb) packages.
-
-- **Source**: `https://security-metadata.canonical.com/osv/osv-all.tar.xz` (download `~74 MB`, local index `~630 MB` at `cache/ubuntu/status.sqlite`). Updating needs extra temporary space because the old index is kept until the new one is ready.
-- **Update**: runs together with **安裝／更新工具與 DB** (Web Console), TUI `1 -> 1`, or `./scanpack.sh auto update`. If only the index update fails, a warning is shown and the existing index is kept.
-- **Offline use**: scanning and report generation only read the local index; they do not contact Canonical. For the other tools see **離線模式** above.
+**3. 下載 ucss-pack。**
 
 ```bash
-./scanpack.sh auto update            # tools, engine DBs and the Canonical index
-python3 ubuntu_status.py update      # Canonical index only
-python3 ubuntu_status.py info        # show index status and data date
+cd ~ && git clone https://github.com/ikusupuroaj/ucss-pack.git && cd ucss-pack
 ```
 
-| Status | Report label | Meaning for Ubuntu deb packages |
-|---|---|---|
-| `available` | 一般更新可修 | A newer fixed version is available from regular (non-Pro) updates |
-| `pro` | 需 Ubuntu Pro | A newer fixed version is available only through Ubuntu Pro |
-| `none` | 目前沒有修補 | Canonical lists the CVE for this package but no fixed version |
-| `unknown` | 未確認 | Could not be determined (e.g. index missing or damaged, release unknown, no matching record). **This does not mean there is no fix** |
-| `not_affected` | 官方判定已修補 | The installed version is already at or above the official fixed version |
-
-Canonical data covers Ubuntu only. For non-Ubuntu hosts (and non-deb packages) the scanner engines' results are used.
-
-### 嚴重度來源、已撤銷 CVE 與新舊報告比較限制
-
-- **嚴重度來源（`SeveritySource`）**：Ubuntu 套件（`deb`）優先採用 Canonical 官方評級（可能與 NVD CVSS 分數不同），若 Canonical 為 `untriaged` 或無紀錄則依序退回掃描引擎；非 Ubuntu 套件（RPM、APK、PyPI、npm 等）採固定順序 `Grype > Trivy > OSV`。報告明細與 `findings.csv` 最後一欄（`SeveritySource`）皆標示等級來源。
-- **已撤銷 CVE**：OSV 標記已撤銷（`withdrawn` 或 `Rejected reason`／`** REJECT **`）且無其他有效群組或引擎回報之項目，不計入待處理數量與主機燈號，另外於 KPI 列出筆數並可於明細篩選「已撤銷 CVE（不計入待處理）」查看（`findings.csv` 中 `FixStatus` 為 `rejected`）。
-- **新舊報告比較限制**：評級方式變更（`schema_version=3`）後，與舊版報告（`schema_version < 3`）不可直接比較，系統會顯示提醒並停止比較；預設比較基準優先選擇同掃描模式（線上對線上、離線對離線）的報告，若跨線上／離線比較會顯示提醒。
-
-> **Upgrading from an older version**: run **安裝／更新工具與 DB** once to build the official index, then scan again. Until then Ubuntu system packages show **未確認**. v0.3.5 also needs Trivy 0.63 or newer, so update the tools before scanning.
-
-### 客戶是否已啟用 Ubuntu Pro
-
-報告的主機清單有「Ubuntu Pro」欄，總覽有台數摘要，「需 Ubuntu Pro」的建議文字會依狀態調整（啟用、直接更新、開啟 ESM、續約）。
-
-- 採集為唯讀：不執行 `pro`／`ua` 指令、不在標的主機寫檔。由 `pro_probe.py` 在標的主機上先篩選，只回傳用戶端版本、是否啟用、到期日、`esm-infra`／`esm-apps` 狀態與判斷依據；這項採集不會帶出帳號、合約或 token。
-- 自訂的 `app_paths` 會整包帶回，內容由使用者負責。工具會排除 Pro 用戶端的資料、憑證與 log（含經由符號連結），但請不要填 `/etc`、`/var` 這類大範圍路徑。
-- 「未確認」不代表未啟用。標的沒有 `python3`、資料不足，或採集資料是舊版（需重新採集）時都會顯示未確認。
-- 到期日以採集日期比對；一般帳號讀不到到期日時只顯示「已啟用」。
-- Rocky、Alpine 與容器映像顯示「不適用」。
-
-### Host Inventory (`inventory/hosts.json`)
-
-Copy `inventory/hosts.example.json` to `inventory/hosts.json` or manage entries via TUI option `2` / `collector.py`:
-
-- **SSH Key authentication only**: passwords are never stored or accepted.
-- **`ssh_config_host`**: optional alias matching `~/.ssh/config` (`Host ...`).
-- **`proxy_jump`**: optional bastion jump host (e.g., `bastion@192.0.2.1`) passed via `-J`.
+**4. 安裝掃描工具和漏洞資料庫。** 要下載好幾 GB，請耐心等。最後看到「失敗項目（0）」就完成了；不是 0 就重跑同一行。
 
 ```bash
-python3 collector.py list
-python3 collector.py add --alias demo-u24 --host 192.0.2.10 --user ubuntu --ssh-key-path ~/.ssh/id_ed25519
-python3 collector.py add --alias demo-jump --host 198.51.100.20 --user rocky --proxy-jump bastion@192.0.2.1 --os-family rhel
-python3 collector.py test
-python3 collector.py collect
+./scanpack.sh auto update
 ```
 
-### Non-Interactive `auto` CLI & Cron Example (Day 2 Automation)
+**5. 產生金鑰，之後用它代替密碼登入主機。** 連續按 Enter 使用預設值，密碼也留空。如果問 `Overwrite (y/n)?`，代表已經有金鑰，請輸入 `n`，直接做下一步。
 
-Available top-level flags and `auto` subcommands (`./scanpack.sh --help` / `./scanpack.sh auto --help`):
-
-- `scanpack.sh --help | -h` — Print top-level CLI usage and exit 0
-- `scanpack.sh --version` — Print `ucss-pack v0.3.9` and exit 0
-- `scanpack.sh --skip-welcome` — Skip the first-run welcome dialog and open the main menu directly
-- `scanpack.sh auto --help` — Print `auto` subcommand usage and exit 0
-- `scanpack.sh auto status` — Print JSON status (version, git commit, installed tools, DB metadata, report/host counts, disk usage)
-- `scanpack.sh auto self-update [--check]` — Check or apply `git pull --ff-only` update
-- `scanpack.sh auto update [trivy,grype,osv,osv-db] [osv-db ecosystems...]` — Download/update scanner binaries, DBs and the Canonical Ubuntu status index (exits non-zero if any item fails, `2` on unknown engine/flag). `osv-db` (~1.4 GB full, not part of the default) downloads OSV offline databases; you can pass specific ecosystems after `osv-db`, e.g. `./scanpack.sh auto update osv-db Ubuntu,PyPI` or `./scanpack.sh auto update osv-db Ubuntu PyPI`. See **離線模式**
-- `scanpack.sh auto hosts <list|add|update|delete|test|collect> [args...]` — Unified proxy to `collector.py` for host inventory & SSH management
-- `scanpack.sh auto collect [--hosts h1,h2] [--out DIR] [--allow-partial] [--json] [--scan] [--engines trivy,grype,osv] [--offline]` — Run read-only SSH collection via `collector.py` (`--allow-partial` returns exit 0 if at least 1 host succeeds). Add `--scan` to scan collected data immediately afterwards; `--engines` selects which engines to run (default `trivy,grype,osv`), and `--offline` forces offline scan mode (e.g. `./scanpack.sh auto collect --allow-partial --scan --engines trivy,grype --offline`).
-- `scanpack.sh auto scan <local|collected|image|tar> [path|--latest] [engines] [--offline]` — Run scan (`collected` supports `--latest` to pick the newest batch dir under `collected/`; `image` and `tar` are aliases for container `.tar` scanning). A listed engine that is not installed is recorded as skipped and the host is not reported as 正常. `--offline` (same as `UCSS_OFFLINE=1`) does not just label the report; see **離線模式**.
-- `scanpack.sh auto diff <base_dir_or_summary.json> <new_dir_or_summary.json> [out_dir]` — Generate `diff.html` and `diff.csv` (auto-appends `/summary.json` when given report directories)
-- `scanpack.sh auto clean <work|reports|cache|incomplete>` — Clean selected directory (`incomplete` removes only interrupted scan leftovers `reports/*/raw` without a complete `summary.json` + `report.html`, skipping active scans and symlinks; `collected/` and `images/` untouched; `cache` recreates `cache/{trivy,grype,osv,ubuntu}` and removes the Canonical index so update again)
-
-```cron
-0 3 * * 1 /path/to/scanpack/scanpack.sh auto update >> /var/log/scanpack.log 2>&1
-15 3 * * 1 /path/to/scanpack/scanpack.sh auto collect --allow-partial >> /var/log/scanpack.log 2>&1
-30 3 * * 1 /path/to/scanpack/scanpack.sh auto scan collected --latest trivy,grype,osv >> /var/log/scanpack.log 2>&1
+```bash
+ssh-keygen -t ed25519
 ```
 
----
+**6. 把公鑰交給要檢查的主機。** 每台做一次，會問那台主機的密碼。
 
-## Limitations & Safety Notes
+```bash
+ssh-copy-id 主機帳號@主機IP
+```
 
-- Read-only assessment tool: does **not** automatically patch packages, unload kernel modules, or reboot hosts.
-- Cannot eliminate zero-day advisory database lag; always update DBs before critical audits.
-- Never commit `bin/`, `cache/`, `reports/`, `work/`, `collected/`, `images/`, `inventory/hosts.json`, or live `exceptions/ignore.json` containing internal host data.
+公司不能用密碼登入主機時，改用 `cat ~/.ssh/id_ed25519.pub` 顯示公鑰，把那一行交給 IT 加到授權名單。結尾沒有 `.pub` 的檔案是私鑰，不能給任何人。
 
----
+**7. 離開掃描機。**
+
+```bash
+exit
+```
+
+## 用網頁操作（建議新手）
+
+**1. 在你的電腦執行這行，連到掃描機：**
+
+```bash
+ssh -L 18473:127.0.0.1:18473 帳號@掃描機IP
+```
+
+**2. 在同一個視窗啟動網頁服務，視窗要一直開著：**
+
+```bash
+cd ~/ucss-pack && ./scanpack.sh web
+```
+
+**3. 打開瀏覽器，輸入 <http://127.0.0.1:18473/>。**
+
+![網頁主控台](web/assets/step-dashboard.png)
+
+接著在網頁上做 4 件事：
+
+1. **被掃描機器** → 按「＋ 新增主機」，填入 IP 和帳號。
+2. 勾選主機 → 按「測試 SSH 連線」，每台都要顯示 `PASS`。
+3. 按「執行唯讀採集」，並勾著「採集後自動掃描」。
+4. 完成後到「歷史報告」打開報告。
+
+第 2 步如果失敗，通常是金鑰還沒交給那台主機，請另開一個終端機視窗連到掃描機，重做「第一次安裝」的第 6 步。每一步的圖文說明，請按網頁右上角的「**使用教學**」。用完在終端機按 `Ctrl`+`C` 停止服務。
+
+## 用指令操作
+
+先完成「第一次安裝」，再從你的電腦連到掃描機：
+
+```bash
+ssh 帳號@掃描機IP
+```
+
+連上後進入資料夾：
+
+```bash
+cd ~/ucss-pack
+```
+
+接著由上往下執行：
+
+| 要做的事 | 指令 |
+|---|---|
+| 更新 ucss-pack | `./scanpack.sh auto self-update` |
+| 更新漏洞資料（每次檢查前先做） | `./scanpack.sh auto update` |
+| 登記主機（每台做一次） | `./scanpack.sh auto hosts add --alias web-prod-01 --host 主機IP --user 主機帳號` |
+| 測試連線 | `./scanpack.sh auto hosts test` |
+| **檢查所有主機並產生報告** | `./scanpack.sh auto collect --allow-partial --scan` |
+| 只檢查掃描機自己 | `./scanpack.sh auto scan local` |
+| 開藍白選單，不用記指令 | `./scanpack.sh` |
+| 查看所有指令 | `./scanpack.sh auto --help` |
+
+檢查完會顯示 `REPORT_DIR=…/reports/20261228-101500`，最後那串數字是報告編號。在**你的電腦**開一個新的終端機視窗，把報告抓回來：
+
+```bash
+scp "帳號@掃描機IP:ucss-pack/reports/報告編號/*.*" .
+```
+
+檔案會存在終端機目前的資料夾（通常是你的個人資料夾）。`report.html` 點兩下就能看，`findings.csv` 是完整清單。
+
+每週自動檢查、離線掃描、比較前後差異，請看網頁「使用教學」的步驟 13～19。
+
+## 報告怎麼看
+
+先看這 3 個數字：
+
+1. **已知遭利用**：已經有駭客在用的漏洞，第一優先。
+2. **高危且可修補**：很嚴重，而且現在就能修。
+3. **需 Ubuntu Pro**：修補已經做好，但要啟用 Ubuntu Pro 才能安裝。
+
+| 修補狀態 | 你要做什麼 |
+|---|---|
+| 一般更新可修 | 安排更新套件 |
+| 需 Ubuntu Pro | 請管理那台主機的 IT 啟用 Ubuntu Pro 後更新；已啟用就直接更新 |
+| 目前沒有修補 | 評估隔離或限制存取，並持續追蹤 |
+| 未確認 | **不代表安全**。先更新漏洞資料，仍未確認就人工查證 |
+| 官方判定已修補 | 不用處理 |
+
+總數上萬筆是正常的，多數是目前沒有修補的項目。主機顯示「**掃描不完整**」時，不可當成正常，請照畫面上的原因處理後重新掃描。
+
+## 常見問題
+
+| 狀況 | 處理方式 |
+|---|---|
+| 網頁打不開 | 確認終端機視窗還開著，而且有看到「已啟動」 |
+| 網頁要求登入碼 | 登入碼在啟動畫面的 `ACCESS_TOKEN=` 後面；照上面方式啟動不需要登入 |
+| SSH 權限拒絕 | 金鑰還沒交給主機，或帳號打錯，請重做「第一次安裝」的第 6 步 |
+| SSH 連線逾時 | 檢查 IP、是否開機、防火牆，或是否要經過跳板機 |
+| `No such file or directory` | 先輸入 `cd ~/ucss-pack` |
+| 掃描不完整 | 先執行 `./scanpack.sh auto update`，再重新掃描 |
+| 從舊版升級後很多「未確認」 | 執行 `./scanpack.sh auto update`，再重新掃描 |
+
+## 安全與限制
+
+- 只檢查和提出建議，**不會自動更新、重開機或修改主機**。
+- 比對的是套件版本，不檢查弱密碼、設定錯誤或網站漏洞，不能取代滲透測試。
+- 線上掃描時，OSV-Scanner 會把套件清單送到 `api.osv.dev` 查詢；不能外送資料的環境請用離線掃描。
+- 報告含主機 IP 和弱點明細，只傳給需要的人，也不要上傳到公開的地方。
+
+## 更多資料
+
+- [技術參考 docs/REFERENCE.md](docs/REFERENCE.md)：完整選項、離線模式、修補狀態判定、嚴重度來源、排程範例
+- [Trivy](https://trivy.dev/)、[Syft](https://github.com/anchore/syft)、[Grype](https://github.com/anchore/grype)、[OSV-Scanner](https://google.github.io/osv-scanner/)
 
 ## License
 
