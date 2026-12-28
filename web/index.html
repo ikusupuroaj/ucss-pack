@@ -2404,8 +2404,8 @@
         const hostsStr = Array.isArray(r.hosts) && r.hosts.length ? r.hosts.join(', ') : '—';
         const kevSummary = formatKevSummaryText(r);
         const modeBadge = String(r.scan_mode || '').trim().toLowerCase() === 'offline'
-          ? '<span class="p-badge p-badge--warning">[離線] Offline</span>'
-          : '<span class="p-badge p-badge--info">[線上] Online</span>';
+          ? '<span class="p-badge p-badge--warning">離線</span>'
+          : '<span class="p-badge p-badge--info">線上</span>';
         const dirArg = JSON.stringify(dir).replace(/"/g, '&quot;');
         const genAt = String(r.generated_at || '');
         const genCompact = genAt.replace(/\s*CST\s*\(\+0800\)$/, '');
