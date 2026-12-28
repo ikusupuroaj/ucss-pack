@@ -48,6 +48,7 @@ FIX_STATUS_LABELS = {
     "none": "目前沒有修補",
     "unknown": "未確認",
     "not_affected": "官方判定已修補",
+    "rejected": "已撤銷 CVE（不計入待處理）",
 }
 FIX_SOURCE_LABELS = {
     "canonical_osv": "Canonical 官方",
@@ -55,6 +56,7 @@ FIX_SOURCE_LABELS = {
     "ubuntu_db_corrupted": "官方索引損壞",
     "ubuntu_version_unknown": "版本未確認",
     "engine": "依引擎回報",
+    "osv_rejected": "OSV 已撤銷",
 }
 NON_UBUNTU_FIX_NOTE = "Canonical 官方資料只涵蓋 Ubuntu，此主機的修補狀態以掃描引擎結果為準"
 
@@ -1334,16 +1336,189 @@ def parse_sbom_upstreams(sbom_path: str) -> dict:
     return out
 
 
-def is_meta_kernel_pkg(raw_source_pkg: str, pkg_name: str = "") -> bool:
-    """Return True if package originates from linux-meta / linux-meta-* (excluded from ver_cmp)."""
+_DOTTED_META_VER_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+(?:\.\d+)?$")
+_META_KERNEL_PKG_RE = re.compile(
+    r"^linux-(?:(?:image|headers|modules|tools|cloud-tools|signed-image)-)?"
+    r"(?:generic|virtual|lowlatency|kvm|aws|azure|gcp|gke|oracle|ibm|raspi|oem)"
+    r"(?:-(?:hwe|lts|edge|\d+(?:\.\d+)*))*$"
+)
+_NON_META_LINUX_PKGS = {
+    "linux-libc-dev",
+    "linux-firmware",
+    "linux-base",
+    "linux-tools-common",
+    "linux-cloud-tools-common",
+    "linux-doc",
+}
+
+
+def is_meta_kernel_pkg(raw_source_pkg: str, pkg_name: str = "", ver: str = "") -> bool:
+    """Return True if package originates from linux-meta / linux-meta-* or unversioned kernel meta-package."""
     s = (raw_source_pkg or "").strip().lower()
     p = (pkg_name or "").strip().lower()
-    return (
+    if (
         s == "linux-meta"
         or s.startswith("linux-meta-")
         or p == "linux-meta"
         or p.startswith("linux-meta-")
-    )
+    ):
+        return True
+    if not p or p in _NON_META_LINUX_PKGS or not p.startswith("linux-"):
+        return False
+    if parse_kernel_pkg_name(p) is not None:
+        return False
+    if _META_KERNEL_PKG_RE.match(p):
+        v = (ver or "").strip()
+        if not v or _DOTTED_META_VER_RE.fullmatch(v):
+            return True
+    return False
+
+
+def _extract_meta_kernel_flavor(pkg_name: str, raw_src_pkg: str = "") -> str:
+    """Extract Ubuntu kernel flavor (e.g. 'kvm', 'generic', 'aws') from a kernel meta-package or source."""
+    for candidate in ((raw_src_pkg or "").strip().lower(), (pkg_name or "").strip().lower()):
+        if not candidate:
+            continue
+        if candidate == "linux-meta" or candidate == "linux":
+            return "generic"
+        if candidate.startswith("linux-meta-"):
+            rest = candidate[len("linux-meta-"):]
+        elif candidate.startswith("linux-"):
+            rest = candidate[len("linux-"):]
+        else:
+            continue
+        rest = re.sub(
+            r"^(?:signed-)?(?:image-unsigned|image|headers|modules-extra|modules|tools|cloud-tools)-",
+            "",
+            rest,
+        )
+        rest = re.sub(r"-(?:hwe|lts|edge)(?:-\d+(?:\.\d+)*)?$", "", rest)
+        rest = re.sub(r"-\d+(?:\.\d+)*$", "", rest)
+        if rest in ("", "hwe", "virtual"):
+            return "generic"
+        return rest
+    return ""
+
+
+def build_source_context(
+    kind: str,
+    run_info,
+    dpkg_info: dict = None,
+    sbom_info: dict = None,
+) -> dict:
+    """Build per-target source context including running kernel -> installed version mapping."""
+    dpkg_d = dpkg_info if isinstance(dpkg_info, dict) else {"by_pkg": {}, "installed_pkgs": []}
+    sbom_d = sbom_info if isinstance(sbom_info, dict) else {"by_exact": {}, "by_pkg": {}, "installed_pkgs": []}
+    by_source = {}
+    by_flavor = {}
+
+    if not _is_container_kind(kind) and run_info is not None:
+        dpkg_by_pkg = dpkg_d.get("by_pkg") or {}
+        sbom_by_exact = sbom_d.get("by_exact") or {}
+        sbom_by_pkg = sbom_d.get("by_pkg") or {}
+        candidates = []
+
+        for pname, pver in dpkg_d.get("installed_pkgs") or ():
+            pname_s = str(pname or "").strip()
+            pver_s = str(pver or "").strip()
+            hit = dpkg_by_pkg.get(pname_s.lower())
+            src_name = str(hit[0] or "").strip() if hit else ""
+            src_ver = str(hit[1] or "").strip() if hit else pver_s
+            candidates.append((0, pname_s, pver_s, src_name, src_ver))
+
+        for pname, pver, eco_g in sbom_d.get("installed_pkgs") or ():
+            if eco_g and eco_g != "deb":
+                continue
+            pname_s = str(pname or "").strip()
+            pver_s = str(pver or "").strip()
+            pkey = normalize_pkg_key(pname_s, "deb")
+            shit = sbom_by_exact.get(("deb", pkey, pver_s)) or sbom_by_pkg.get(("deb", pkey))
+            src_name = str(shit[0] or "").strip() if shit else ""
+            src_ver = str(shit[1] or "").strip() if shit else pver_s
+            candidates.append((1, pname_s, pver_s, src_name, src_ver))
+
+        best_by_source = {}
+        best_by_flavor = {}
+        run_ver = run_info.get("ver") or ""
+        run_flavor = run_info.get("flavor") or ""
+
+        for origin_prio, pname, pver, raw_src, raw_src_ver in candidates:
+            if not pname or is_meta_kernel_pkg(raw_src, pname, pver):
+                continue
+            kinfo = parse_kernel_pkg_name(pname)
+            if kinfo is None:
+                continue
+            if kinfo["ver"] != run_ver:
+                continue
+            kflavor = kinfo["flavor"]
+            if kflavor and run_flavor and kflavor != run_flavor:
+                continue
+
+            eff_ver = (raw_src_ver or pver or "").strip()
+            if not eff_ver or _DOTTED_META_VER_RE.fullmatch(eff_ver):
+                continue
+
+            eff_flavor = kflavor or run_flavor or "generic"
+            if raw_src:
+                eff_src = normalize_source_pkg_name(raw_src, "deb")
+            else:
+                eff_src = "linux" if eff_flavor in ("", "generic") else f"linux-{eff_flavor}"
+            if not eff_src:
+                continue
+
+            comp = kinfo["component"] or ""
+            comp_prio = 0 if kinfo["is_image"] else (1 if comp.startswith("modules") else (2 if comp.startswith("headers") else 3))
+            flavor_exact_prio = 0 if kflavor else 1
+            rank = (comp_prio, flavor_exact_prio, origin_prio, pname.lower())
+            entry = {
+                "source_package": eff_src,
+                "version": eff_ver,
+                "flavor": eff_flavor,
+                "package": pname,
+            }
+
+            prev_s = best_by_source.get(eff_src)
+            if prev_s is None or rank < prev_s[0]:
+                best_by_source[eff_src] = (rank, entry)
+
+            if kflavor:
+                prev_f = best_by_flavor.get(kflavor)
+                if prev_f is None or rank < prev_f[0]:
+                    best_by_flavor[kflavor] = (rank, entry)
+            elif run_flavor in ("", "generic") and (eff_src == "linux" or eff_src.startswith("linux-hwe-")):
+                prev_f = best_by_flavor.get("generic")
+                if prev_f is None or rank < prev_f[0]:
+                    best_by_flavor["generic"] = (rank, entry)
+
+        by_source = {k: v[1] for k, v in best_by_source.items()}
+        by_flavor = {k: v[1] for k, v in best_by_flavor.items()}
+
+    return {
+        "kind": kind,
+        "run_info": run_info,
+        "dpkg_info": dpkg_d,
+        "sbom_info": sbom_d,
+        "kernel_installed_map": {
+            "by_source": by_source,
+            "by_flavor": by_flavor,
+        },
+    }
+
+
+def resolve_meta_kernel_target(pkg_name: str, raw_src_pkg: str = "", source_ctx: dict = None):
+    """Map a kernel meta-package to the installed running kernel's source package and version."""
+    kmap = (source_ctx or {}).get("kernel_installed_map") or {}
+    by_source = kmap.get("by_source") or {}
+    by_flavor = kmap.get("by_flavor") or {}
+    if not by_source and not by_flavor:
+        return None
+    norm_src = normalize_source_pkg_name(raw_src_pkg, "deb")
+    if norm_src and norm_src in by_source:
+        return by_source[norm_src]
+    flavor = _extract_meta_kernel_flavor(pkg_name, raw_src_pkg)
+    if flavor and flavor in by_flavor:
+        return by_flavor[flavor]
+    return None
 
 
 def normalize_source_pkg_name(raw_source_pkg: str, eco_group: str = "") -> str:
@@ -1642,6 +1817,9 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
         if only_eng:
             src_eng_sevs[only_eng] = norm_sev(sev)
 
+    src_has_non_rej = bool(src.get("has_non_rejected", not bool(src.get("osv_rejected"))))
+    src_osv_rej = bool(src.get("osv_rejected"))
+
     if rec is None:
         init_fv, _ = select_nearest_fixed(src_cands, ver, use_dpkg=use_dpkg, is_meta=is_meta)
         init_sev, _ = _pick_engine_severity(src_eng_sevs)
@@ -1657,12 +1835,17 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             "source_version": src.get("source_version") or ver,
             "source_inferred": bool(src.get("source_inferred", True)),
             "is_meta": is_meta,
+            "resolved_kernel_source": src.get("resolved_kernel_source") or "",
+            "resolved_kernel_version": src.get("resolved_kernel_version") or "",
             "kernel_state": src.get("kernel_state") or "normal",
             "version": ver,
             "fixed_candidates": src_cands,
             "fixed_version": init_fv if is_fixed else "",
             "fixed": is_fixed,
             "kev": bool(src.get("kev")),
+            "osv_rejected": src_osv_rej,
+            "has_non_rejected": src_has_non_rej,
+            "is_rejected": src_osv_rej and (not src_has_non_rej),
             "severity": init_sev,
             "engine_severities": src_eng_sevs,
             "epss": epss,
@@ -1680,6 +1863,9 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
             rec["is_ubuntu_pkg"] = True
         if src.get("kev"):
             rec["kev"] = True
+        rec["has_non_rejected"] = bool(rec.get("has_non_rejected", not bool(rec.get("osv_rejected")))) or src_has_non_rej
+        rec["osv_rejected"] = bool(rec.get("osv_rejected")) or src_osv_rej
+        rec["is_rejected"] = bool(rec["osv_rejected"]) and (not bool(rec["has_non_rejected"]))
         if pkg_clean and pkg_clean == pkg_clean.lower() and rec["package"] != rec["package"].lower():
             rec["package"] = pkg_clean
         if not rec["title"] and title:
@@ -1691,11 +1877,14 @@ def _merge_finding_record(findings: dict, key: tuple, src: dict):
         rec["epss"] = max(rec["epss"], epss)
         rec["risk"] = max(rec["risk"], risk)
         if not src.get("source_inferred", True) and rec.get("source_inferred", True):
-            rec["source_inferred"] = False
-            if src.get("source_package"):
-                rec["source_package"] = src["source_package"]
+            rec["source_package"] = src.get("source_package") or rec["source_package"]
             if src.get("source_version"):
                 rec["source_version"] = src["source_version"]
+            rec["source_inferred"] = False
+        if not rec.get("resolved_kernel_version") and src.get("resolved_kernel_version"):
+            rec["resolved_kernel_version"] = src["resolved_kernel_version"]
+        if not rec.get("resolved_kernel_source") and src.get("resolved_kernel_source"):
+            rec["resolved_kernel_source"] = src["resolved_kernel_source"]
         if not is_meta:
             rec["is_meta"] = False
         existing_cands = list(rec.get("fixed_candidates") or [])
@@ -1768,6 +1957,7 @@ def _merge_finding(
     kev: bool = False,
     source_ctx: dict = None,
     extra_engine_severities: dict = None,
+    osv_rejected: bool = False,
 ):
     """Merge a scanner finding into staged findings keyed by (target, cid, eco_group, source_package, kernel_state, pkg_key, ver)."""
     eco_group = normalize_ecosystem(eco, purl=purl)
@@ -1784,8 +1974,18 @@ def _merge_finding(
         engine_src_ver=src_ver,
         source_ctx=source_ctx,
     )
-    is_meta = is_meta_kernel_pkg(raw_src_pkg, pkg_clean)
+    is_meta = (eco_group == "deb" or not eco_group) and is_meta_kernel_pkg(raw_src_pkg, pkg_clean, ver)
     source_package = normalize_source_pkg_name(raw_src_pkg, eco_group) or pkg_key
+    resolved_kernel_source = ""
+    resolved_kernel_version = ""
+    if is_meta:
+        meta_hit = resolve_meta_kernel_target(pkg_clean, raw_src_pkg, source_ctx)
+        if meta_hit:
+            resolved_kernel_source = meta_hit.get("source_package") or ""
+            resolved_kernel_version = meta_hit.get("version") or ""
+            if resolved_kernel_source:
+                source_package = resolved_kernel_source
+                src_inferred = False
     kernel_state = classify_kernel_package(pkg_clean, eco_group, source_ctx)
 
     cands = []
@@ -1845,12 +2045,17 @@ def _merge_finding(
         "source_version": resolved_src_ver or ver,
         "source_inferred": src_inferred,
         "is_meta": is_meta,
+        "resolved_kernel_source": resolved_kernel_source,
+        "resolved_kernel_version": resolved_kernel_version,
         "kernel_state": kernel_state,
         "version": ver,
         "fixed_candidates": cands,
         "fixed_version": fv,
         "fixed": bool(is_fixed),
         "kev": bool(kev),
+        "osv_rejected": bool(osv_rejected),
+        "has_non_rejected": not bool(osv_rejected),
+        "is_rejected": bool(osv_rejected),
         "severity": sev,
         "engine_severities": eng_sevs,
         "epss": epss,
@@ -1895,7 +2100,7 @@ def parse_trivy(path: str, target: str, findings: dict, engine_counts: dict, raw
                 eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
                 purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
             )
-            is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
+            is_meta = (eco_g == "deb" or not eco_g) and is_meta_kernel_pkg(raw_src_guess, pkg, ver)
             raw_fixed = str(v.get("FixedVersion") or "")
             fixed_candidates = []
             seen_fc = set()
@@ -1970,7 +2175,7 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
             eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
             purl=purl, engine_src_pkg=src_name, engine_src_ver=src_ver, source_ctx=source_ctx,
         )
-        is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
+        is_meta = (eco_g == "deb" or not eco_g) and is_meta_kernel_pkg(raw_src_guess, pkg, ver)
         fix_obj = v.get("fix") or {}
         fix_state = str(fix_obj.get("state") or "").strip().lower()
         is_fixed = fix_state == "fixed"
@@ -2024,6 +2229,25 @@ def parse_grype(path: str, target: str, findings: dict, engine_counts: dict, raw
         )
 
 
+def is_osv_vuln_rejected(vuln_obj: dict) -> bool:
+    """Return True if an OSV vulnerability object is withdrawn or marked rejected."""
+    if not isinstance(vuln_obj, dict):
+        return False
+    withdrawn = vuln_obj.get("withdrawn")
+    if isinstance(withdrawn, str) and withdrawn.strip():
+        return True
+    if withdrawn and not isinstance(withdrawn, bool):
+        return True
+    for field in ("details", "summary"):
+        txt = str(vuln_obj.get(field) or "")
+        if not txt:
+            continue
+        low = txt.lower()
+        if "rejected reason:" in low or "** reject **" in low:
+            return True
+    return False
+
+
 def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_totals: dict, source_ctx: dict = None):
     d = load_json_safe(path)
     if not validate_engine_output("osv", d):
@@ -2052,7 +2276,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                 eco_g, pkg, normalize_pkg_key(pkg, eco_g), ver,
                 purl=purl, source_ctx=source_ctx,
             )
-            is_meta = is_meta_kernel_pkg(raw_src_guess, pkg)
+            is_meta = (eco_g == "deb" or not eco_g) and is_meta_kernel_pkg(raw_src_guess, pkg, ver)
             vulns_by_id = {v.get("id"): v for v in (p.get("vulnerabilities") or []) if isinstance(v, dict) and v.get("id")}
             groups_list = p.get("groups") or []
             if not isinstance(groups_list, list):
@@ -2118,6 +2342,9 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                                 if (is_meta or is_valid_fixed(fv, ver, use_dpkg=use_dpkg)) and fv not in seen_ov:
                                     seen_ov.add(fv)
                                     fixed_candidates.append(fv)
+                osv_rejected = bool(gids) and all(
+                    is_osv_vuln_rejected(vulns_by_id.get(gid) or {}) for gid in gids
+                )
                 fixed_ver, _ = select_nearest_fixed(fixed_candidates, ver, use_dpkg=use_dpkg, is_meta=is_meta)
                 _merge_finding(
                     findings,
@@ -2137,6 +2364,7 @@ def parse_osv(path: str, target: str, findings: dict, engine_counts: dict, raw_t
                     fixed_candidates=fixed_candidates,
                     source_ctx=source_ctx,
                     extra_engine_severities={"osv_ubuntu": osv_ubuntu_sev} if osv_ubuntu_sev else None,
+                    osv_rejected=osv_rejected,
                 )
     raw_totals[(target, "osv")] = total_groups
     engine_counts["osv"] += total_groups
@@ -2228,6 +2456,19 @@ def _aggregate_by_source(raw_records: list) -> list:
         src_ver = rep.get("source_version") or rep.get("version") or ""
         src_inferred = all(bool(it.get("source_inferred", True)) for it in items)
         merged_is_meta = not bool(non_meta_items)
+        resolved_kernel_source = ""
+        resolved_kernel_version = ""
+        if merged_is_meta:
+            for it in items:
+                if not resolved_kernel_version and it.get("resolved_kernel_version"):
+                    resolved_kernel_version = str(it.get("resolved_kernel_version") or "").strip()
+                    resolved_kernel_source = str(it.get("resolved_kernel_source") or "").strip()
+                    break
+        group_has_non_rejected = any(
+            bool(it.get("has_non_rejected", not bool(it.get("osv_rejected")))) for it in items
+        )
+        group_osv_rejected = any(bool(it.get("osv_rejected")) for it in items)
+        group_is_rejected = group_osv_rejected and (not group_has_non_rejected)
 
         for it in items:
             all_engines.update(it.get("engines") or ())
@@ -2312,6 +2553,8 @@ def _aggregate_by_source(raw_records: list) -> list:
             "source_version": src_ver,
             "source_inferred": src_inferred,
             "is_meta": merged_is_meta,
+            "resolved_kernel_source": resolved_kernel_source,
+            "resolved_kernel_version": resolved_kernel_version,
             "kernel_state": kernel_state,
             "package": rep.get("package") or source_package,
             "pkg_key": normalize_pkg_key(rep.get("package") or source_package, eco_group),
@@ -2321,6 +2564,9 @@ def _aggregate_by_source(raw_records: list) -> list:
             "fixed": bool(is_fixed),
             "cross_major": bool(cross_major),
             "kev": kev_flag,
+            "osv_rejected": group_osv_rejected,
+            "has_non_rejected": group_has_non_rejected,
+            "is_rejected": group_is_rejected,
             "severity": best_sev,
             "engine_severities": merged_engine_sevs,
             "epss": max_epss,
@@ -2365,6 +2611,7 @@ def resolve_fix_status(
     is_ubuntu_target: bool = False,
     ubuntu_release: str = "",
     ubuntu_db=None,
+    source_ctx: dict = None,
 ) -> dict:
     """Resolve P0-1 fix_status and fix_source after kernel separation and source-package merge.
     Ubuntu deb packages always prioritize Canonical official OSV records over engine fix states.
@@ -2414,19 +2661,38 @@ def resolve_fix_status(
                 "engine_fix_summary": eng_summary,
             }
 
-        # Trap 3: exclude linux-meta / linux-meta-* from version comparison
+        # Trap 3: exclude linux-meta / linux-meta-* from raw version comparison,
+        # but map meta-only kernel findings to the host's installed running kernel version when known.
         comparable_versions = []
         seen_vers = set()
         for p in rec.get("packages") or []:
             if not isinstance(p, dict):
                 continue
             pname = str(p.get("name") or "").strip()
-            if p.get("is_meta") or is_meta_kernel_pkg(src_pkg, pname):
+            pver = str(p.get("version") or "").strip()
+            if p.get("is_meta") or is_meta_kernel_pkg(src_pkg, pname, pver):
                 continue
             cand_v = str(p.get("source_version") or p.get("version") or "").strip()
             if cand_v and cand_v not in seen_vers:
                 seen_vers.add(cand_v)
                 comparable_versions.append(cand_v)
+
+        if not comparable_versions:
+            rk_src = str(rec.get("resolved_kernel_source") or "").strip().lower()
+            rk_ver = str(rec.get("resolved_kernel_version") or "").strip()
+            if not rk_ver and source_ctx is not None:
+                meta_hit = resolve_meta_kernel_target(
+                    str(rec.get("package") or "").strip(),
+                    src_pkg,
+                    source_ctx,
+                )
+                if meta_hit:
+                    rk_src = str(meta_hit.get("source_package") or "").strip().lower()
+                    rk_ver = str(meta_hit.get("version") or "").strip()
+            if rk_ver:
+                comparable_versions.append(rk_ver)
+                if rk_src:
+                    src_pkg = rk_src
 
         if not comparable_versions:
             return {
@@ -2900,18 +3166,25 @@ def _round_robin_by_target(items: list, limit: int) -> list:
     return selected
 
 
-FIX_STATUS_EMBED_ORDER = ("available", "pro", "none", "unknown", "not_affected")
+FIX_STATUS_EMBED_ORDER = ("available", "pro", "none", "unknown", "not_affected", "rejected")
 
 
 def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
     """Select rows for HTML embed satisfying both Rule A and Rule B:
-    - Rule A: ALL kev==True and ALL actionable (available/pro) rows are mandatory and never dropped.
-    - Rule B: Reserve per-fix_status quota (up to 100 each) for none/unknown/not_affected too, even if
+    - Rule A: ALL kev==True and ALL actionable (available/pro) rows (non-rejected) are mandatory and never dropped.
+    - Rule B: Reserve per-fix_status quota (up to 100 each) for none/unknown/not_affected/rejected too, even if
       mandatory items already exceed max_rows.
     - Fill remaining slots up to max(max_rows, mandatory_and_reserved) using unified finding_sort_key().
     """
+    def _row_bucket(r):
+        if r.get("is_rejected") or r.get("fix_status") == "rejected":
+            return "rejected"
+        return r.get("fix_status") or ("available" if r.get("fixed") else "unknown")
+
     def _embed_sort_key(r):
-        return (1 if r.get("fix_status") == "not_affected" else 0, finding_sort_key(r))
+        st = _row_bucket(r)
+        tier = 2 if st == "rejected" else (1 if st == "not_affected" else 0)
+        return (tier, finding_sort_key(r))
 
     if max_rows <= 0:
         return []
@@ -2922,8 +3195,7 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
 
     by_status = defaultdict(list)
     for r in rows:
-        st = r.get("fix_status") or ("available" if r.get("fixed") else "unknown")
-        by_status[st].append(r)
+        by_status[_row_bucket(r)].append(r)
 
     ordered_statuses = [st for st in FIX_STATUS_EMBED_ORDER if by_status.get(st)]
     for st in sorted(by_status.keys()):
@@ -2933,10 +3205,11 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
     selected = []
     selected_ids = set()
 
-    # Rule A: Include ALL KEV and ALL actionable (available / pro) items unconditionally
+    # Rule A: Include ALL KEV and ALL actionable (available / pro) items unconditionally (excluding rejected CVEs)
     mandatory = [
         r for r in rows
-        if bool(r.get("kev")) or (r.get("fix_status") in ("available", "pro"))
+        if _row_bucket(r) != "rejected"
+        and (bool(r.get("kev")) or (_row_bucket(r) in ("available", "pro")))
     ]
     mandatory.sort(key=_embed_sort_key)
     for r in mandatory:
@@ -2945,12 +3218,9 @@ def build_balanced_embed(rows: list, max_rows: int = 3000) -> list:
             selected_ids.add(rid)
             selected.append(r)
 
-    # Rule B: Ensure every present fix_status (especially none, unknown, not_affected) has reserved quota
+    # Rule B: Ensure every present fix_status (especially none, unknown, not_affected, rejected) has reserved quota
     base_quota = min(100, max(1, max_rows // max(1, len(ordered_statuses))))
-    selected_counts_by_st = Counter(
-        (r.get("fix_status") or ("available" if r.get("fixed") else "unknown"))
-        for r in selected
-    )
+    selected_counts_by_st = Counter(_row_bucket(r) for r in selected)
     for st in ordered_statuses:
         need = max(0, base_quota - selected_counts_by_st.get(st, 0))
         if need <= 0:
@@ -3578,6 +3848,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     packages_by_target = {}
     target_engines = {}
     other_kernels_by_target = {}
+    source_ctx_by_target = {}
 
     for t in targets:
         name = t["name"]
@@ -3610,12 +3881,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             dpkg_path = os.path.join(tsrc, "var", "lib", "dpkg", "status")
             dpkg_info = parse_dpkg_status(dpkg_path)
         sbom_info = parse_sbom_upstreams(sbom_path)
-        source_ctx = {
-            "kind": kind,
-            "run_info": run_info,
-            "dpkg_info": dpkg_info,
-            "sbom_info": sbom_info,
-        }
+        source_ctx = build_source_context(kind, run_info, dpkg_info=dpkg_info, sbom_info=sbom_info)
+        source_ctx_by_target[name] = source_ctx
 
         for eng, parser_fn, raw_path in (
             ("trivy", parse_trivy, trivy_path),
@@ -3704,12 +3971,26 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         def _build_row_item(rec: dict, eval_exc: bool = True) -> dict:
             nonlocal ubuntu_db_corrupted, ubuntu_db_error
             uinfo = ubuntu_targets.get(rec["target"]) or {"is_ubuntu": False, "release": ""}
-            fix_res = resolve_fix_status(
-                rec,
-                is_ubuntu_target=bool(uinfo.get("is_ubuntu")),
-                ubuntu_release=str(uinfo.get("release") or ""),
-                ubuntu_db=udb,
-            )
+            is_rejected = bool(rec.get("is_rejected"))
+            if is_rejected:
+                fix_res = {
+                    "fix_status": "rejected",
+                    "fix_source": "osv_rejected",
+                    "fixed": False,
+                    "fixed_version": "",
+                    "fixed_candidates": [],
+                    "cross_major": False,
+                    "ubuntu_priority": "",
+                    "engine_fix_summary": _format_engine_fix_summary(rec.get("engine_fix_details") or {}),
+                }
+            else:
+                fix_res = resolve_fix_status(
+                    rec,
+                    is_ubuntu_target=bool(uinfo.get("is_ubuntu")),
+                    ubuntu_release=str(uinfo.get("release") or ""),
+                    ubuntu_db=udb,
+                    source_ctx=source_ctx_by_target.get(rec["target"]),
+                )
             if fix_res.get("db_corrupted") or getattr(udb, "corrupted", False) or fix_res.get("fix_source") == "ubuntu_db_corrupted":
                 ubuntu_db_corrupted = True
                 if not ubuntu_db_error:
@@ -3726,11 +4007,11 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             eff_fixed_cands = list(fix_res.get("fixed_candidates") or rec.get("fixed_candidates") or [])
             eff_cross_major = bool(fix_res.get("cross_major")) and eff_fixed
             is_ubuntu_target = bool(uinfo.get("is_ubuntu"))
-            fix_note = NON_UBUNTU_FIX_NOTE if ((not is_ubuntu_target) and fix_status in ("none", "unknown")) else ""
+            fix_note = NON_UBUNTU_FIX_NOTE if ((not is_ubuntu_target) and (not is_rejected) and fix_status in ("none", "unknown")) else ""
             grype_ran = ((target_engines.get(rec["target"]) or {}).get("engines", {}).get("grype", {}).get("status") == "ok")
-            kev_val = bool(rec.get("kev")) if grype_ran else False
+            kev_val = False if is_rejected else (bool(rec.get("kev")) if grype_ran else False)
 
-            if eval_exc and fix_status != "not_affected":
+            if eval_exc and (not is_rejected) and fix_status != "not_affected":
                 exc_eval = evaluate_exception(
                     exc_list,
                     rec["target"],
@@ -3776,6 +4057,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                 "fix_status_label": FIX_STATUS_LABELS.get(fix_status, fix_status),
                 "fix_source_label": FIX_SOURCE_LABELS.get(fix_source, fix_source),
                 "fix_note": fix_note,
+                "is_rejected": is_rejected,
                 "ubuntu_priority": fix_res.get("ubuntu_priority") or "",
                 "engine_fix_summary": fix_res.get("engine_fix_summary") or "",
                 "severity": sev,
@@ -3814,6 +4096,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         # Mid-query DB corruption protection: never mix pre-corruption lookups with post-corruption unknown
         if ubuntu_db_corrupted:
             for item in rows:
+                if item.get("is_rejected") or item.get("fix_status") == "rejected":
+                    continue
                 uinfo = ubuntu_targets.get(item["target"]) or {"is_ubuntu": False}
                 if bool(uinfo.get("is_ubuntu")) and item.get("eco_group") == "deb":
                     was_not_affected = (item.get("fix_status") == "not_affected")
@@ -3852,6 +4136,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
                         item["exception_ticket"] = str(exc.get("ticket") or "").strip()
                         item["exception_status"] = str(exc.get("status") or "").strip()
             for item in other_kernel_rows:
+                if item.get("is_rejected") or item.get("fix_status") == "rejected":
+                    continue
                 uinfo = ubuntu_targets.get(item["target"]) or {"is_ubuntu": False}
                 if bool(uinfo.get("is_ubuntu")) and item.get("eco_group") == "deb":
                     item["fix_status"] = "unknown"
@@ -3874,7 +4160,8 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         udb.close()
 
     def _row_sort_key(r):
-        return (1 if r.get("fix_status") == "not_affected" else 0, finding_sort_key(r))
+        tier = 2 if (r.get("is_rejected") or r.get("fix_status") == "rejected") else (1 if r.get("fix_status") == "not_affected" else 0)
+        return (tier, finding_sort_key(r))
 
     rows.sort(key=_row_sort_key)
     other_kernel_rows.sort(key=_row_sort_key)
@@ -3907,14 +4194,20 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
 
     _atomic_write(csv_path, _write_findings_csv, encoding="utf-8-sig", newline="")
 
-    active_rows = [r for r in rows if (not r["excepted"]) and r.get("fix_status") != "not_affected"]
+    active_rows = [
+        r for r in rows
+        if (not r["excepted"])
+        and (not r.get("is_rejected"))
+        and r.get("fix_status") not in ("not_affected", "rejected")
+    ]
     sev_counts = Counter(r["severity"] for r in active_rows)
     kev_total_cnt = sum(1 for r in active_rows if r.get("kev"))
     fix_available_cnt = sum(1 for r in active_rows if r["fix_status"] == "available")
     fix_pro_cnt = sum(1 for r in active_rows if r["fix_status"] == "pro")
     fix_none_cnt = sum(1 for r in active_rows if r["fix_status"] == "none")
     fix_unknown_cnt = sum(1 for r in active_rows if r["fix_status"] == "unknown")
-    not_affected_cnt = sum(1 for r in rows if r["fix_status"] == "not_affected")
+    not_affected_cnt = sum(1 for r in rows if (not r.get("is_rejected")) and r["fix_status"] == "not_affected")
+    rejected_cves_cnt = sum(1 for r in rows if r.get("is_rejected") or r.get("fix_status") == "rejected")
     fixable_all = fix_available_cnt + fix_pro_cnt
     unfixable_all = len(active_rows) - fixable_all
     high_fixable = [r for r in active_rows if r["fix_status"] in ("available", "pro") and r["severity"] in ("CRITICAL", "HIGH")]
@@ -4128,7 +4421,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     key_meta = {}
     excepted_meta = {}
     for r in rows:
-        if r.get("fix_status") == "not_affected":
+        if r.get("is_rejected") or r.get("fix_status") in ("not_affected", "rejected"):
             continue
         eco_g = r.get("eco_group") or "unknown"
         src_pkg = r.get("source_package") or r.get("pkg_key") or normalize_pkg_key(r["package"], eco_g)
@@ -4222,6 +4515,7 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
             "fix_none": fix_none_cnt,
             "fix_unknown": fix_unknown_cnt,
             "not_affected": not_affected_cnt,
+            "rejected_cves": rejected_cves_cnt,
             "high_fixable": len(high_fixable),
             "reboot_required": reboot_count,
             "eol_targets": eol_count,
@@ -4260,16 +4554,18 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
     embedded_rows = build_balanced_embed(rows, max_rows=3000)
 
     def _row_status(r):
+        if r.get("is_rejected") or r.get("fix_status") == "rejected":
+            return "rejected"
         return r.get("fix_status") or ("available" if r.get("fixed") else "unknown")
 
     def _is_active(r):
-        return _row_status(r) != "not_affected"
+        return (not r.get("is_rejected")) and _row_status(r) not in ("not_affected", "rejected")
 
     def _is_kev_confirmed(r):
-        return bool(r.get("kev")) and (r.get("kev_checked") is not False)
+        return (not r.get("is_rejected")) and bool(r.get("kev")) and (r.get("kev_checked") is not False)
 
     def _is_fixed(r):
-        return bool(r.get("fixed"))
+        return (not r.get("is_rejected")) and bool(r.get("fixed"))
 
     fix_status_totals = {
         st: sum(1 for r in rows if _row_status(r) == st)
@@ -4319,6 +4615,10 @@ def cmd_report(report_dir: str, exceptions_path: str, prev_source: str = "", tod
         "by_status": {
             st: {"total": fix_status_totals[st], "embedded": fix_status_embedded[st]}
             for st in FIX_STATUS_EMBED_ORDER
+        },
+        "rejected": {
+            "total": fix_status_totals["rejected"],
+            "embedded": fix_status_embedded["rejected"],
         },
         "kev": {
             "total": sum(1 for r in rows if _is_kev_confirmed(r)),
@@ -4618,6 +4918,7 @@ footer a { color:var(--aub2); }
     <div class="card">
       <h2>漏洞明細（點任一列可看說明）</h2>
       <div class="explain-box" style="margin:0 0 12px;">Ubuntu 套件採用 Canonical 評級，可能與 NVD 分數不同。</div>
+      <div id="rejectedSummaryNote" class="small" style="margin:-4px 0 10px;"></div>
       <div class="pill-bar" id="engFilterBar" role="group" aria-label="依掃描工具篩選">
         <span class="small">掃描工具：</span>
         <button type="button" class="pill-btn active" data-eng="all">全部</button>
@@ -4642,13 +4943,14 @@ footer a { color:var(--aub2); }
           <option value="3">3 套都報</option>
         </select>
         <select id="fFixStatus">
-          <option value="active">待處理（不含官方判定已修補）</option>
-          <option value="all">全部修補狀態（含官方判定已修補）</option>
+          <option value="active">待處理（不含官方判定已修補／已撤銷）</option>
+          <option value="all">全部修補狀態（含已修補與已撤銷）</option>
           <option value="available">一般更新可修</option>
           <option value="pro">需 Ubuntu Pro</option>
           <option value="none">目前沒有修補</option>
           <option value="unknown">未確認</option>
           <option value="not_affected">官方判定已修補</option>
+          <option value="rejected">已撤銷 CVE（不計入待處理）</option>
         </select>
         <select id="fKev">
           <option value="">全部（已知遭利用）</option>
@@ -4827,6 +5129,7 @@ document.getElementById('kpiBox').innerHTML = [
   ['高危且可修補', k.high_fixable, k.high_fixable > 0 ? 'crit' : 'ok'],
   ['受檢主機／映像', k.target_count, ''],
   ['官方判定已修補', k.not_affected || 0, 'ok'],
+  ['已撤銷 CVE', k.rejected_cves || 0, '', '不計入待處理'],
   ['掃描不完整', k.incomplete_targets || 0, (k.incomplete_targets || 0) > 0 ? 'warn' : ''],
   ['待重開機', k.reboot_required, k.reboot_required > 0 ? 'warn' : ''],
   ['已過支援（EOL）', k.eol_targets, k.eol_targets > 0 ? 'warn' : ''],
@@ -5120,6 +5423,7 @@ const FIX_STATUS_TEXT = {
   none: '目前沒有修補',
   unknown: '未確認',
   not_affected: '官方判定已修補',
+  rejected: '已撤銷 CVE（不計入待處理）',
 };
 const FIX_SOURCE_TEXT = {
   canonical_osv: 'Canonical 官方',
@@ -5127,8 +5431,12 @@ const FIX_SOURCE_TEXT = {
   ubuntu_db_corrupted: '官方索引損壞',
   ubuntu_version_unknown: '版本未確認',
   engine: '依引擎回報',
+  osv_rejected: 'OSV 已撤銷',
 };
 function fmtFixCell(r) {
+  if (r.is_rejected || r.fix_status === 'rejected') {
+    return '<span class="pill exc">已撤銷 CVE</span><div class="small">OSV 已撤銷（不計入待處理）</div>';
+  }
   const fs = r.fix_status || (r.fixed ? 'available' : 'unknown');
   const fsTxt = FIX_STATUS_TEXT[fs] || fs;
   const srcTxt = FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '';
@@ -5153,6 +5461,11 @@ const SEV_SOURCE_TEXT = {
   osv: 'OSV',
   unknown: '未確認',
 };
+const rejSummaryEl = document.getElementById('rejectedSummaryNote');
+if (rejSummaryEl) {
+  const rejCnt = (DATA.kpis && DATA.kpis.rejected_cves) || 0;
+  rejSummaryEl.innerHTML = `已撤銷 CVE（不計入待處理）：<strong>${rejCnt}</strong> 筆`;
+}
 const fT = document.getElementById('fTarget');
 DATA.target_cards.forEach(t => { const o = document.createElement('option'); o.value = t.name; o.textContent = t.name; fT.appendChild(o); });
 let page = 1; const PAGE_SIZE = 50; let filtered = []; let engFilterMode = 'all';
@@ -5165,8 +5478,10 @@ function renderTable() {
   const fx = document.getElementById('fFixed').checked, ex = document.getElementById('fExc').checked;
   filtered = DATA.rows.filter(r => {
     const fs = r.fix_status || (r.fixed ? 'available' : 'unknown');
-    if (ffs === 'active' && fs === 'not_affected') return false;
-    else if (ffs !== 'active' && ffs !== 'all' && fs !== ffs) return false;
+    const isRej = Boolean(r.is_rejected) || fs === 'rejected';
+    if (ffs === 'active' && (isRej || fs === 'not_affected')) return false;
+    else if (ffs === 'rejected' && !isRej) return false;
+    else if (ffs !== 'active' && ffs !== 'all' && ffs !== 'rejected' && (isRej || fs !== ffs)) return false;
     if (fkev === 'yes' && !(r.kev && r.kev_checked !== false)) return false;
     if (fkev === 'no' && (r.kev || r.kev_checked === false)) return false;
     if (fkev === 'unchecked' && r.kev_checked !== false) return false;
@@ -5284,6 +5599,7 @@ function renderTable() {
       r.exception_ticket ? `工單：${esc(r.exception_ticket)}` : '',
     ].filter(Boolean).join('｜');
     const excTags = [
+      (r.is_rejected || r.fix_status === 'rejected') ? '<span class="pill exc">已撤銷</span>' : '',
       r.excepted ? '<span class="pill exc">例外</span>' : '',
       r.expired_exception ? '<span class="pill warn">例外已到期</span>' : '',
       r.in_triage ? '<span class="pill eng">評估中</span>' : '',
@@ -5313,6 +5629,7 @@ function renderTable() {
       <div style="margin-top:4px;"><strong>嚴重度來源：</strong>${esc(sevSrcTxt || '未確認')}｜<strong>已知遭利用：</strong>${esc(kevTxt)}｜<strong>修補判定：</strong>${esc(FIX_STATUS_TEXT[r.fix_status] || r.fix_status || '未確認')}（${esc(FIX_SOURCE_TEXT[r.fix_source] || r.fix_source || '')}）${r.cross_major ? `｜<span class="small" style="color:var(--warn);">${esc(r.cross_major_note || '跨主版本，請先測試相容性')}</span>` : ''}${r.fix_note ? `｜<span class="small">${esc(r.fix_note)}</span>` : ''}${r.engine_fix_summary ? `｜<strong>引擎原始修補說法：</strong><span class="mono wrap-any">${esc(r.engine_fix_summary)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源套件：</strong><span class="mono">${srcLabel}</span>${pkgDetailText ? `｜<strong>受影響套件：</strong><span class="mono wrap-any">${esc(pkgDetailText)}</span>` : ''}</div>
       <div style="margin-top:4px;"><strong>來源路徑：</strong><span class="mono wrap-any">${esc(r.source_path || '未提供')}</span>｜<strong>官方情資連結：</strong>${intelLink}</div>
+      ${(r.is_rejected || r.fix_status === 'rejected') ? '<div style="margin-top:4px;"><strong>已撤銷說明：</strong>此漏洞在 OSV 已被撤銷（Withdrawn / Rejected），不計入待處理。</div>' : ''}
       ${hasExcInfo ? `<div style="margin-top:4px;"><strong>例外資訊：</strong>${esc(r.exception_reason || '無')}${excMeta ? `（${excMeta}）` : ''}</div>` : ''}
       <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn-link btn-add-exc" data-target="${esc(r.target)}" data-cve="${esc(r.id)}" data-pkg="${esc(r.source_package || r.package)}">加入例外</button>

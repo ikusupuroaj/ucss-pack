@@ -549,7 +549,9 @@ class TestBatch3DpkgVerCmpAndTraps(unittest.TestCase):
             self.assertEqual(row["fix_status"], "pro")
             self.assertEqual(row["fixed_version"], "5.4.0-1139.148")
 
-            # Also verify if ONLY linux-meta-kvm is present, it is NOT marked not_affected
+            # Commit 2: when only linux-image-kvm is reported in scanner output, but dpkg/SBOM has
+            # installed running kernel linux-image-5.4.0-1133-kvm (5.4.0-1133.140), resolve via installed kernel -> 'pro'
+            # (and still NOT falsely marked 'not_affected').
             rep_meta_only = os.path.join(tmp, "20261224-100004")
             _write_host(
                 rep_meta_only,
@@ -567,7 +569,39 @@ class TestBatch3DpkgVerCmpAndTraps(unittest.TestCase):
             report_gen.cmd_report(rep_meta_only, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
             with open(os.path.join(rep_meta_only, "report.html"), encoding="utf-8") as f:
                 data_meta = _extract_embedded_data(f.read())
-            self.assertEqual(data_meta["rows"][0]["fix_status"], "unknown")
+            self.assertEqual(data_meta["rows"][0]["fix_status"], "pro")
+
+            # If NO installed running kernel package exists in dpkg/SBOM, fallback remains 'unknown'
+            rootfs_no_kernel = os.path.join(tmp, "collected", "u20-no-kernel")
+            os.makedirs(os.path.join(rootfs_no_kernel, "etc"), exist_ok=True)
+            os.makedirs(os.path.join(rootfs_no_kernel, "var", "lib", "dpkg"), exist_ok=True)
+            with open(os.path.join(rootfs_no_kernel, "etc", "os-release"), "w", encoding="utf-8") as f:
+                f.write('ID=ubuntu\nVERSION_ID="20.04"\n')
+            with open(os.path.join(rootfs_no_kernel, "var", "lib", "dpkg", "status"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Package: linux-image-kvm\n"
+                    "Status: install ok installed\n"
+                    "Version: 5.4.0.1133.129\n"
+                    "Source: linux-meta-kvm\n"
+                )
+            rep_meta_fallback = os.path.join(tmp, "20261224-100005")
+            _write_host(
+                rep_meta_fallback,
+                "u20-meta-fallback",
+                src=rootfs_no_kernel,
+                runtime={"os_pretty": "Ubuntu 20.04.6 LTS", "kernel_running": "5.4.0-1133-kvm"},
+                trivy_vulns=[{
+                    "VulnerabilityID": "CVE-2025-38352",
+                    "PkgName": "linux-image-kvm",
+                    "InstalledVersion": "5.4.0.1133.129",
+                    "FixedVersion": "",
+                    "Severity": "HIGH",
+                }],
+            )
+            report_gen.cmd_report(rep_meta_fallback, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+            with open(os.path.join(rep_meta_fallback, "report.html"), encoding="utf-8") as f:
+                data_meta_fb = _extract_embedded_data(f.read())
+            self.assertEqual(data_meta_fb["rows"][0]["fix_status"], "unknown")
 
     def test_multiple_versions_same_source_must_all_meet_fixed_for_not_affected(self):
         with tempfile.TemporaryDirectory() as tmp:
