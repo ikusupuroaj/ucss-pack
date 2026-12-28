@@ -305,6 +305,40 @@ class TestUnifiedSeverityRules(unittest.TestCase):
                 }
                 self.assertEqual(report_gen.resolve_unified_severity(rec3, uinfo, db), ("UNKNOWN", "unknown"))
 
+    def test_canonical_sqlite_overrides_engines_even_without_osv_ubuntu(self):
+        """Mutation guard (a): Canonical SQLite priority='low' must beat Grype=HIGH/OSV=CRITICAL without osv_ubuntu."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    "osv/cve/2026/UBUNTU-CVE-2026-4099.json": {
+                        "id": "UBUNTU-CVE-2026-4099",
+                        "upstream": ["CVE-2026-4099"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "severity": [{"type": "Ubuntu", "score": "low"}],
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "curl"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.5.0-2"}]}],
+                        }],
+                    },
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rec = {
+                "id": "CVE-2026-4099",
+                "eco_group": "deb",
+                "source_package": "curl",
+                "engine_severities": {"grype": "HIGH", "osv": "CRITICAL"},
+            }
+            uinfo = {"is_ubuntu": True, "release": "24.04"}
+            with ubuntu_status.UbuntuStatusDB(db_path=db_path) as db:
+                sev, src = report_gen.resolve_unified_severity(rec, uinfo, db)
+            self.assertEqual((sev, src), ("LOW", "canonical"))
+
 
 class TestCsvHtmlAndSchemaVersion3(unittest.TestCase):
     """Verify CSV SeveritySource column, HTML labels/notices, and schema_version 3 mismatch guard."""

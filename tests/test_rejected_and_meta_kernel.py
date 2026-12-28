@@ -287,6 +287,118 @@ console.log(JSON.stringify({ count: filtered.length, rowCount: _els['rowCount'].
             res = _run_report_js_probe(tmp, html_text, probe)
             self.assertGreaterEqual(res["count"], 100)
 
+    def test_osv_group_partial_rejected_remains_active(self):
+        """Mutation guard (b): group with 1 rejected + 1 valid vuln must NOT be marked rejected (all vs any)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-120004")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            _write_host(
+                rep_dir,
+                "app-partial",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-45-generic"},
+                osv_results=[{
+                    "source": {"path": "requirements.txt", "type": "lockfile"},
+                    "packages": [{
+                        "package": {"name": "urllib3", "version": "1.26.5", "ecosystem": "PyPI"},
+                        "vulnerabilities": [
+                            {
+                                "id": "GHSA-part-rej",
+                                "aliases": ["CVE-2026-9301"],
+                                "summary": "Withdrawn duplicate advisory",
+                                "details": "Rejected reason: duplicate of another entry.",
+                            },
+                            {
+                                "id": "GHSA-part-valid",
+                                "aliases": ["CVE-2026-9301"],
+                                "summary": "Active vulnerability in same group",
+                                "details": "Real security impact.",
+                                "affected": [{
+                                    "package": {"name": "urllib3", "ecosystem": "PyPI"},
+                                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.26.19"}]}],
+                                }],
+                            },
+                        ],
+                        "groups": [{
+                            "ids": ["GHSA-part-rej", "GHSA-part-valid"],
+                            "aliases": ["CVE-2026-9301"],
+                            "max_severity": "8.1",
+                        }],
+                    }],
+                }],
+            )
+
+            from collections import Counter
+            findings = {}
+            ec = Counter()
+            rt = {}
+            report_gen.parse_osv(os.path.join(rep_dir, "raw", "app-partial-osv.json"), "app-partial", findings, ec, rt)
+            self.assertEqual(len(findings), 1)
+            self.assertFalse(next(iter(findings.values()))["osv_rejected"])
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig", newline="") as f:
+                csv_rows = {r["CVE/ID"]: r for r in csv.DictReader(f)}
+
+            self.assertEqual(summary["kpis"]["active_findings"], 1)
+            self.assertEqual(summary["kpis"]["rejected_cves"], 0)
+            self.assertNotEqual(csv_rows["CVE-2026-9301"]["FixStatus"], "rejected")
+            self.assertEqual(csv_rows["CVE-2026-9301"]["FixStatus"], "available")
+
+    def test_osv_withdrawn_timestamp_only_without_text_is_rejected(self):
+        """Mutation guard (c): withdrawn timestamp alone (no 'Rejected reason'/'REJECT' text) marks CVE rejected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = os.path.join(tmp, "20261224-120005")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            _write_host(
+                rep_dir,
+                "app-withdrawn",
+                runtime={"os_pretty": "Ubuntu 24.04.1 LTS", "kernel_running": "6.8.0-45-generic"},
+                osv_results=[{
+                    "source": {"path": "requirements.txt", "type": "lockfile"},
+                    "packages": [{
+                        "package": {"name": "requests", "version": "2.28.0", "ecosystem": "PyPI"},
+                        "vulnerabilities": [{
+                            "id": "GHSA-wd-only",
+                            "aliases": ["CVE-2026-9302"],
+                            "withdrawn": "2025-06-01T00:00:00Z",
+                            "summary": "Routine advisory entry",
+                            "details": "Standard advisory description without any withdrawal keywords.",
+                        }],
+                        "groups": [{
+                            "ids": ["GHSA-wd-only"],
+                            "aliases": ["CVE-2026-9302"],
+                            "max_severity": "7.5",
+                        }],
+                    }],
+                }],
+            )
+
+            from collections import Counter
+            findings = {}
+            ec = Counter()
+            rt = {}
+            report_gen.parse_osv(os.path.join(rep_dir, "raw", "app-withdrawn-osv.json"), "app-withdrawn", findings, ec, rt)
+            self.assertEqual(len(findings), 1)
+            self.assertTrue(next(iter(findings.values()))["osv_rejected"])
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24")
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "findings.csv"), encoding="utf-8-sig", newline="") as f:
+                csv_rows = {r["CVE/ID"]: r for r in csv.DictReader(f)}
+
+            self.assertEqual(summary["kpis"]["active_findings"], 0)
+            self.assertEqual(summary["kpis"]["rejected_cves"], 1)
+            self.assertEqual(csv_rows["CVE-2026-9302"]["FixStatus"], "rejected")
+
 
 class TestKernelMetaPackageResolution(unittest.TestCase):
     """Verify kernel meta-package maps to installed running kernel version via SBOM/dpkg and Canonical DB."""
@@ -560,6 +672,123 @@ class TestKernelMetaPackageResolution(unittest.TestCase):
             self.assertEqual(row["source_package"], "linux")
             self.assertEqual(row["fix_status"], "available")
             self.assertEqual(row["fixed_version"], "6.8.0-50.51")
+
+    def test_meta_kernel_maps_strictly_to_running_kernel_among_multiple_installed(self):
+        """Mutation guard (d): linux-kvm meta-package maps to running 5.4.0-1133-kvm, NOT older 1100 or newer 1150."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tar_path = os.path.join(tmp, "osv.tar.xz")
+            db_path = os.path.join(tmp, "status.sqlite")
+            _build_osv_tar(
+                tar_path,
+                {
+                    # Scenario 1: Canonical Pro fix at 5.4.0-1140.149 -> running 1133 must be 'pro' (1150 would yield 'not_affected')
+                    "osv/cve/2026/UBUNTU-CVE-2026-4101.json": {
+                        "id": "UBUNTU-CVE-2026-4101",
+                        "upstream": ["CVE-2026-4101"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "severity": [{"type": "Ubuntu", "score": "high"}],
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "linux-kvm"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.4.0-1140.149"}]}],
+                            "ecosystem_specific": {"availability": "Available with Ubuntu Pro (Infra-only)"},
+                        }],
+                    },
+                    # Scenario 2: Canonical Pro fix at 5.4.0-1120.125 -> running 1133 must be 'not_affected' (1100 would yield 'pro')
+                    "osv/cve/2026/UBUNTU-CVE-2026-4102.json": {
+                        "id": "UBUNTU-CVE-2026-4102",
+                        "upstream": ["CVE-2026-4102"],
+                        "modified": "2026-12-23T00:00:00Z",
+                        "severity": [{"type": "Ubuntu", "score": "high"}],
+                        "affected": [{
+                            "package": {"ecosystem": "Ubuntu:Pro:20.04:LTS", "name": "linux-kvm"},
+                            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.4.0-1120.125"}]}],
+                            "ecosystem_specific": {"availability": "Available with Ubuntu Pro (Infra-only)"},
+                        }],
+                    },
+                },
+                compression="xz",
+            )
+            ubuntu_status.update(db_path=db_path, from_tar=tar_path)
+
+            rep_dir = os.path.join(tmp, "20261224-120013")
+            exc_path = os.path.join(tmp, "ignore.json")
+            with open(exc_path, "w", encoding="utf-8") as f:
+                json.dump({"exceptions": []}, f)
+
+            _write_host(
+                rep_dir,
+                "u20-multi",
+                runtime={"os_pretty": "Ubuntu 20.04.6 LTS", "kernel_running": "5.4.0-1133-kvm"},
+            )
+            raw_dir = os.path.join(rep_dir, "raw")
+            _write_cdx_sbom(
+                os.path.join(raw_dir, "u20-multi.cdx.json"),
+                [
+                    {
+                        "type": "library",
+                        "name": "linux-kvm",
+                        "version": "5.4.0.1133.129",
+                        "purl": "pkg:deb/ubuntu/linux-kvm@5.4.0.1133.129?arch=amd64&upstream=linux-meta-kvm&distro=ubuntu-20.04",
+                    },
+                    {
+                        "type": "library",
+                        "name": "linux-image-5.4.0-1100-kvm",
+                        "version": "5.4.0-1100.109",
+                        "purl": "pkg:deb/ubuntu/linux-image-5.4.0-1100-kvm@5.4.0-1100.109?arch=amd64&upstream=linux-kvm%405.4.0-1100.109&distro=ubuntu-20.04",
+                    },
+                    {
+                        "type": "library",
+                        "name": "linux-image-5.4.0-1133-kvm",
+                        "version": "5.4.0-1133.142",
+                        "purl": "pkg:deb/ubuntu/linux-image-5.4.0-1133-kvm@5.4.0-1133.142?arch=amd64&upstream=linux-kvm%405.4.0-1133.142&distro=ubuntu-20.04",
+                    },
+                    {
+                        "type": "library",
+                        "name": "linux-image-5.4.0-1150-kvm",
+                        "version": "5.4.0-1150.160",
+                        "purl": "pkg:deb/ubuntu/linux-image-5.4.0-1150-kvm@5.4.0-1150.160?arch=amd64&upstream=linux-kvm%405.4.0-1150.160&distro=ubuntu-20.04",
+                    },
+                ],
+            )
+            _write_osv_report(
+                os.path.join(raw_dir, "u20-multi-osv.json"),
+                [{
+                    "package": {
+                        "name": "linux-kvm",
+                        "version": "5.4.0.1133.129",
+                        "ecosystem": "Ubuntu:20.04",
+                        "purl": "pkg:deb/ubuntu/linux-kvm@5.4.0.1133.129?arch=amd64&upstream=linux-meta-kvm&distro=ubuntu-20.04",
+                    },
+                    "vulnerabilities": [
+                        {"id": "UBUNTU-CVE-2026-4101", "aliases": ["CVE-2026-4101"], "summary": "Needs 1140 Pro"},
+                        {"id": "UBUNTU-CVE-2026-4102", "aliases": ["CVE-2026-4102"], "summary": "Fixed in 1120 Pro"},
+                    ],
+                    "groups": [
+                        {"ids": ["UBUNTU-CVE-2026-4101"], "aliases": ["CVE-2026-4101"], "max_severity": "7.8"},
+                        {"ids": ["UBUNTU-CVE-2026-4102"], "aliases": ["CVE-2026-4102"], "max_severity": "7.8"},
+                    ],
+                }],
+            )
+
+            report_gen.cmd_report(rep_dir, exc_path, today_str="2026-12-24", ubuntu_db=db_path)
+            with open(os.path.join(rep_dir, "summary.json"), encoding="utf-8") as f:
+                summary = json.load(f)
+            with open(os.path.join(rep_dir, "report.html"), encoding="utf-8") as f:
+                data = _extract_embedded_data(f.read())
+
+            by_cve = {r["id"]: r for r in data["rows"]}
+            # Scenario 1: 1133 < 1140 -> pro
+            self.assertEqual(by_cve["CVE-2026-4101"]["fix_status"], "pro")
+            self.assertTrue(by_cve["CVE-2026-4101"]["fixed"])
+            self.assertEqual(by_cve["CVE-2026-4101"]["fixed_version"], "5.4.0-1140.149")
+
+            # Scenario 2: 1133 > 1120 -> not_affected
+            self.assertEqual(by_cve["CVE-2026-4102"]["fix_status"], "not_affected")
+            self.assertEqual(by_cve["CVE-2026-4102"]["fix_source"], "canonical_osv")
+
+            self.assertEqual(summary["kpis"]["active_findings"], 1)
+            self.assertEqual(summary["kpis"]["fix_pro"], 1)
+            self.assertEqual(summary["kpis"]["not_affected"], 1)
 
 
 if __name__ == "__main__":
