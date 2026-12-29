@@ -1,5 +1,9 @@
 # ucss-pack
 
+> **設計依據：** 本工具依據 Canonical 在 2026 年 12 月 9 日公布的 [Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program) 設計。它整合公告列出的 Syft、Trivy、Grype 和 OSV-Scanner，再用 Canonical 公開的資料，判斷 Ubuntu 套件能不能修、需不需要 Ubuntu Pro。逐項對照見[官方依據對照表](docs/OFFICIAL_BASIS.md)。
+>
+> 通過認證的是個別工具（Trivy 的認證類別是套件盤點）。**ucss-pack 本身沒有經過 Canonical 認證或背書。**
+
 檢查 Linux 主機有哪些已知漏洞，並排出**該先修哪幾個、怎麼修**。沒用過 Linux 也可以照著下面的步驟做。
 
 ![檢查報告畫面](web/assets/step-report-overview.png)
@@ -8,7 +12,7 @@
 
 可以檢查 Ubuntu、Debian、Rocky 等 RHEL 系列、Alpine，以及容器打包檔（`.tar`）。報告會寫每個漏洞能不能修、需不需要 Ubuntu Pro，並排好處理順序。
 
-> 本工具為社群整合腳本，**非 Canonical 官方認證或背書產品**。目前版本：v0.3.9。
+目前版本：v0.3.9。這是社群整合腳本，不是 Canonical 的產品。
 
 ## 會用到的三種電腦
 
@@ -190,6 +194,7 @@ scp "帳號@掃描機IP:ucss-pack/reports/報告編號/*.*" .
 
 ## 更多資料
 
+- [官方依據對照表 docs/OFFICIAL_BASIS.md](docs/OFFICIAL_BASIS.md)：和 Canonical 公告逐項對照，以及還沒做到的部分
 - [技術參考 docs/REFERENCE.md](docs/REFERENCE.md)：完整選項、離線模式、修補狀態判定、嚴重度來源、排程範例
 - [Trivy](https://trivy.dev/)、[Syft](https://github.com/anchore/syft)、[Grype](https://github.com/anchore/grype)、[OSV-Scanner](https://google.github.io/osv-scanner/)
 
