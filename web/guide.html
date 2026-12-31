@@ -897,18 +897,23 @@
         <pre class="cmd-code">ssh-copy-id <mark>主機帳號</mark>@<mark>主機IP</mark></pre>
       </div>
       <div class="cmd-box">
+        <div class="cmd-head"><span><strong>確認有沒有成功（每台做一次）</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh <mark>主機帳號</mark>@<mark>主機IP</mark> hostname</pre>
+      </div>
+      <p class="muted-note">沒問密碼就直接顯示主機名稱，才算成功。還是問密碼的話，再做一次第 6 項。</p>
+      <div class="cmd-box">
         <div class="cmd-head"><span><strong>7. 離開掃描機</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
         <pre class="cmd-code">exit</pre>
       </div>
       <details class="ref-box">
         <summary>掃描機需要什麼規格？</summary>
         <div class="ref-body">
-          <p class="muted-note">Ubuntu 或其他 Linux 都可以（上面的指令以 Ubuntu 為例）。處理器要是 Intel 或 AMD，可用空間約 8 GB，還要能上網。連到掃描機後，可以用這行檢查：</p>
+          <p class="muted-note">Ubuntu 或其他 Linux 都可以（上面的指令以 Ubuntu 為例）。處理器要是 Intel 或 AMD，可用空間 20 GB 以上，還要能上網。連到掃描機後，可以用這行檢查：</p>
       <div class="cmd-box">
         <div class="cmd-head"><span><strong>查看處理器與可用空間</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
         <pre class="cmd-code">uname -m &amp;&amp; df -h ~</pre>
       </div>
-          <p class="muted-note">第一行應該是 <code>x86_64</code>，<code>Avail</code> 那欄要有 8G 以上。如果第一行是 <code>aarch64</code>，代表這台是 ARM 處理器，目前不支援。</p>
+          <p class="muted-note">第一行應該是 <code>x86_64</code>，<code>Avail</code> 那欄要有 20G 以上。如果第一行是 <code>aarch64</code>，代表這台是 ARM 處理器，目前不支援。</p>
         </div>
       </details>
       <details class="ref-box">
@@ -1313,6 +1318,29 @@
             </tbody>
           </table>
           <p class="muted-note">採集時只讀狀態，不會帶回 Pro 帳號、合約或 token。自己填的「額外路徑」會整包帶回，請不要填 <code>/etc</code>、<code>/var</code> 這類大範圍路徑。</p>
+        </div>
+      </details>
+      <details class="ref-box">
+        <summary>「需 Ubuntu Pro」的主機怎麼修？</summary>
+        <div class="ref-body">
+          <p class="muted-note">工具只負責檢查，更新要自己動手。先備份，約好可以重開機的時間，並準備好 Ubuntu Pro 訂閱。</p>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>1. 登入要修補的主機</strong><em class="cmd-where">在掃描機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">ssh <mark>主機帳號</mark>@<mark>主機IP</mark></pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>2. 啟用 Ubuntu Pro</strong><em class="cmd-where">在要修補的主機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">sudo pro attach</pre>
+      </div>
+          <p class="muted-note">畫面會出現網址和代碼。用瀏覽器打開網址，登入有訂閱的帳號，再輸入代碼。</p>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>3. 更新套件</strong><em class="cmd-where">在要修補的主機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">sudo apt update &amp;&amp; sudo apt upgrade -y</pre>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-head"><span><strong>4. 重開機（有更新核心時一定要做，連線會中斷）</strong><em class="cmd-where">在要修補的主機執行</em></span><button class="copy-btn" type="button" onclick="copyCmd(this)">複製</button></div>
+        <pre class="cmd-code">sudo reboot</pre>
+      </div>
         </div>
       </details>
       <details class="ref-box">
