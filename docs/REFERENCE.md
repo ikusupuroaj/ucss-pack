@@ -215,4 +215,4 @@ OSV 標為已撤銷的漏洞（`withdrawn`、`Rejected reason` 或 `** REJECT **
 - [Trivy](https://trivy.dev/)（[GitHub](https://github.com/aquasecurity/trivy)）
 - [Syft](https://github.com/anchore/syft) 和 [Grype](https://github.com/anchore/grype)
 - [OSV-Scanner](https://google.github.io/osv-scanner/)（[GitHub](https://github.com/google/osv-scanner)）
-- Canonical 公告：[Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program)。ucss-pack 是社群整合腳本，沒有經過 Canonical 認證或背書。逐項對照見[官方依據對照表](OFFICIAL_BASIS.md)。
+- Canonical 公告：[Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program)。ucss-pack 由資褓儲存（DataSitter）整合製作，沒有經過 Canonical 認證或背書。逐項對照見[官方依據對照表](OFFICIAL_BASIS.md)。

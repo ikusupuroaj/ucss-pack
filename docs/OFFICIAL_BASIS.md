@@ -2,7 +2,7 @@
 
 ucss-pack 依據 Canonical 在 2026 年 12 月 9 日公布的 [Ubuntu Certified Security Scanner Program](https://canonical.com/blog/canonical-launches-the-ubuntu-certified-security-scanner-program) 設計。這份文件逐項列出公告的內容、工具怎麼做，以及還沒做到的部分。
 
-> **通過認證的是個別掃描工具，不是 ucss-pack。** 認證由 Canonical 親自執行評測後授予。ucss-pack 是社群整合腳本，沒有經過 Canonical 認證或背書，也沒有參加評測。
+> **通過認證的是個別掃描工具，不是 ucss-pack。** 認證由 Canonical 親自執行評測後授予。ucss-pack 由資褓儲存（DataSitter）整合製作，沒有經過 Canonical 認證或背書，也沒有參加評測。
 
 整理日期：2026-12-29。適用版本：v0.3.9。
 
