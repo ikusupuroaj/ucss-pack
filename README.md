@@ -12,7 +12,7 @@
 
 可以檢查 Ubuntu、Debian、Rocky 等 RHEL 系列、Alpine，以及容器打包檔（`.tar`）。報告會寫每個漏洞能不能修、需不需要 Ubuntu Pro，並排好處理順序。
 
-目前版本：v0.3.9。這是社群整合腳本，不是 Canonical 的產品。
+目前版本：v0.3.9。由資褓儲存（DataSitter）整合製作，不是 Canonical 的產品。
 
 ## 會用到的三種電腦
 
